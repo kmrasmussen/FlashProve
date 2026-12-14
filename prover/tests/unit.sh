@@ -261,10 +261,17 @@ t=$(basename "${source%.*}")
 # verifier/tests/compiler_pass_control.sh reproduces.
 callers_tmpdir=${TMPDIR-} had_tmpdir=${TMPDIR+yes}
 export TMPDIR=$out
+# The SHA switches, only where g++ accepts them (x86-64). Elsewhere (aarch64, for one) a .cpp test
+# is built without them and weights_commitment/sha256.h takes its plain C++ SHA-256, as
+# prover/build.sh does for its own CPU programs. Preprocessing an empty file writes no file.
+host_sha=()
+if g++ -msha -msse4.1 -mssse3 -E -x c++ /dev/null -o /dev/null >/dev/null 2>&1; then
+  host_sha=(-msha -msse4.1 -mssse3)
+fi
 if [[ $act == run ]]; then
   [[ -x $out/$t ]] # what follows takes a missing program for one that did not build
 elif [[ $kind == host ]]; then
-  g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw -DBLK_FIELD=$field ${counting[@]+"${counting[@]}"} -Wall -Wextra -pthread -msha -msse4.1 -mssse3 -I. -I../blocks -o "$out/$t" "$source" \
+  g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw -DBLK_FIELD=$field ${counting[@]+"${counting[@]}"} -Wall -Wextra -pthread ${host_sha[@]+"${host_sha[@]}"} -I. -I../blocks -o "$out/$t" "$source" \
     >"$out/$t.build.log" 2>&1
 else
   nvcc -O3 -std=c++17 -arch=sm_90a --extended-lambda --default-stream per-thread -Xcompiler -pthread,-fno-ipa-modref -I. -I../blocks -DDIGEST_WORDS=$dw -DBLK_FIELD=$field \
