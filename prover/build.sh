@@ -631,6 +631,15 @@ form=()
 if [ -n "${EIDB:-}" ]; then form+=("-DEIDB=$EIDB"); fi
 if [ -n "${ETAU:-}" ]; then form+=("-DETAU=$ETAU"); fi
 sha=(-Xcompiler "-msha,-msse4.1,-mssse3")
+# host_sha: the same switches for the CPU programs that g++ builds here (make_model, hc_host_test),
+# but only where g++ accepts them, that is on x86-64. Elsewhere (aarch64, for one) g++ refuses
+# them, and without them weights_commitment/sha256.h takes its plain C++ SHA-256, the same
+# function; make_model_failures_test is built that way already. Preprocessing an empty file writes
+# no file.
+host_sha=()
+if g++ -msha -msse4.1 -mssse3 -E -x c++ /dev/null -o /dev/null >/dev/null 2>&1; then
+  host_sha=(-msha -msse4.1 -mssse3)
+fi
 # keeper_unit <directory> [<flags>]: compiles the table holder (`keeper` in identifiers), the one
 # translation unit of cp_prove that reads the weight table's internals
 # (prover/hash_commitment/hf_keeper_unit.h), into <directory>/hf_keeper.o, hf_keeper_2.o and
@@ -875,7 +884,7 @@ case "${1:-}" in
     "${nvcc_base[@]}" -o "$work/compiler_sample" compiler_sample.cu
     ;;
   make_model)
-    g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw -msha -msse4.1 -mssse3 -pthread -I. "${field_flags[@]}" -o "$work/make_model" \
+    g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw ${host_sha[@]+"${host_sha[@]}"} -pthread -I. "${field_flags[@]}" -o "$work/make_model" \
       tests/weights_blocks/make_model.cpp
     ;;
   # From here to hc_host_test the targets build into $OUT/hc/test_build, except the two serving
@@ -966,7 +975,7 @@ case "${1:-}" in
     if [ ! -f "$from" ]; then from=hash_commitment/$2.cu to=hc/test_build/$2_host; fi
     programs=$to
     mkdir -p "$OUT/hc/test_build/tests"
-    g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw -Wall -Wextra -pthread -msha -msse4.1 -mssse3 -I. "${field_flags[@]}" -o "$work/${to##*/}" -x c++ "$from"
+    g++ -O2 -fno-ipa-modref -std=c++17 -DDIGEST_WORDS=$dw -Wall -Wextra -pthread ${host_sha[@]+"${host_sha[@]}"} -I. "${field_flags[@]}" -o "$work/${to##*/}" -x c++ "$from"
     ;;
   all)
     programs=
