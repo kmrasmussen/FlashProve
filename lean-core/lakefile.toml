@@ -34,3 +34,13 @@ globs = [
 name = "bench"
 root = "Bench"
 
+[[lean_lib]]
+name = "OnBytesCore"
+srcDir = "../lean"
+globs = ["OnBytes.+"]
+
+[[lean_exe]]
+name = "verify-on-bytes"
+srcDir = "../lean"
+root = "OnBytes.Main"
+
