@@ -30,6 +30,9 @@ globs = [
   "Fmt.+",
 ]
 
+[[lean_lib]]
+name = "FastField"
+
 [[lean_exe]]
 name = "bench"
 root = "Bench"
