@@ -1,0 +1,36 @@
+# Mathlib-free Lake project for FlashProve's self-contained Lean core
+# (Fmt/*, Run.Blake2b/*, Decl.Declared — 233 modules, zero external dependencies).
+# Builds and runs natively on ARM64 / x86-64 laptops without the ~26 GB Mathlib cache.
+name = "flashproveCore"
+version = "0.16.0"
+defaultTargets = ["Core"]
+
+[leanOptions]
+pp.unicode.fun = true
+relaxedAutoImplicit = false
+autoImplicit = false
+
+[[lean_lib]]
+name = "Core"
+srcDir = "../lean"
+roots = ["Decl.Declared", "Run.Blake2b.SaltedThm", "Fmt.Blake2bFast", "Fmt.FieldEFast"]
+globs = [
+  "Decl.Declared",
+  "Run.Blake2b.Compress",
+  "Run.Blake2b.Hash",
+  "Run.Blake2b.HashThm",
+  "Run.Blake2b.LoadThm",
+  "Run.Blake2b.ResumeThm",
+  "Run.Blake2b.Salted",
+  "Run.Blake2b.SaltedPlain",
+  "Run.Blake2b.SaltedThm",
+  "Run.Blake2b.Spec",
+  "Run.Blake2b.SpecFast",
+  "Run.Blake2b.WordsThm",
+  "Fmt.+",
+]
+
+[[lean_exe]]
+name = "bench"
+root = "Bench"
+
