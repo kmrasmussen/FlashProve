@@ -1,5 +1,6 @@
 import Fmt.Blake2bFast
 import Fmt.FieldEFast
+import FastField
 
 open Fmt
 
@@ -33,7 +34,8 @@ def benchBlake (label : String) (msgLen : Nat) (n : Nat) : IO Unit := do
 
 def main : IO Unit := do
   IO.println "=== FlashProve Mathlib-free Lean Core Microbenchmark (aarch64) ==="
-  benchMul "Fld.mulE  (naive 17 reds)" Fld.mulE  200000
-  benchMul "Fld.mulEF (3 reds, Nat) " Fld.mulEF 200000
+  benchMul "Fld.mulE    (naive 17 reds)" Fld.mulE  200000
+  benchMul "Fld.mulEF   (3 reds, Nat) " Fld.mulEF 200000
+  benchMul "FastField.mulEU64 (UInt64)" (fun _ a b => FastField.mulEU64 a b) 2000000
   benchBlake "blake2bF (64B Merkle) " 64   10000
   benchBlake "blake2bF (1024B msg)  " 1024 2000
