@@ -43,6 +43,62 @@ def bytesL : List Bool → List UInt8
 
 def bitsToBytes (l : List Bool) : ByteArray := ⟨(bytesL l).toArray⟩
 
+/-- Pack 8 bits (lowest bit first) directly into a `UInt8` without list allocation. -/
+@[inline] def pack8 (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) : UInt8 :=
+  (if b0 then 1 else 0) |||
+  (if b1 then 2 else 0) |||
+  (if b2 then 4 else 0) |||
+  (if b3 then 8 else 0) |||
+  (if b4 then 16 else 0) |||
+  (if b5 then 32 else 0) |||
+  (if b6 then 64 else 0) |||
+  (if b7 then 128 else 0)
+
+theorem pack8_eq_byteOf (b0 b1 b2 b3 b4 b5 b6 b7 : Bool) :
+    pack8 b0 b1 b2 b3 b4 b5 b6 b7 = byteOf [b0, b1, b2, b3, b4, b5, b6, b7] := by
+  cases b0 <;> cases b1 <;> cases b2 <;> cases b3 <;>
+  cases b4 <;> cases b5 <;> cases b6 <;> cases b7 <;> rfl
+
+/-- Tail-recursive accumulator packing `List Bool` directly into an `Array UInt8`. -/
+def bytesArrAux : List Bool → Array UInt8 → Array UInt8
+  | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: r, acc =>
+    bytesArrAux r (acc.push (pack8 b0 b1 b2 b3 b4 b5 b6 b7))
+  | [], acc => acc
+  | l, acc => acc.push (byteOf l)
+
+theorem bytesArrAux_eq (l : List Bool) :
+    ∀ acc : Array UInt8, bytesArrAux l acc = acc ++ (bytesL l).toArray := by
+  fun_induction bytesL l with
+  | case1 b0 b1 b2 b3 b4 b5 b6 b7 r ih =>
+      intro acc
+      rw [bytesArrAux, pack8_eq_byteOf, ih]
+      simp
+  | case2 =>
+      intro acc
+      simp [bytesArrAux]
+  | case3 l h1 h2 =>
+      intro acc
+      rw [bytesArrAux]
+      · simp
+      · exact h1
+      · exact h2
+
+def bytesLFast (l : List Bool) : List UInt8 := (bytesArrAux l #[]).toList
+
+@[csimp] theorem bytesL_eq_fast : bytesL = bytesLFast := by
+  funext l
+  unfold bytesLFast
+  rw [bytesArrAux_eq]
+  simp
+
+def bitsToBytesFast (l : List Bool) : ByteArray := ⟨bytesArrAux l #[]⟩
+
+@[csimp] theorem bitsToBytes_eq_fast : bitsToBytes = bitsToBytesFast := by
+  funext l
+  unfold bitsToBytes bitsToBytesFast
+  rw [bytesArrAux_eq]
+  simp
+
 /-- The length is a multiple of 8. -/
 def whole (l : List Bool) : Bool := l.length % 8 == 0
 
