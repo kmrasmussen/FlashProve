@@ -79,7 +79,7 @@ def frS : Sz := frSz 2852142980 2852142980 2852142980 8342420
 
 /-- The sample map `recZ` of one row, written after the programs': 402,653,184 entries, 29
 coordinates, one answer. -/
-abbrev frZ : Sample GE frS.En := recZ 402653184 29 1
+noncomputable abbrev frZ : Sample GE frS.En := recZ 402653184 29 1
 
 /-- The sample map and the cut, in the sizes' own letters. -/
 theorem fr_Z : frZ = recZ frS.P.T.l 29 1 ∧ frS.P.T.l - 3 * 1 = 402653181 := ⟨rfl, rfl⟩

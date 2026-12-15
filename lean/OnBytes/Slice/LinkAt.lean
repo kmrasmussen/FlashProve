@@ -155,7 +155,7 @@ def idxJ : S.MJ → ℕ
 
 /-- **The family that is sent in one message**: the first table's folded row (false), the copy's
 (true). -/
-@[reducible] def fam : Sig GE := { O := Bool, om := fun _ => S.memb.om }
+@[reducible] noncomputable def fam : Sig GE := { O := Bool, om := fun _ => S.memb.om }
 
 /-- the entry of a folded row at which a coefficient of the fold's polynomial stands -/
 def entryOf (k : S.Co) : ℕ := if k.val < S.P.T.r then S.P.t0 + k.val else k.val - S.P.T.r

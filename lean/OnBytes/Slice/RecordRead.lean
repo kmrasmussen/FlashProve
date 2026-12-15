@@ -88,7 +88,7 @@ answer i an entry before the pads has the equality kernel at the point of seed i
 bits; the three pad entries of answer i have the factor times 1, X, X^2; the pad entries of the
 other answers have 0. Coordinate t of the point goes with binary digit t of the entry's number, the
 lowest first, as in the program's `Tensor.eq` (`readE_eq`, OnBytes/Slice/BlkTens.lean). -/
-@[reducible] def recZ (l lg s : ℕ) : Sample GE (Fin l) :=
+@[reducible] noncomputable def recZ (l lg s : ℕ) : Sample GE (Fin l) :=
   reindex (Sample.padPow GE (Fin lg) (Fin l) (Fin 3) NZ (fun j t => j.val.testBit t.val)
     (fun t => readE (thetaE t.val)) (fun β => β.val) s) (splitEntry l s)
 

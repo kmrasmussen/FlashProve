@@ -40,3 +40,8 @@ moreLeanArgs = ["--tstack=131072"]
 name = "ShapeLines"
 globs = ["ShapeLines.+"]
 moreLeanArgs = ["--tstack=262144"]
+
+[[lean_exe]]
+name = "proved-verify"
+root = "Johnson.PVR.StandaloneMain"
+moreLinkArgs = ["Johnson/PVR/standalone_main.c", "-Wl,--wrap=main"]
