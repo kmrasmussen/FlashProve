@@ -77,7 +77,7 @@ def srS : Sz := srSz 6137119 6137119 6137119 65304
 
 /-- The sample map `recZ` of one row, written after the programs': 524,288 entries, 19
 coordinates, one answer. -/
-abbrev srZ : Sample GE srS.En := recZ 524288 19 1
+noncomputable abbrev srZ : Sample GE srS.En := recZ 524288 19 1
 
 /-- The sample map and the cut, in the sizes' own letters. -/
 theorem sr_Z : srZ = recZ srS.P.T.l 19 1 ∧ srS.P.T.l - 3 * 1 = 524285 := ⟨rfl, rfl⟩

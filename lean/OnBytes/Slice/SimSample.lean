@@ -261,7 +261,7 @@ theorem vec_sampleOf_overF (l lz : ℕ) (m : Mem) (z : List E) (beta y : E) (i :
 
 /-- The library's sample row with one pad entry, at a point of a coordinates. Entry j is at the
 vertex of the binary digits of idx j, the lowest first. The factor on the pad is not 0. -/
-@[reducible] def padRow (a : ℕ) {J : Type} (idx : J → ℕ) :
+@[reducible] noncomputable def padRow (a : ℕ) {J : Type} (idx : J → ℕ) :
     Cb.Ood.Sample GE (J ⊕ Unit) :=
   Cb.Ood.Sample.pad GE (Fin a) J Unit GEˣ (fun j t => (idx j).testBit t.val) (fun _ => 1) Units.val
 
@@ -328,7 +328,7 @@ def basis3 (i : Fin 3) : GE :=
   if i.val = 0 then 1 else if i.val = 1 then toE (0, 1, 0) else toE (0, 0, 1)
 
 /-- The library's sample row with three pad entries under 1, X, X^2. -/
-@[reducible] def padRow3 (a : ℕ) {J : Type} (idx : J → ℕ) :
+@[reducible] noncomputable def padRow3 (a : ℕ) {J : Type} (idx : J → ℕ) :
     Cb.Ood.Sample GE (J ⊕ Fin 3) :=
   Cb.Ood.Sample.pad GE (Fin a) J (Fin 3) GEˣ (fun j t => (idx j).testBit t.val) basis3 Units.val
 

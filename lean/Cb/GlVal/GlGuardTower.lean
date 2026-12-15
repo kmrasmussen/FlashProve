@@ -108,8 +108,8 @@ namespace G8T
 open LdGToy (Mem Rm Rz corner)
 
 /-- the base code (two rows: a base row has two message entries), the mask code -/
-abbrev Cb8 : LdCode E P8 := toyLd8 Bool
-abbrev Zb8 : LdCode E P8 := toyLd8 (PCol 1 1 1)
+noncomputable abbrev Cb8 : LdCode E P8 := toyLd8 Bool
+noncomputable abbrev Zb8 : LdCode E P8 := toyLd8 (PCol 1 1 1)
 
 theorem c0 (R : Type) [Fintype R] [DecidableEq R] : GlC (toyLd8 R) 6 0 :=
   glC_mono P8 _ 6 2 6 0 (glC8 R) le_rfl (Nat.zero_le _)
