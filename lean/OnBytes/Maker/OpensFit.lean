@@ -55,6 +55,7 @@ theorem opensT_some (C : CK) (ds : List RDT) (base : ℕ) (tabs : List (ℕ × L
     ∃ tab c, tabs.lookup (base + treeAt C ds q) = some tab ∧
       tab.lookup (leafAt C ds q) = some (c, op.salt, op.path) ∧
       symT' C ds q c = some op.sym := by
+  rw [opensT_eq_atTT] at h
   have h0 : atTT (symT' C ds q) tabs (base + treeAt C ds q) (leafAt C ds q) = some op := h
   unfold atTT at h0
   cases ht : tabs.lookup (base + treeAt C ds q) with
@@ -79,6 +80,7 @@ theorem opensT_of (C : CK) (ds : List RDT) (base : ℕ) (tabs : List (ℕ × Lis
     (ht : tabs.lookup (base + treeAt C ds q) = some tab)
     (hl : tab.lookup (leafAt C ds q) = some (c, s, pt)) (hy : symT' C ds q c = some y) :
     opensT C ds base tabs q = some ⟨y, s, pt⟩ := by
+  rw [opensT_eq_atTT]
   show atTT (symT' C ds q) tabs (base + treeAt C ds q) (leafAt C ds q) = _
   unfold atTT
   rw [ht]

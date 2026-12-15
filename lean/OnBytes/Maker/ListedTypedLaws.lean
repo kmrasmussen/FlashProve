@@ -85,6 +85,7 @@ tree. -/
 theorem opensT_key (C : CK) (ds : List RDT) (b : ℕ) {tabs : List (ℕ × List (ℕ × Row3))}
     {keys : ℕ → List ℕ} (hk : KeysHold tabs keys) (p : OPos (uLT C ds))
     (h : opensT C ds b tabs p ≠ none) : leafAt C ds p ∈ keys (b + treeAt C ds p) := by
+  rw [opensT_eq_atTT] at h
   obtain ⟨tab, v, h1, h2⟩ := atTT_row _ tabs _ _ h
   exact hk _ tab _ v h1 h2
 
@@ -95,6 +96,7 @@ theorem opensT_inr (C : CK) (d : RDT) (ds : List RDT) (b : ℕ)
     (fun q : OPos (uLT C ds) => opensT C (d :: ds) b tabs (.inr q)) =
       opensT C ds (b + d.trees.length) tabs := by
   funext q
+  rw [opensT_eq_atTT, opensT_eq_atTT]
   show atTT (symT' C ds q) tabs (b + (d.trees.length + treeAt C ds q)) (leafAt C ds q) =
     atTT (symT' C ds q) tabs (b + d.trees.length + treeAt C ds q) (leafAt C ds q)
   rw [Nat.add_assoc]

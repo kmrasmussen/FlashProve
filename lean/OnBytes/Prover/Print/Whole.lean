@@ -200,10 +200,12 @@ theorem symIn_colT : ∀ (ts : List _root_.Fmt.Shape) (p : PosT ts) (a : SymT ts
   | s :: _, .inl _, a => by
     have a' : Fin s.W → UInt64 := a
     show (if h : (List.ofFn (n := s.W) a).length = s.W then
-        some (fun i : Fin s.W => (List.ofFn (n := s.W) a)[i.val]'(by rw [h]; exact i.isLt))
+        let arr := (List.ofFn (n := s.W) a).toArray
+        some (fun i : Fin s.W => arr[i.val]'(by rw [List.size_toArray, h]; exact i.isLt))
       else none) = some a
     rw [dif_pos List.length_ofFn]
     refine congrArg some (funext fun i => ?_)
+    rw [List.getElem_toArray]
     exact List.getElem_ofFn _
   | _ :: ts, .inr p, a => symIn_colT ts p a
 
@@ -272,6 +274,7 @@ theorem opensT_back (base : ℕ) (start : ByteArray) (tabs : List (ℕ × List (
       tabs.lookup (base + n) = some ((rowsOf C ds opens n).map (Row.row3 start)))
     (hs : ∀ q op, opens q = some op → SaltFrom start op.salt) (p : OPos (uLT C ds)) :
     opensT C ds base tabs p = opens p := by
+  rw [opensT_eq_atTT]
   show atTT (symT' C ds p) tabs (base + treeAt C ds p) (leafAt C ds p) = _
   unfold atTT
   rw [htab _ (treeAt_lt C ds p)]

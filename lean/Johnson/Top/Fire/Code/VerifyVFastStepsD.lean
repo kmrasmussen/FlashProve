@@ -119,14 +119,18 @@ def fastSteps (t : Tag) (cfg : List (Dig 256)) (shape : Bits)
           piLE DK DP runK runP rK rP sB early ds xs dec e,
           piBE DK DP runK runP rK rP sB early ds xs dec fB with
         | some πT, some πL, some πB =>
+          let tT := Task.spawn fun _ =>
+            armTE DK DP runK runP rK rP sT sB early ds xs dec K salt p F cm rcd fT πT
+          let tL := Task.spawn fun _ =>
+            armLE DK DP runK runP rK rP sB early ds xs dec K salt p F cm rcd e πL
+          let tB := Task.spawn fun _ =>
+            armBE DK DP runK runP rK rP sB early ds xs dec K salt r₀ p F x e fB πB
           ⟨true, true, true, true, true, true, num copy πB.plains,
             (seedE DK DP runK runP rK rP sB early ds xs dec K t cfg shape pl0 pl1 seed cm
               rcd.1).det F,
             (seedE DK DP runK runP rK rP sB early ds xs dec K t cfg shape pl0 pl1 seed e.cm
               e.rcd.1).det F,
-            armTE DK DP runK runP rK rP sT sB early ds xs dec K salt p F cm rcd fT πT,
-            armLE DK DP runK runP rK rP sB early ds xs dec K salt p F cm rcd e πL,
-            armBE DK DP runK runP rK rP sB early ds xs dec K salt r₀ p F x e fB πB⟩
+            tT.get, tL.get, tB.get⟩
         | a, b, c =>
           ⟨true, true, true, a.isSome, b.isSome, c.isSome, false, false, false, false, false,
             false⟩

@@ -110,14 +110,15 @@ theorem colT_symIn :
       symIn ts p c = some y → colT ts p y = c
   | s :: _, .inl _, c, y, h => by
       have h0 : (if h : c.length = s.W then
-            some (fun i : Fin s.W => c[i.val]'(by rw [h]; exact i.isLt))
+            let a := c.toArray
+            some (fun i : Fin s.W => a[i.val]'(by rw [List.size_toArray, h]; exact i.isLt))
           else none) = some y := h
       by_cases hw : c.length = s.W
       · rw [dif_pos hw] at h0
         have e := Option.some.inj h0
         subst e
-        show List.ofFn (fun i : Fin s.W => c[i.val]'(by rw [hw]; exact i.isLt)) = c
-        exact List.ext_getElem (by simp [hw]) fun i h1 h2 => by simp
+        show List.ofFn (fun i : Fin s.W => c.toArray[i.val]'(by rw [List.size_toArray, hw]; exact i.isLt)) = c
+        exact List.ext_getElem (by simp [hw]) fun i h1 h2 => by simp [List.getElem_toArray]
       · rw [dif_neg hw] at h0
         cases h0
   | _ :: ts, .inr p, c, y, h => colT_symIn ts p c y h
@@ -241,8 +242,7 @@ theorem rvT_plainsT (C : CK) :
 theorem opensT_at (C : CK) (ds : List RDT) (base : ℕ) (tabs : List (ℕ × List (ℕ × Row3)))
     (n x : ℕ) (p : OPos (uLT C ds)) (hp : posAtST C ds n x = some p) :
     opensT C ds base tabs p = atTT (symT' C ds p) tabs (base + n) x := by
-  unfold opensT
-  rw [place_posAtST C ds n x p hp]
+  rw [opensT_eq_atTT, place_posAtST C ds n x p hp]
 
 /-- **A column of the view.** Let n be a tree of the stretch, of the shape sh; let the tables hold,
 under the tree's number over the file and the leaf x below 2 ^ sh.a, a column c of sh.W words. Let

@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <sys/resource.h>
 
 typedef struct {
   int      m_rc;
@@ -31,6 +32,7 @@ char ** lean_setup_args(int argc, char ** argv);
 void lean_initialize_runtime_module(void);
 void lean_set_panic_messages(bool flag);
 void lean_io_mark_end_initialization(void);
+void lean_internal_set_thread_stack_size(size_t sz);
 void lean_init_task_manager(void);
 void lean_finalize_task_manager(void);
 lean_object * lean_mk_string(char const * s);
@@ -44,6 +46,12 @@ int __wrap_main(int argc, char ** argv) {
   lean_object * in;
   lean_object * res;
   argv = lean_setup_args(argc, argv);
+  {
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 0x20000) {
+      lean_internal_set_thread_stack_size((size_t)(rl.rlim_cur - 0x20000));
+    }
+  }
   lean_initialize_runtime_module();
   lean_set_panic_messages(false);
   res = initialize_verifiableInference_Johnson_PVR_StandaloneMain(1 /* builtin */);
