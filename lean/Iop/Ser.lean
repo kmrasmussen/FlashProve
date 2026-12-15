@@ -241,6 +241,61 @@ def toBits : ℕ → ℕ → List Bool
   | 0, _ => []
   | w + 1, v => toBits w (v / 2) ++ [decide (v % 2 = 1)]
 
+/-- Tail-recursive accumulator version of `toBits`. -/
+def toBitsAux : ℕ → ℕ → List Bool → List Bool
+  | 0, _, acc => acc
+  | w + 1, v, acc => toBitsAux w (v / 2) (decide (v % 2 = 1) :: acc)
+
+/-- Fast `UInt64` path for `toBitsAux` avoiding GMP arithmetic when `v < 2^64`. -/
+def toBitsU64 : ℕ → UInt64 → List Bool → List Bool
+  | 0, _, acc => acc
+  | w + 1, v, acc => toBitsU64 w (v >>> 1) (((v &&& 1) == 1) :: acc)
+
+/-- O(w) tail-recursive implementation of `toBits`. -/
+def toBitsFast (w v : ℕ) : List Bool :=
+  if v < 18446744073709551616 then toBitsU64 w (UInt64.ofNat v) [] else toBitsAux w v []
+
+theorem toBitsAux_eq (w v : ℕ) (acc : List Bool) :
+    toBitsAux w v acc = toBits w v ++ acc := by
+  induction w generalizing v acc with
+  | zero => rfl
+  | succ w ih =>
+    rw [toBitsAux, ih, toBits, List.append_assoc]
+    rfl
+
+private theorem uint64_shift1_toNat (v : UInt64) : (v >>> 1).toNat = v.toNat / 2 := by
+  rw [UInt64.toNat_shiftRight]
+  simp [Nat.shiftRight_eq_div_pow]
+
+private theorem uint64_and1_eq (v : UInt64) : ((v &&& 1) == 1) = decide (v.toNat % 2 = 1) := by
+  have h : (v &&& 1).toNat = v.toNat % 2 := by
+    rw [UInt64.toNat_and]
+    exact Nat.and_one_is_mod v.toNat
+  rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_eq]
+  constructor
+  · intro heq
+    have := congrArg UInt64.toNat heq
+    rw [h] at this
+    exact this
+  · intro hmod
+    apply UInt64.toNat_inj.1
+    rw [h]
+    exact hmod
+
+theorem toBitsU64_eq (w : ℕ) (v : UInt64) (acc : List Bool) :
+    toBitsU64 w v acc = toBitsAux w v.toNat acc := by
+  induction w generalizing v acc with
+  | zero => rfl
+  | succ w ih =>
+    rw [toBitsU64, ih, uint64_shift1_toNat, uint64_and1_eq, toBitsAux]
+
+@[csimp] theorem toBits_eq_fast : toBits = toBitsFast := by
+  funext w v
+  unfold toBitsFast
+  by_cases h : v < 18446744073709551616
+  · rw [if_pos h, toBitsU64_eq, UInt64.toNat_ofNat_of_lt' h, toBitsAux_eq, List.append_nil]
+  · rw [if_neg h, toBitsAux_eq, List.append_nil]
+
 /-- the number with the given binary digits, the most significant first -/
 def fromBits (l : List Bool) : ℕ := l.foldl (fun a b => 2 * a + cond b 1 0) 0
 

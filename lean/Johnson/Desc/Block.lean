@@ -533,6 +533,33 @@ def sendRound : List Fmt.DeclaredRound → Nat → Option Nat
   | [], _ => none
   | r :: l, n => if n < r.entry.roots then some 0 else (sendRound l (n - r.entry.roots)).map (· + 1)
 
+/-- Tail-recursive accumulator version of `sendRound`. -/
+def sendRoundAux : List Fmt.DeclaredRound → Nat → Nat → Option Nat
+  | [], _, _ => none
+  | r :: l, n, idx =>
+    if n < r.entry.roots then some idx else sendRoundAux l (n - r.entry.roots) (idx + 1)
+
+def sendRoundFast (l : List Fmt.DeclaredRound) (n : Nat) : Option Nat :=
+  sendRoundAux l n 0
+
+theorem sendRoundAux_eq (l : List Fmt.DeclaredRound) :
+    ∀ n idx : Nat, sendRoundAux l n idx = (sendRound l n).map (· + idx) := by
+  induction l with
+  | nil => intro n idx; rfl
+  | cons r l ih =>
+    intro n idx
+    unfold sendRoundAux sendRound
+    split
+    · simp
+    · rw [ih]
+      cases sendRound l (n - r.entry.roots) <;> simp <;> omega
+
+@[csimp] theorem sendRound_eq_fast : sendRound = sendRoundFast := by
+  funext l n
+  unfold sendRoundFast
+  rw [sendRoundAux_eq]
+  cases sendRound l n <;> simp
+
 /-- A round draws an element, a position or a matrix entry. -/
 def drawsAny (r : Fmt.DeclaredRound) : Bool := r.entry.drawE + r.entry.poss + r.entry.trits != 0
 
