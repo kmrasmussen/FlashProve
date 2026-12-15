@@ -124,8 +124,8 @@ theorem fastStepsT_never (never : ∀ rr v, dec rr v = false) (t : Tag) (cfg : L
           first
           | (simp [FastSteps.yes]; done)
           | (dsimp only
-             simp [FastSteps.yes, armLE_never DK DP runK runP rK rP sB early ds xs dec K salt
-                 never])
+             simp [FastSteps.yes, Task.spawn, armLE_never DK DP runK runP rK rP sB early ds xs dec K
+                 salt never])
       · rw [if_neg h]; rfl
 
 end VerifiableInference.OnPublicFiles.SlotsBehindCutD

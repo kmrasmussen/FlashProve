@@ -67,17 +67,20 @@ openings at its positions. tabs: the tables of all openings of the file, keyed b
 over the whole file. os: the chain's rounds as read, the seal among them (it sends no root). -/
 def str₁ (pF : TF) (pl₁ : Plains (uLT C D.ds₁)) (tabs : List (ℕ × List (ℕ × Row3)))
     (os : List Fmt.RoundOut) : ChainStr 256 (chainsOf C D tF tJ t3).c₁ :=
-  ⟨rootsT os, (pF, pl₁), behind tF (opensT C D.ds₁ 0 tabs)⟩
+  let tabMap := tabMapOf tabs
+  ⟨rootsT os, (pF, pl₁), behind tF (fun p => openAt C tabMap 0 D.ds₁ p)⟩
 
 /-- What is read for the second chain. -/
 def str₂ (pJ : TJ) (pl₂ : Plains (uLT C D.ds₂)) (tabs : List (ℕ × List (ℕ × Row3)))
     (os : List Fmt.RoundOut) : ChainStr 256 (chainsOf C D tF tJ t3).c₂ :=
-  ⟨rootsT os, (pJ, pl₂), behind tJ (opensT C D.ds₂ D.t₁ tabs)⟩
+  let tabMap := tabMapOf tabs
+  ⟨rootsT os, (pJ, pl₂), behind tJ (fun p => openAt C tabMap D.t₁ D.ds₂ p)⟩
 
 /-- What is read for the third chain. -/
 def str₃ (p3 : T3) (pl₃ : Plains (uLT C D.ds₃)) (tabs : List (ℕ × List (ℕ × Row3)))
     (os : List Fmt.RoundOut) : ChainStr 256 (chainsOf C D tF tJ t3).c₃ :=
-  ⟨rootsT os, (p3, pl₃), behind t3 (opensT C D.ds₃ (D.t₁ + D.t₂) tabs)⟩
+  let tabMap := tabMapOf tabs
+  ⟨rootsT os, (p3, pl₃), behind t3 (fun p => openAt C tabMap (D.t₁ + D.t₂) D.ds₃ p)⟩
 
 variable {Xi : Type} (silent : Xi → TF → TJ → T3 → Bool) (run : Xi → View → View → View → Bool)
 
