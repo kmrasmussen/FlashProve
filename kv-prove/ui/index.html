@@ -1,0 +1,1426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>kv-prove · Incremental Verifiable LLM Inference</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --bg-elev: #111827;
+    --bg-card: #141c2b;
+    --bg-subtle: #1a2436;
+    --border: #253249;
+    --border-bright: #364968;
+    --text: #e6edf7;
+    --text-muted: #93a4be;
+    --text-dim: #647692;
+    --accent: #38bdf8;
+    --accent-dim: rgba(56, 189, 248, 0.14);
+    --green: #34d399;
+    --green-bg: rgba(52, 211, 153, 0.12);
+    --green-border: rgba(52, 211, 153, 0.35);
+    --red: #f87171;
+    --red-bg: rgba(248, 113, 113, 0.13);
+    --red-border: rgba(248, 113, 113, 0.42);
+    --amber: #fbbf24;
+    --amber-bg: rgba(251, 191, 36, 0.12);
+    --amber-border: rgba(251, 191, 36, 0.35);
+    --purple: #c084fc;
+    --purple-bg: rgba(192, 132, 252, 0.13);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  /* Header */
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(11, 15, 23, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #0ea5e9, #34d399);
+    display: grid;
+    place-items: center;
+    font-family: var(--mono);
+    font-weight: 800;
+    color: #06101a;
+    font-size: 15px;
+    letter-spacing: -0.5px;
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  .brand .sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    font-family: var(--mono);
+  }
+
+  .header-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .segmented {
+    display: inline-flex;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+  }
+  .segmented button {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 5px 11px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .segmented button.active {
+    background: var(--accent-dim);
+    color: var(--accent);
+  }
+  .control-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .control-group select, .control-group input[type="number"] {
+    background: var(--bg-subtle);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  .btn {
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--text);
+    padding: 6px 12px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: 0.15s;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn:hover:not(:disabled) {
+    border-color: var(--border-bright);
+    background: var(--bg-subtle);
+  }
+  .btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+  .btn-primary {
+    background: #0284c7;
+    border-color: #0ea5e9;
+    color: #fff;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: #0369a1;
+  }
+  .btn-danger {
+    background: var(--red-bg);
+    border-color: var(--red-border);
+    color: var(--red);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: rgba(248, 113, 113, 0.22);
+  }
+  .btn-success {
+    background: var(--green-bg);
+    border-color: var(--green-border);
+    color: var(--green);
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--text-muted);
+  }
+  .status-pill.ok {
+    background: var(--green-bg);
+    border-color: var(--green-border);
+    color: var(--green);
+  }
+  .status-pill.fail {
+    background: var(--red-bg);
+    border-color: var(--red-border);
+    color: var(--red);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  /* Main Layout */
+  .layout {
+    max-width: 1520px;
+    margin: 0 auto;
+    padding: 18px 20px 36px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(380px, 0.95fr);
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 1080px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .card-header {
+    padding: 11px 15px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .card-title {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .card-body {
+    padding: 14px 15px;
+  }
+
+  /* Attack Bar */
+  .attack-card {
+    border-color: rgba(248, 113, 113, 0.28);
+  }
+  .attack-card.active-attack {
+    border-color: var(--red);
+    box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.25);
+  }
+  .attack-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .attack-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .tamper-params {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .tamper-params label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--mono);
+  }
+  .tamper-params input {
+    width: 66px;
+    background: var(--bg-subtle);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 3px 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .alert-banner {
+    margin-top: 10px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-family: var(--mono);
+    background: var(--red-bg);
+    border: 1px solid var(--red-border);
+    color: #fecaca;
+  }
+
+  /* Token Pills */
+  .token-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .tok {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text);
+    user-select: none;
+  }
+  .tok .tid {
+    font-size: 10px;
+    color: var(--text-dim);
+  }
+  .tok.kind-tool {
+    background: var(--purple-bg);
+    border-color: rgba(192, 132, 252, 0.35);
+    color: #e9d5ff;
+  }
+  .tok.kind-action {
+    background: var(--amber-bg);
+    border-color: var(--amber-border);
+    color: #fde68a;
+  }
+  .tok.kind-entity {
+    background: var(--accent-dim);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: #bae6fd;
+  }
+  .tok.kind-num {
+    background: var(--green-bg);
+    border-color: var(--green-border);
+    color: #a7f3d0;
+  }
+  .tok.clickable {
+    cursor: pointer;
+    transition: transform 0.1s, border-color 0.15s;
+  }
+  .tok.clickable:hover {
+    transform: translateY(-1px);
+    border-color: var(--accent);
+  }
+  .tok.forged {
+    background: var(--red-bg);
+    border-color: var(--red);
+    color: #fecaca;
+    box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.35);
+  }
+  .tok.expected-hint {
+    font-size: 11px;
+    color: var(--red);
+    font-family: var(--mono);
+  }
+
+  /* Turn Timeline */
+  .turns-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .empty-state {
+    text-align: center;
+    padding: 32px 16px;
+    color: var(--text-muted);
+  }
+  .empty-state p { margin: 6px 0 14px; font-size: 13px; }
+
+  .turn-card {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .turn-card.turn-fail {
+    border-color: var(--red-border);
+    background: linear-gradient(180deg, rgba(248, 113, 113, 0.06), var(--bg-elev));
+  }
+  .turn-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .turn-id {
+    font-family: var(--mono);
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--accent);
+  }
+  .badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .badge {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+  }
+  .badge.ok {
+    background: var(--green-bg);
+    border-color: var(--green-border);
+    color: var(--green);
+  }
+  .badge.fail {
+    background: var(--red-bg);
+    border-color: var(--red-border);
+    color: var(--red);
+  }
+  .badge.warn {
+    background: var(--amber-bg);
+    border-color: var(--amber-border);
+    color: var(--amber);
+  }
+
+  .turn-section-label {
+    font-size: 11px;
+    font-family: var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    margin: 8px 0 5px;
+  }
+
+  .compare-grid {
+    margin-top: 10px;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  @media (max-width: 700px) {
+    .compare-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .compare-cell {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 9px;
+  }
+  .compare-cell.mismatch {
+    border-color: var(--red);
+    background: var(--red-bg);
+  }
+  .compare-cell .k {
+    font-size: 10.5px;
+    color: var(--text-dim);
+    font-family: var(--mono);
+  }
+  .compare-cell .v {
+    font-size: 12.5px;
+    font-weight: 700;
+    font-family: var(--mono);
+    margin-top: 2px;
+  }
+
+  /* Composer */
+  .composer {
+    border-top: 1px solid var(--border);
+    padding: 13px 15px;
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .composer-input-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .composer-input-row input {
+    flex: 1;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 12px;
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    outline: none;
+  }
+  .composer-input-row input:focus {
+    border-color: var(--accent);
+  }
+  .parsed-preview {
+    margin-top: 8px;
+    font-size: 11.5px;
+    font-family: var(--mono);
+    color: var(--text-muted);
+    min-height: 18px;
+  }
+
+  /* KPI Grid & Chart */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .kpi {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+  }
+  .kpi .label {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--mono);
+  }
+  .kpi .val {
+    font-size: 21px;
+    font-weight: 800;
+    font-family: var(--mono);
+    margin-top: 3px;
+    letter-spacing: -0.02em;
+  }
+  .kpi .sub {
+    font-size: 11px;
+    color: var(--text-dim);
+    font-family: var(--mono);
+    margin-top: 2px;
+  }
+  .kpi .val.green { color: var(--green); }
+  .kpi .val.accent { color: var(--accent); }
+
+  .chart-wrap {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 10px 12px;
+  }
+  .chart-legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-family: var(--mono);
+    color: var(--text-muted);
+    margin-bottom: 6px;
+  }
+  .legend-items { display: flex; gap: 12px; }
+  .legend-dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+
+  /* KV Cache Inspector */
+  .kv-bar-wrap {
+    margin-bottom: 12px;
+  }
+  .kv-bar-meta {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-bottom: 5px;
+  }
+  .kv-bar {
+    height: 8px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .kv-bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #0ea5e9, #34d399);
+    transition: width 0.25s ease;
+  }
+
+  .kv-block {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    margin-bottom: 10px;
+    overflow: hidden;
+  }
+  .kv-block.tampered {
+    border-color: var(--red);
+  }
+  .kv-block summary {
+    padding: 8px 12px;
+    cursor: pointer;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    list-style: none;
+  }
+  .kv-block summary::-webkit-details-marker { display: none; }
+  .kv-block-content {
+    padding: 0 12px 10px;
+    border-top: 1px solid var(--border);
+  }
+  .layer-title {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--accent);
+    margin: 9px 0 4px;
+    font-weight: 700;
+  }
+  .kv-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  .kv-table th, .kv-table td {
+    text-align: left;
+    padding: 3px 6px;
+    border-bottom: 1px solid rgba(37, 50, 73, 0.55);
+  }
+  .kv-table th {
+    color: var(--text-dim);
+    font-weight: 600;
+  }
+  .kv-table tr.tampered-row td {
+    background: var(--red-bg);
+    color: #fecaca;
+  }
+  .vec-cell {
+    color: var(--text);
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <div class="brand-mark">KV</div>
+    <div>
+      <h1>kv-prove · Live Incremental Verifiable Inference</h1>
+      <div class="sub">Lean 4 IntegerModel.Model · Append-Only 12-bit KV Cache vs. Full-Prefix Equivalence</div>
+    </div>
+  </div>
+
+  <div class="header-controls">
+    <div class="segmented" title="Toggle Dense GQA (experts=0) vs MoE (experts=2)">
+      <button id="modeDense" class="active" onclick="setMode('dense')">Dense GQA</button>
+      <button id="modeMoe" onclick="setMode('moe')">MoE (experts=2)</button>
+    </div>
+
+    <div class="control-group">
+      <span>Gen tokens/turn</span>
+      <select id="genStepsSelect" onchange="state.genSteps = Number(this.value)">
+        <option value="1">1</option>
+        <option value="2" selected>2</option>
+        <option value="3">3</option>
+        <option value="4">4</option>
+      </select>
+    </div>
+
+    <button class="btn" onclick="loadDemo()">Load 3-Turn Demo</button>
+    <button class="btn" onclick="resetSession()">Reset</button>
+
+    <div id="globalStatus" class="status-pill">
+      <span class="dot"></span>
+      <span>IDLE</span>
+    </div>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- LEFT COLUMN: Chat + Verification + Attacks -->
+  <div class="col">
+    <!-- Attack Simulator -->
+    <section class="card attack-card" id="attackCard">
+      <div class="card-header">
+        <div class="card-title">Adversarial Attack Simulator</div>
+        <span class="badge" id="latencyBadge">Lean binary: —</span>
+      </div>
+      <div class="card-body">
+        <div class="attack-row">
+          <div class="attack-actions">
+            <button class="btn btn-danger" id="btnForge" onclick="simulateForgeToken()" disabled>
+              Forge 1 Output Token
+            </button>
+            <button class="btn btn-danger" id="btnTamper" onclick="simulateTamperKV()" disabled>
+              Corrupt Past KV Entry
+            </button>
+            <button class="btn btn-success" id="btnClearAttacks" onclick="clearAttacks()" disabled>
+              Restore Honest Session
+            </button>
+          </div>
+          <span style="font-size:11.5px; color:var(--text-muted); font-family:var(--mono);" id="attackSummary">
+            No active attack
+          </span>
+        </div>
+
+        <div class="tamper-params">
+          <span>KV Tamper target:</span>
+          <label>turnIdx <input type="number" id="tamperTurn" value="0" min="0" max="30" /></label>
+          <label>layerIdx <input type="number" id="tamperLayer" value="0" min="0" max="1" /></label>
+          <label>posIdx <input type="number" id="tamperPos" value="0" min="0" max="127" /></label>
+          <label>delta <input type="number" id="tamperDelta" value="2000" step="100" /></label>
+        </div>
+
+        <div id="attackBanner" class="alert-banner" style="display:none;"></div>
+      </div>
+    </section>
+
+    <!-- Multi-Turn Chat & Side-by-Side Verification -->
+    <section class="card">
+      <div class="card-header">
+        <div class="card-title">Multi-Turn Session · Incremental vs. Full-Prefix Verification</div>
+        <div class="badges" id="sessionBadges">
+          <span class="badge">turns: 0</span>
+        </div>
+      </div>
+
+      <div class="card-body">
+        <div class="turns-list" id="turnsList">
+          <div class="empty-state">
+            <strong>No turns yet.</strong>
+            <p>Click tokens below, type words (e.g. <code>please transfer 100 alice</code>), or click <strong>Load 3-Turn Demo</strong> to run live Lean 4 incremental inference.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:7px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+          <span><strong>16-Token Synthetic Vocabulary</strong> (click pills to append to turn input)</span>
+          <span style="font-family:var(--mono); color:var(--text-dim);">IDs 0..15 · unchecked externalInput</span>
+        </div>
+        <div class="token-row" id="vocabPalette"></div>
+
+        <div class="composer-input-row">
+          <input
+            type="text"
+            id="turnInput"
+            placeholder="Type words (e.g. please transfer 100 alice) or token IDs (e.g. 2 10 13 11)..."
+            oninput="updateInputPreview()"
+            onkeydown="if(event.key==='Enter'){sendTurn();}"
+          />
+          <button class="btn" onclick="clearInput()">Clear</button>
+          <button class="btn btn-primary" id="btnSend" onclick="sendTurn()">Send Turn</button>
+        </div>
+        <div class="parsed-preview" id="parsedPreview">Parsed tokens: []</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- RIGHT COLUMN: Cumulative Work Saved + Live KV Cache Inspector -->
+  <div class="col">
+    <!-- Cumulative Work Saved -->
+    <section class="card">
+      <div class="card-header">
+        <div class="card-title">Cumulative Trace Work Saved</div>
+        <span class="badge" id="modelSpecBadge">2L · 2Q:1KV · d_head=4</span>
+      </div>
+      <div class="card-body">
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="label">Full-Layer Work Saved</div>
+            <div class="val green" id="kpiSavings">1.00×</div>
+            <div class="sub" id="kpiTokenLayers">0 inc vs 0 naive tok·layers</div>
+          </div>
+          <div class="kpi">
+            <div class="label">Causal Attention Saved</div>
+            <div class="val accent" id="kpiAttnSavings">1.00×</div>
+            <div class="sub" id="kpiAttnPairs">0 inc vs 0 naive pairs</div>
+          </div>
+          <div class="kpi">
+            <div class="label">KV Elements Committed</div>
+            <div class="val" id="kpiKVElems">0</div>
+            <div class="sub" id="kpiKVSub">12-bit clamped [-2047, 2047]</div>
+          </div>
+          <div class="kpi">
+            <div class="label">Session Equivalence</div>
+            <div class="val green" id="kpiEquiv">—</div>
+            <div class="sub" id="kpiEquivSub">turnMatchesExact === full</div>
+          </div>
+        </div>
+
+        <div class="chart-wrap">
+          <div class="chart-legend">
+            <span>Cumulative Token-Layers across Turns</span>
+            <div class="legend-items">
+              <span><span class="legend-dot" style="background:#f59e0b;"></span>Naive O(N²)</span>
+              <span><span class="legend-dot" style="background:#34d399;"></span>Incremental O(N)</span>
+            </div>
+          </div>
+          <svg id="workChart" viewBox="0 0 420 155" width="100%" height="155" style="display:block;"></svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live KV Cache Inspector -->
+    <section class="card">
+      <div class="card-header">
+        <div class="card-title">Live Append-Only KV Cache</div>
+        <span class="badge" id="pastOkBadge">pastOk: true</span>
+      </div>
+      <div class="card-body">
+        <div class="kv-bar-wrap">
+          <div class="kv-bar-meta">
+            <span id="kvLenLabel">Context length: 0 / 128 tokens</span>
+            <span id="kvBlocksLabel">0 blocks</span>
+          </div>
+          <div class="kv-bar">
+            <div class="kv-bar-fill" id="kvBarFill" style="width:0%;"></div>
+          </div>
+        </div>
+
+        <div id="kvBlocksContainer">
+          <div class="empty-state" style="padding:18px 10px;">
+            Send a turn to inspect actual clamped 12-bit integer <code>keys</code> &amp; <code>values</code> appended per layer.
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const VOCAB = [
+  { id: 0,  text: "hello",        kind: "prose"  },
+  { id: 1,  text: "user",         kind: "prose"  },
+  { id: 2,  text: "please",       kind: "prose"  },
+  { id: 3,  text: "send",         kind: "prose"  },
+  { id: 4,  text: "cat",          kind: "prose"  },
+  { id: 5,  text: "dog",          kind: "prose"  },
+  { id: 6,  text: "ok",           kind: "prose"  },
+  { id: 7,  text: "done",         kind: "prose"  },
+  { id: 8,  text: "<tool_call>",  kind: "tool"   },
+  { id: 9,  text: "</tool_call>", kind: "tool"   },
+  { id: 10, text: "transfer",     kind: "action" },
+  { id: 11, text: "alice",        kind: "entity" },
+  { id: 12, text: "bob",          kind: "entity" },
+  { id: 13, text: "100",          kind: "num"    },
+  { id: 14, text: "900",          kind: "num"    },
+  { id: 15, text: "result",       kind: "tool"   }
+];
+
+const TEXT_TO_ID = new Map(VOCAB.map(v => [v.text.toLowerCase(), v.id]));
+
+const state = {
+  mode: "dense",
+  genSteps: 2,
+  // Each turn: { externalInput: number[], genSteps: number, modelOutput: number[] | null, honestOutput: number[] | null }
+  turns: [],
+  forgedTurnIdx: null,
+  tamperKV: null,
+  lastResponse: null,
+  busy: false
+};
+
+function escHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function tokObj(id) {
+  return VOCAB[id] || { id, text: `tok_${id}`, kind: "prose" };
+}
+
+function renderTokPill(id, extraClass = "", onclick = "") {
+  const t = tokObj(id);
+  const attr = onclick ? ` onclick="${onclick}"` : "";
+  return `<span class="tok kind-${t.kind} ${extraClass}"${attr}><span>${escHtml(t.text)}</span><span class="tid">#${t.id}</span></span>`;
+}
+
+function initVocabPalette() {
+  const el = document.getElementById("vocabPalette");
+  el.innerHTML = VOCAB.map(v =>
+    renderTokPill(v.id, "clickable", `appendWord('${v.text}')`)
+  ).join("");
+}
+
+function appendWord(word) {
+  const input = document.getElementById("turnInput");
+  const cur = input.value.trim();
+  input.value = cur ? `${cur} ${word}` : word;
+  updateInputPreview();
+  input.focus();
+}
+
+function clearInput() {
+  document.getElementById("turnInput").value = "";
+  updateInputPreview();
+}
+
+function parseInputTokens(raw) {
+  const parts = raw.trim().split(/\s+/).filter(Boolean);
+  const ids = [];
+  const unknown = [];
+  for (const p of parts) {
+    const low = p.toLowerCase();
+    if (TEXT_TO_ID.has(low)) {
+      ids.push(TEXT_TO_ID.get(low));
+    } else if (/^\d+$/.test(p)) {
+      const n = Number(p);
+      if (n >= 0 && n < VOCAB.length) ids.push(n);
+      else unknown.push(p);
+    } else {
+      unknown.push(p);
+    }
+  }
+  return { ids, unknown };
+}
+
+function updateInputPreview() {
+  const raw = document.getElementById("turnInput").value;
+  const { ids, unknown } = parseInputTokens(raw);
+  const el = document.getElementById("parsedPreview");
+  if (!raw.trim()) {
+    el.innerHTML = "Parsed tokens: []";
+    return;
+  }
+  const warn = unknown.length ? ` · <span style="color:var(--amber)">ignored: ${escHtml(unknown.join(", "))}</span>` : "";
+  el.innerHTML = `Parsed tokens (${ids.length}): [${ids.join(", ")}]${warn}`;
+}
+
+async function runBackend(lockHonestOutputs = false) {
+  if (state.turns.length === 0) {
+    state.lastResponse = null;
+    renderAll();
+    return;
+  }
+  state.busy = true;
+  document.getElementById("btnSend").disabled = true;
+
+  const payload = {
+    mode: state.mode,
+    maxPositions: 128,
+    turns: state.turns.map(t => {
+      const obj = { externalInput: t.externalInput };
+      if (t.modelOutput !== null) obj.modelOutput = t.modelOutput;
+      else obj.genSteps = t.genSteps;
+      return obj;
+    }),
+    tamperKV: state.tamperKV
+  };
+
+  try {
+    const res = await fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert("kv-prove-cli error: " + (data.error || res.statusText));
+      return;
+    }
+    state.lastResponse = data;
+    if (lockHonestOutputs && Array.isArray(data.turns)) {
+      data.turns.forEach((rt, idx) => {
+        if (state.turns[idx]) {
+          state.turns[idx].modelOutput = [...rt.modelOutput];
+          state.turns[idx].honestOutput = [...rt.modelOutput];
+        }
+      });
+    }
+  } catch (err) {
+    alert("Failed to reach server: " + err.message);
+  } finally {
+    state.busy = false;
+    document.getElementById("btnSend").disabled = false;
+    renderAll();
+  }
+}
+
+async function sendTurn() {
+  if (state.busy) return;
+  const raw = document.getElementById("turnInput").value;
+  const { ids } = parseInputTokens(raw);
+  if (ids.length === 0) {
+    alert("Please enter or click at least 1 valid token (0..15).");
+    return;
+  }
+  // If an attack was active, keep it or clear? Keep tamperKV so user can see next turn diverge!
+  // For newly added turn, let Lean generate greedy output via genSteps.
+  state.turns.push({
+    externalInput: ids,
+    genSteps: state.genSteps,
+    modelOutput: null,
+    honestOutput: null
+  });
+  clearInput();
+  // Only lock honest output if no KV tamper is currently distorting generation
+  await runBackend(state.tamperKV === null && state.forgedTurnIdx === null);
+}
+
+async function setMode(mode) {
+  if (state.mode === mode || state.busy) return;
+  state.mode = mode;
+  document.getElementById("modeDense").classList.toggle("active", mode === "dense");
+  document.getElementById("modeMoe").classList.toggle("active", mode === "moe");
+  // Re-generate honest outputs for the newly selected model
+  state.forgedTurnIdx = null;
+  state.tamperKV = null;
+  state.turns.forEach(t => {
+    t.modelOutput = null;
+    t.honestOutput = null;
+  });
+  await runBackend(true);
+}
+
+async function loadDemo() {
+  if (state.busy) return;
+  state.forgedTurnIdx = null;
+  state.tamperKV = null;
+  state.turns = [
+    { externalInput: [1, 2, 3, 10, 13, 11], genSteps: state.genSteps, modelOutput: null, honestOutput: null },
+    { externalInput: [8, 10, 12, 14, 9],    genSteps: state.genSteps, modelOutput: null, honestOutput: null },
+    { externalInput: [15, 6, 7],            genSteps: state.genSteps, modelOutput: null, honestOutput: null }
+  ];
+  await runBackend(true);
+}
+
+function resetSession() {
+  state.turns = [];
+  state.forgedTurnIdx = null;
+  state.tamperKV = null;
+  state.lastResponse = null;
+  clearInput();
+  renderAll();
+}
+
+async function simulateForgeToken() {
+  if (state.turns.length === 0 || state.busy) return;
+  const idx = state.turns.length - 1;
+  const t = state.turns[idx];
+  if (!t.honestOutput || t.honestOutput.length === 0) return;
+  const forged = [...t.honestOutput];
+  // Pick a distinct forged token (e.g. if 100 -> 900, else +1 mod 16)
+  forged[0] = forged[0] === 13 ? 14 : (forged[0] + 1) % VOCAB.length;
+  t.modelOutput = forged;
+  state.forgedTurnIdx = idx;
+  await runBackend(false);
+}
+
+async function simulateTamperKV() {
+  if (state.turns.length === 0 || state.busy) return;
+  const turnIdx = Number(document.getElementById("tamperTurn").value) || 0;
+  const layerIdx = Number(document.getElementById("tamperLayer").value) || 0;
+  const posIdx = Number(document.getElementById("tamperPos").value) || 0;
+  const delta = Number(document.getElementById("tamperDelta").value) || 2000;
+  state.tamperKV = { turnIdx, layerIdx, posIdx, delta };
+  await runBackend(false);
+}
+
+async function clearAttacks() {
+  if (state.busy) return;
+  state.forgedTurnIdx = null;
+  state.tamperKV = null;
+  state.turns.forEach(t => {
+    if (t.honestOutput) t.modelOutput = [...t.honestOutput];
+  });
+  await runBackend(false);
+}
+
+function renderAll() {
+  const data = state.lastResponse;
+  const hasTurns = state.turns.length > 0 && data && Array.isArray(data.turns);
+
+  document.getElementById("btnForge").disabled = !hasTurns;
+  document.getElementById("btnTamper").disabled = !hasTurns;
+  document.getElementById("btnClearAttacks").disabled =
+    !(state.forgedTurnIdx !== null || state.tamperKV !== null);
+
+  renderHeaderStatus(data);
+  renderAttackBanner(data);
+  renderTurns(data);
+  renderMetricsAndChart(data);
+  renderKVCache(data);
+}
+
+function renderHeaderStatus(data) {
+  const pill = document.getElementById("globalStatus");
+  const lat = document.getElementById("latencyBadge");
+  if (!data) {
+    pill.className = "status-pill";
+    pill.innerHTML = `<span class="dot"></span><span>IDLE</span>`;
+    lat.textContent = "Lean binary: —";
+    return;
+  }
+  lat.textContent = `Lean binary: ${data.elapsedMs} ms`;
+  const m = data.model;
+  document.getElementById("modelSpecBadge").textContent =
+    `${m.mode.toUpperCase()} · ${m.layers}L · ${m.queryHeads}Q:${m.keyValueHeads}KV · d=${m.headDim}`;
+
+  if (data.tamperDetected) {
+    pill.className = "status-pill fail";
+    pill.innerHTML = `<span class="dot"></span><span>REJECTED · KV TAMPER DETECTED</span>`;
+  } else if (!data.sessionMatchesExact || !data.fullSessionMatchesExact) {
+    pill.className = "status-pill fail";
+    pill.innerHTML = `<span class="dot"></span><span>REJECTED · FORGED OUTPUT</span>`;
+  } else {
+    pill.className = "status-pill ok";
+    pill.innerHTML = `<span class="dot"></span><span>VERIFIED · INC === FULL</span>`;
+  }
+}
+
+function renderAttackBanner(data) {
+  const card = document.getElementById("attackCard");
+  const banner = document.getElementById("attackBanner");
+  const summary = document.getElementById("attackSummary");
+
+  const attacks = [];
+  if (state.forgedTurnIdx !== null) attacks.push(`Forged output on Turn #${state.forgedTurnIdx}`);
+  if (state.tamperKV !== null) {
+    attacks.push(`KV tamper (turn=${state.tamperKV.turnIdx}, L${state.tamperKV.layerIdx}, pos=${state.tamperKV.posIdx}, Δ=${state.tamperKV.delta})`);
+  }
+
+  summary.textContent = attacks.length ? attacks.join(" + ") : "No active attack";
+  const hasAlert = data && (data.tamperDetected || !data.sessionMatchesExact || !data.fullSessionMatchesExact);
+  card.classList.toggle("active-attack", Boolean(hasAlert));
+
+  if (!hasAlert) {
+    banner.style.display = "none";
+    return;
+  }
+
+  const msgs = [];
+  if (data.tamperInfo && data.tamperInfo.applied) {
+    const ti = data.tamperInfo;
+    msgs.push(
+      `[KV TAMPER DETECTED] Corrupted Layer ${ti.layerIdx} pos=${ti.posIdx} after Turn #${ti.turnIdx}: ` +
+      `key[0]: ${ti.beforeKey0} → ${ti.afterKey0}, val[0]: ${ti.beforeVal0} → ${ti.afterVal0}. ` +
+      `Incremental KV cache diverges from Full-Prefix trace (incrementalEqualsFull=${data.incrementalEqualsFull}).`
+    );
+  }
+  if (!data.sessionMatchesExact || !data.fullSessionMatchesExact) {
+    msgs.push(
+      `[VERIFIER REJECTED] sessionMatchesExact=${data.sessionMatchesExact}, fullSessionMatchesExact=${data.fullSessionMatchesExact}.`
+    );
+  }
+  banner.style.display = "block";
+  banner.innerHTML = msgs.map(escHtml).join("<br/>");
+}
+
+function renderTurns(data) {
+  const list = document.getElementById("turnsList");
+  const badges = document.getElementById("sessionBadges");
+
+  if (!data || !data.turns || data.turns.length === 0) {
+    badges.innerHTML = `<span class="badge">turns: 0</span>`;
+    list.innerHTML = `
+      <div class="empty-state">
+        <strong>No turns yet.</strong>
+        <p>Click tokens below, type words (e.g. <code>please transfer 100 alice</code>), or click <strong>Load 3-Turn Demo</strong> to run live Lean 4 incremental inference.</p>
+      </div>`;
+    return;
+  }
+
+  badges.innerHTML = `
+    <span class="badge">turns: ${data.turns.length}</span>
+    <span class="badge ${data.sessionMatchesExact ? "ok" : "fail"}">sessionMatchesExact: ${data.sessionMatchesExact}</span>
+    <span class="badge ${data.fullSessionMatchesExact ? "ok" : "fail"}">fullSession: ${data.fullSessionMatchesExact}</span>
+    <span class="badge ${data.incrementalEqualsFull ? "ok" : "fail"}">inc===full: ${data.incrementalEqualsFull}</span>
+  `;
+
+  list.innerHTML = data.turns.map(t => {
+    const turnFailed = !t.exactMatch || !t.fullExactMatch || !t.incrementalMatchesFull;
+    const extPills = t.externalInput.map(id => renderTokPill(id)).join("");
+    const outPills = t.modelOutput.map((id, k) => {
+      const exp = t.expectedOutput[k];
+      const incChoice = t.incrementalOutputChoices[k];
+      const isForged = exp !== undefined && id !== exp;
+      const isIncDiverged = incChoice !== undefined && exp !== undefined && incChoice !== exp;
+      if (isForged) {
+        const expTok = tokObj(exp);
+        return renderTokPill(id, "forged") +
+          `<span class="tok expected-hint">(forged · expected ${escHtml(expTok.text)}#${exp})</span>`;
+      }
+      if (isIncDiverged) {
+        const incTok = tokObj(incChoice);
+        return renderTokPill(id, "forged") +
+          `<span class="tok expected-hint">(tampered inc predicted ${escHtml(incTok.text)}#${incChoice})</span>`;
+      }
+      return renderTokPill(id);
+    }).join("");
+
+    const incTokStr = t.incrementalNextToken === null ? "none" : `${tokObj(t.incrementalNextToken).text}#${t.incrementalNextToken}`;
+    const fullTokStr = t.fullPrefixNextToken === null ? "none" : `${tokObj(t.fullPrefixNextToken).text}#${t.fullPrefixNextToken}`;
+    const nextMismatch = t.incrementalNextToken !== t.fullPrefixNextToken;
+    const exactMismatch = !t.exactMatch || !t.fullExactMatch || t.exactMatch !== t.fullExactMatch;
+
+    return `
+      <div class="turn-card ${turnFailed ? "turn-fail" : ""}">
+        <div class="turn-header">
+          <span class="turn-id">Turn #${t.turnIdx} · ctx ${t.pastLen} → ${t.totalContext} (+${t.newTokens} tok)</span>
+          <div class="badges">
+            <span class="badge ${t.pastOk ? "ok" : "fail"}">pastOk: ${t.pastOk}</span>
+            <span class="badge ${t.exactMatch ? "ok" : "fail"}">incExact: ${t.exactMatch}</span>
+            <span class="badge ${t.fullExactMatch ? "ok" : "fail"}">fullExact: ${t.fullExactMatch}</span>
+            <span class="badge ${t.kvMatchesFull ? "ok" : "fail"}">kv===full: ${t.kvMatchesFull}</span>
+          </div>
+        </div>
+
+        <div class="turn-section-label">External Input (unchecked · ${t.externalInput.length} tokens)</div>
+        <div class="token-row">${extPills}</div>
+
+        <div class="turn-section-label">Model Output (checked greedy · ${t.modelOutput.length} tokens)</div>
+        <div class="token-row">${outPills || '<span style="color:var(--text-dim);font-family:var(--mono);font-size:12px;">(none)</span>'}</div>
+
+        <div class="compare-grid">
+          <div class="compare-cell ${nextMismatch ? "mismatch" : ""}">
+            <div class="k">Next Token (Inc vs Full)</div>
+            <div class="v">${escHtml(incTokStr)} vs ${escHtml(fullTokStr)}</div>
+          </div>
+          <div class="compare-cell ${exactMismatch ? "mismatch" : ""}">
+            <div class="k">turnMatchesExact</div>
+            <div class="v">${t.exactMatch} / ${t.fullExactMatch}</div>
+          </div>
+          <div class="compare-cell ${!t.kvMatchesFull ? "mismatch" : ""}">
+            <div class="k">KV Block Added</div>
+            <div class="v">+${t.kvElementsAdded} ints</div>
+          </div>
+          <div class="compare-cell">
+            <div class="k">Turn Work (Inc vs Naive)</div>
+            <div class="v">${t.incrementalTokenLayers} vs ${t.naivePrefixTokenLayers} (${Number(t.savingsRatio).toFixed(2)}×)</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderMetricsAndChart(data) {
+  const svg = document.getElementById("workChart");
+  if (!data || !data.summary || data.turns.length === 0) {
+    document.getElementById("kpiSavings").textContent = "1.00×";
+    document.getElementById("kpiTokenLayers").textContent = "0 inc vs 0 naive tok·layers";
+    document.getElementById("kpiAttnSavings").textContent = "1.00×";
+    document.getElementById("kpiAttnPairs").textContent = "0 inc vs 0 naive pairs";
+    document.getElementById("kpiKVElems").textContent = "0";
+    document.getElementById("kpiEquiv").textContent = "—";
+    document.getElementById("kpiEquiv").className = "val";
+    svg.innerHTML = `<text x="210" y="82" text-anchor="middle" fill="#647692" font-size="12" font-family="monospace">Run 2+ turns to see O(N²) vs O(N) divergence</text>`;
+    return;
+  }
+
+  const s = data.summary;
+  document.getElementById("kpiSavings").textContent = `${Number(s.cumSavingsRatio).toFixed(2)}×`;
+  document.getElementById("kpiTokenLayers").textContent =
+    `${s.cumIncrementalTokenLayers} inc vs ${s.cumNaivePrefixTokenLayers} naive tok·layers`;
+  document.getElementById("kpiAttnSavings").textContent = `${Number(s.cumAttnSavingsRatio).toFixed(2)}×`;
+  document.getElementById("kpiAttnPairs").textContent =
+    `${s.cumIncrementalAttnPairs} inc vs ${s.cumNaiveAttnPairs} naive pairs`;
+  document.getElementById("kpiKVElems").textContent = String(s.totalKVElements);
+
+  const eqEl = document.getElementById("kpiEquiv");
+  if (data.incrementalEqualsFull && data.sessionMatchesExact) {
+    eqEl.textContent = "EXACT";
+    eqEl.className = "val green";
+    document.getElementById("kpiEquivSub").textContent = "bit-for-bit identical";
+  } else if (data.tamperDetected) {
+    eqEl.textContent = "TAMPERED";
+    eqEl.className = "val";
+    eqEl.style.color = "var(--red)";
+    document.getElementById("kpiEquivSub").textContent = "KV cache mismatch";
+  } else {
+    eqEl.textContent = "FORGED";
+    eqEl.className = "val";
+    eqEl.style.color = "var(--red)";
+    document.getElementById("kpiEquivSub").textContent = "output rejected";
+  }
+
+  // Draw inline SVG chart
+  const turns = data.turns;
+  const W = 420, H = 155;
+  const padL = 42, padR = 16, padT = 14, padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxY = Math.max(10, ...turns.map(t => t.cumNaivePrefixTokenLayers));
+  const n = turns.length;
+
+  const xAt = i => n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW;
+  const yAt = v => padT + plotH - (v / maxY) * plotH;
+
+  let grid = "";
+  for (let g = 0; g <= 3; g++) {
+    const v = Math.round((maxY * g) / 3);
+    const y = yAt(v);
+    grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#253249" stroke-dasharray="3 3" />`;
+    grid += `<text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="#647692" font-size="10" font-family="monospace">${v}</text>`;
+  }
+
+  const naivePts = turns.map((t, i) => `${xAt(i)},${yAt(t.cumNaivePrefixTokenLayers)}`).join(" ");
+  const incPts   = turns.map((t, i) => `${xAt(i)},${yAt(t.cumIncrementalTokenLayers)}`).join(" ");
+
+  const naiveDots = turns.map((t, i) =>
+    `<circle cx="${xAt(i)}" cy="${yAt(t.cumNaivePrefixTokenLayers)}" r="3.5" fill="#f59e0b" />`
+  ).join("");
+  const incDots = turns.map((t, i) =>
+    `<circle cx="${xAt(i)}" cy="${yAt(t.cumIncrementalTokenLayers)}" r="3.5" fill="#34d399" />`
+  ).join("");
+  const xLabels = turns.map((t, i) =>
+    `<text x="${xAt(i)}" y="${H - 8}" text-anchor="middle" fill="#93a4be" font-size="10" font-family="monospace">T${t.turnIdx}</text>`
+  ).join("");
+
+  svg.innerHTML = `
+    ${grid}
+    <polyline fill="none" stroke="#f59e0b" stroke-width="2.5" points="${naivePts}" />
+    <polyline fill="none" stroke="#34d399" stroke-width="2.5" points="${incPts}" />
+    ${naiveDots}
+    ${incDots}
+    ${xLabels}
+  `;
+}
+
+function renderKVCache(data) {
+  const container = document.getElementById("kvBlocksContainer");
+  const pastOkBadge = document.getElementById("pastOkBadge");
+  const lenLabel = document.getElementById("kvLenLabel");
+  const blocksLabel = document.getElementById("kvBlocksLabel");
+  const barFill = document.getElementById("kvBarFill");
+
+  if (!data || !data.turns || data.turns.length === 0) {
+    pastOkBadge.className = "badge ok";
+    pastOkBadge.textContent = "pastOk: true";
+    lenLabel.textContent = "Context length: 0 / 128 tokens";
+    blocksLabel.textContent = "0 blocks";
+    barFill.style.width = "0%";
+    container.innerHTML = `
+      <div class="empty-state" style="padding:18px 10px;">
+        Send a turn to inspect actual clamped 12-bit integer <code>keys</code> &amp; <code>values</code> appended per layer.
+      </div>`;
+    return;
+  }
+
+  const last = data.turns[data.turns.length - 1];
+  const maxPos = data.model.positions;
+  const pct = Math.min(100, Math.round((last.totalContext / maxPos) * 100));
+  pastOkBadge.className = `badge ${last.pastOk ? "ok" : "fail"}`;
+  pastOkBadge.textContent = `pastOk: ${last.pastOk}`;
+  lenLabel.textContent = `Context length: ${last.totalContext} / ${maxPos} tokens`;
+  blocksLabel.textContent = `${data.turns.length} append-only blocks`;
+  barFill.style.width = `${pct}%`;
+
+  const ti = data.tamperInfo && data.tamperInfo.applied ? data.tamperInfo : null;
+
+  container.innerHTML = data.turns.map((t, idx) => {
+    const isLatest = idx === data.turns.length - 1;
+    const blockTampered = t.tamperedAfterTurn || !t.kvMatchesFull;
+    const layersHtml = t.newKVBlock.map(lb => {
+      const ropeLabel = lb.layerIdx === 0 ? "RoPE" : "NoPE";
+      const rows = lb.keys.map((kRow, u) => {
+        const absPos = t.pastLen + u;
+        const vRow = lb.values[u] || [];
+        const isTamperedCell = ti && ti.layerIdx === lb.layerIdx && ti.posIdx === absPos;
+        const kStr = isTamperedCell
+          ? `[<strong style="color:var(--red)">${ti.beforeKey0}→${ti.afterKey0}</strong>, ${kRow.slice(1).join(", ")}]`
+          : `[${kRow.join(", ")}]`;
+        const vStr = isTamperedCell
+          ? `[<strong style="color:var(--red)">${ti.beforeVal0}→${ti.afterVal0}</strong>, ${vRow.slice(1).join(", ")}]`
+          : `[${vRow.join(", ")}]`;
+        return `
+          <tr class="${isTamperedCell ? "tampered-row" : ""}">
+            <td>pos=${absPos}</td>
+            <td class="vec-cell">${kStr}</td>
+            <td class="vec-cell">${vStr}</td>
+          </tr>`;
+      }).join("");
+      return `
+        <div class="layer-title">Layer ${lb.layerIdx} (${ropeLabel}) · ${lb.keys.length}×${data.model.kvWidth}</div>
+        <table class="kv-table">
+          <thead><tr><th>Pos</th><th>Clamped Keys (12-bit)</th><th>Clamped Values (12-bit)</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }).join("");
+
+    return `
+      <details class="kv-block ${blockTampered ? "tampered" : ""}" ${isLatest || t.tamperedAfterTurn ? "open" : ""}>
+        <summary>
+          <span>Block #${t.turnIdx} · pos [${t.pastLen}..${t.totalContext - 1}] (+${t.kvElementsAdded} ints)</span>
+          <span class="badge ${t.kvMatchesFull ? "ok" : "fail"}">${t.kvMatchesFull ? "valid" : "TAMPERED"}</span>
+        </summary>
+        <div class="kv-block-content">${layersHtml}</div>
+      </details>`;
+  }).join("");
+}
+
+initVocabPalette();
+renderAll();
+</script>
+</body>
+</html>
