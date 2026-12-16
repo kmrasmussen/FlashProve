@@ -130,7 +130,7 @@ theorem steps_is_verify (h₀ : HId)
       output aux cm rcd copy fT e fB]
   unfold stepsFAt fastFAt
   dsimp only
-  rw [fastStepsT_eq, fastFT_eq]
+  rw [fastStepsTBytes_eq (hNode := fun a b => W4M.famPrepQ_node _ _ _ _ _ a b), fastFT_eq]
   exact (fastSteps_is _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
       _).symm
 

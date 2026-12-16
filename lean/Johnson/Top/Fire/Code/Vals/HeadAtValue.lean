@@ -110,14 +110,33 @@ def HeadStepsF : Prop :=
 theorem headWholeF : HeadWholeF G c DK DP runK runP ds xs dec := by
   intro h₀ sp okS sR linkF dK dP O commitment prompt output aux cm rcd copy fT e fB
   unfold fastFAt
+  dsimp only
+  have hK : (fun i => if i ≤ 2 then Kb + 1 else Johnson.RunOne.Lite.needAtArr
+      (DK.at frS.P.T.a).ds₁.toArray (DK.at frS.P.T.a).ds₂.toArray (DK.at frS.P.T.a).ds₃.toArray i) =
+      W4M.hintK (Kb + 1) (DK.at frS.P.T.a) := by
+    funext i; unfold W4M.hintK; rw [Johnson.RunOne.Lite.needAtArr_eq]
+  have hP : Johnson.RunOne.Lite.needAtArr
+      (DP.at frS.P.T.a).ds₁.toArray (DP.at frS.P.T.a).ds₂.toArray (DP.at frS.P.T.a).ds₃.toArray =
+      Johnson.RunOne.Lite.needAt (DP.at frS.P.T.a) := by
+    funext i; exact Johnson.RunOne.Lite.needAtArr_eq (DP.at frS.P.T.a) i
+  rw [hK, hP]
   exact fastFT_eq ..
 
 theorem headStepsF : HeadStepsF G c DK DP runK runP ds xs dec := by
   intro h₀ sp okS sR linkF dK dP O commitment prompt output aux cm rcd copy fT e fB
   unfold stepsFAt
   dsimp only
-  rw [fastStepsT_eq]
-  exact (fastSteps_is ..).symm
+  have hK : (fun i => if i ≤ 2 then Kb + 1 else Johnson.RunOne.Lite.needAtArr
+      (DK.at frS.P.T.a).ds₁.toArray (DK.at frS.P.T.a).ds₂.toArray (DK.at frS.P.T.a).ds₃.toArray i) =
+      W4M.hintK (Kb + 1) (DK.at frS.P.T.a) := by
+    funext i; unfold W4M.hintK; rw [Johnson.RunOne.Lite.needAtArr_eq]
+  have hP : Johnson.RunOne.Lite.needAtArr
+      (DP.at frS.P.T.a).ds₁.toArray (DP.at frS.P.T.a).ds₂.toArray (DP.at frS.P.T.a).ds₃.toArray =
+      Johnson.RunOne.Lite.needAt (DP.at frS.P.T.a) := by
+    funext i; exact Johnson.RunOne.Lite.needAtArr_eq (DP.at frS.P.T.a) i
+  rw [hK, hP, fastStepsTBytes_eq]
+  · exact (fastSteps_is ..).symm
+  · intro a b; exact W4M.famPrepQ_node _ _ _ _ _ a b
 
 end At
 

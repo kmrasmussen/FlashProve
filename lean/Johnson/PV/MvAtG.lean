@@ -53,11 +53,21 @@ def pageAtG : PageJ L (K + 1) :=
 
 def runAtG : RunJ (pageAtG (K := K) C DK DP tFk tJk t3k tFp tJp t3p rdK rdP h₀ k c' req c sR bdE
     seedsF linkF
-    nb dK dP) where
-  key := Lite.onceD C DK tFk tJk t3k rdK ((silentKey h₀ k X).withPd dK)
-  proof := Lite.onceD C DP tFp tJp t3p rdP ((silentProof h₀ c' req).withPd dP)
-  hk := fun q => Lite.onceD_eq C DK tFk tJk t3k rdK ((silentKey h₀ k X).withPd dK) q
-  hp := fun q => Lite.onceD_eq C DP tFp tJp t3p rdP ((silentProof h₀ c' req).withPd dP) q
+    nb dK dP) :=
+  let ka1 := DK.ds₁.toArray
+  let ka2 := DK.ds₂.toArray
+  let ka3 := DK.ds₃.toArray
+  let pa1 := DP.ds₁.toArray
+  let pa2 := DP.ds₂.toArray
+  let pa3 := DP.ds₃.toArray
+  { key := Lite.onceDArr C DK tFk tJk t3k rdK ((silentKey h₀ k X).withPd dK) ka1 ka2 ka3
+    proof := Lite.onceDArr C DP tFp tJp t3p rdP ((silentProof h₀ c' req).withPd dP) pa1 pa2 pa3
+    hk := fun q =>
+      (Lite.onceDArr_eq C DK tFk tJk t3k rdK ((silentKey h₀ k X).withPd dK) q).trans
+        (Lite.onceD_eq C DK tFk tJk t3k rdK ((silentKey h₀ k X).withPd dK) q)
+    hp := fun q =>
+      (Lite.onceDArr_eq C DP tFp tJp t3p rdP ((silentProof h₀ c' req).withPd dP) q).trans
+        (Lite.onceD_eq C DP tFp tJp t3p rdP ((silentProof h₀ c' req).withPd dP) q) }
 
 variable (bk : AllPts 256 (K + 1) L → List Bool) (O : ByteArray → ByteArray)
 

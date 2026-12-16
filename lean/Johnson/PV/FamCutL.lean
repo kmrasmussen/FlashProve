@@ -102,7 +102,7 @@ def famCutLB : (o : TypedOracleCompiler.Compile.Batch.OracleName) → domOf 256 
   | .fb .onl, q =>
     .cells (cellsOf K (mP q.round) (blockP O e K (fitPart ΦP q.round q.rt q.plain q.head) (R.proof
         q)))
-  | o, q => .arr (famRunB (fun _ => L) (cutAll (bothOf P ΦK ΦP)) (fun _ => e ()) O o q)
+  | o, q => .arr (famCutB P ΦK ΦP R (fun _ => e ()) O o q)
 
 /-- **The typed oracle functions, for a long evaluation.** -/
 def famCutL : Fam (typedOracleFamily 256 K L) := fun o q => decC K o (famCutLB P ΦK ΦP R e O mK mP o q)

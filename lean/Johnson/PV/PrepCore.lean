@@ -53,6 +53,24 @@ def shoutAt (bk : AllPts 256 K L → List Bool) (p : AllPts 256 K L) : List Bool
 /-- A trace is no part of a value. -/
 theorem shoutAt_eq (bk : AllPts 256 K L → List Bool) : shoutAt bk = bk := rfl
 
+/-- At a Merkle internal-node query on two `Dig 256`s, `famPrepQ` hashes `nodeHdrBytes pr.P.cfg ++ digToBytes a ++ digToBytes b`. -/
+theorem famPrepQ_node (pr : Prep L K) (bk : AllPts 256 K L → List Bool)
+    (O : ByteArray → ByteArray) (mK mP : ℕ → ℕ) (a b : Dig 256) :
+    famPrepQ pr bk O mK mP TypedOracleCompiler.Compile.Batch.OracleName.node (List.ofFn a, List.ofFn b) =
+      _root_.Run.bytesToDig (O (nodeHdrBytes pr.P.cfg ++ _root_.Run.digToBytes a ++ _root_.Run.digToBytes b)) := by
+  unfold famPrepQ famCutQ famCutQB decC famCutB
+  dsimp only
+  rw [_root_.Run.packExactBytes_eq, if_pos (List.length_ofFn (f := a))]
+  dsimp only
+  rw [_root_.Run.packExactBytes_eq, if_pos (List.length_ofFn (f := b))]
+  dsimp only
+  show _root_.Run.digS (getT #[Thunk.pure _] 0) = _
+  rw [getT_one, _root_.Run.digS_eq]
+  apply congrArg _root_.Run.bytesToDig; apply congrArg O
+  exact (ByteArray.ext_iff.mpr (by
+    rw [ByteArray.data_append, ByteArray.data_append]
+    rfl)).symm
+
 end W4M
 
 #print axioms W4M.famPrep_hint

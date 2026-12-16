@@ -233,6 +233,33 @@ root is missing, or the component has more than maxRt trees. -/
 def takeRt (n : ℕ) (rts : List (Dig lam)) : Option (List (Dig lam) × List (Dig lam)) :=
   if n ≤ maxRt ∧ n ≤ rts.length then some (rts.take n, rts.drop n) else none
 
+/-- Single-pass prefix split of exact length `n`, returning `none` if `rts` is shorter than `n`. -/
+def takeRtAux {α : Type} : ℕ → List α → List α → Option (List α × List α)
+  | 0, rts, acc => some (acc.reverse, rts)
+  | _ + 1, [], _ => none
+  | n + 1, x :: xs, acc => takeRtAux n xs (x :: acc)
+
+private theorem takeRtAux_eq {α : Type} :
+    ∀ (n : ℕ) (rts acc : List α),
+      takeRtAux n rts acc =
+        if n ≤ rts.length then some (acc.reverse ++ rts.take n, rts.drop n) else none
+  | 0, rts, acc => by simp [takeRtAux]
+  | _ + 1, [], acc => by simp [takeRtAux]
+  | n + 1, x :: xs, acc => by
+    simp only [takeRtAux, takeRtAux_eq n xs (x :: acc), List.length_cons, Nat.add_le_add_iff_right,
+      List.reverse_cons, List.append_assoc, List.singleton_append, List.take_succ_cons,
+      List.drop_succ_cons]
+
+/-- O(n) single-pass implementation of `takeRt` avoiding O(rts.length) traversal. -/
+def takeRtFast (n : ℕ) (rts : List (Dig lam)) : Option (List (Dig lam) × List (Dig lam)) :=
+  if n ≤ maxRt then takeRtAux n rts [] else none
+
+@[csimp] theorem takeRt_eq_fast : @takeRt = @takeRtFast := by
+  funext lam n rts
+  unfold takeRt takeRtFast
+  rw [takeRtAux_eq]
+  by_cases h1 : n ≤ maxRt <;> by_cases h2 : n ≤ rts.length <;> simp [h1, h2]
+
 /-- Recompute the chain of the slot: the verifier messages of the local transcript, the roots round
 by round, and the last phase; none if the format of a round is not defined or a root is missing. x
 is the whole instance (none: offline, link). Of it (F1) holds L.early x, and the query (F2) of the

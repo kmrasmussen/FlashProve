@@ -154,8 +154,12 @@ theorem stepsYes_never (G : FilesParameters XF RecFull) (it : XF → ByteArray) 
     (commitment : Commitment) (prompt output : List Token) (f : DecodedProof) :
     stepsYes G it O c hc seven h₀ DK DP runK runP dec commitment prompt output f = false := by
   unfold stepsYes stepsFAt
-  exact fastStepsT_never _ _ _ _ _ _ _ _ _ _ _ dec _ _ never _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-      _ _ _ _
+  dsimp only
+  rw [fastStepsTBytes_eq]
+  · rw [← fastStepsT_eq]
+    exact fastStepsT_never _ _ _ _ _ _ _ _ _ _ _ dec _ _ never _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+        _ _ _ _
+  · intro a b; exact W4M.famPrepQ_node _ _ _ _ _ a b
 
 /-- **At every record of letters: where the link's decision says no to all at these public files,
   the goals' verify at the built D* says no**: to every commitment, prompt, output and bytes; at

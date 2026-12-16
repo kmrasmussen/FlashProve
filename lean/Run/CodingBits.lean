@@ -102,9 +102,56 @@ def bitsToBytesFast (l : List Bool) : ByteArray := ⟨bytesArrAux l #[]⟩
 /-- The length is a multiple of 8. -/
 def whole (l : List Bool) : Bool := l.length % 8 == 0
 
+/-- Pack exactly `n` bytes (8*n bits) directly onto `acc`, returning `none` if length ≠ 8*n. -/
+def packExactBytes : ℕ → List Bool → Array UInt8 → Option (Array UInt8)
+  | 0, [], acc => some acc
+  | n + 1, b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: r, acc =>
+    packExactBytes n r (acc.push (pack8 b0 b1 b2 b3 b4 b5 b6 b7))
+  | _, _, _ => none
+
+theorem packExactBytes_eq (n : ℕ) :
+    ∀ (l : List Bool) (acc : Array UInt8),
+      packExactBytes n l acc =
+        if l.length = 8 * n then some (acc ++ (bytesL l).toArray) else none := by
+  induction n with
+  | zero =>
+    intro l acc
+    cases l with
+    | nil => simp [packExactBytes, bytesL]
+    | cons _ _ => simp [packExactBytes]
+  | succ n ih =>
+    intro l acc
+    match l with
+    | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: r =>
+      rw [packExactBytes, pack8_eq_byteOf, ih]
+      have hlen : (b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: r).length = 8 * (n + 1) ↔
+          r.length = 8 * n := by
+        simp; omega
+      by_cases hr : r.length = 8 * n
+      · rw [if_pos hr, if_pos (hlen.mpr hr)]
+        simp [bytesL]
+      · rw [if_neg hr, if_neg (fun h => hr (hlen.mp h))]
+    | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] | [_, _, _, _, _]
+    | [_, _, _, _, _, _] | [_, _, _, _, _, _, _] =>
+      simp [packExactBytes]; try omega
+
 /-- The eight bits of a byte, lowest first. -/
 def bitsOfByte (x : UInt8) : List Bool :=
   (List.range 8).map fun i => (x >>> UInt8.ofNat i) &&& 1 == 1
+
+@[inline] def bitsOfByteFast (x : UInt8) : List Bool :=
+  [ x &&& 1 == 1,
+    (x >>> 1) &&& 1 == 1,
+    (x >>> 2) &&& 1 == 1,
+    (x >>> 3) &&& 1 == 1,
+    (x >>> 4) &&& 1 == 1,
+    (x >>> 5) &&& 1 == 1,
+    (x >>> 6) &&& 1 == 1,
+    (x >>> 7) &&& 1 == 1 ]
+
+@[csimp] theorem bitsOfByte_eq_fast : bitsOfByte = bitsOfByteFast := by
+  funext x
+  rfl
 
 def bitsL (l : List UInt8) : List Bool := l.flatMap bitsOfByte
 

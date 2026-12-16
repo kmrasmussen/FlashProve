@@ -44,6 +44,55 @@ def toBytes (s : List Bool) : ByteArray :=
 
 theorem toBytes_plain (s : List Bool) (h : plainB s = true) : toBytes s = bitsToBytes s := if_pos h
 
+/-- Single-pass packer returning `(packedBytes, s.length % 8)`. -/
+def toBytesAux : List Bool → Array UInt8 → Array UInt8 × ℕ
+  | b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: r, acc =>
+    toBytesAux r (acc.push (pack8 b0 b1 b2 b3 b4 b5 b6 b7))
+  | [], acc => (acc, 0)
+  | l, acc => (acc.push (byteOf l), l.length)
+
+theorem toBytesAux_eq (s : List Bool) :
+    ∀ acc : Array UInt8, toBytesAux s acc = (acc ++ (bytesL s).toArray, s.length % 8) := by
+  fun_induction bytesL s with
+  | case1 b0 b1 b2 b3 b4 b5 b6 b7 r ih =>
+    intro acc
+    rw [toBytesAux, pack8_eq_byteOf, ih]
+    simp only [Prod.mk.injEq, List.length_cons]
+    constructor
+    · simp
+    · omega
+  | case2 =>
+    intro acc
+    simp [toBytesAux]
+  | case3 l h1 h2 =>
+    intro acc
+    rw [toBytesAux]
+    · simp only [Prod.mk.injEq]
+      refine ⟨by simp, ?_⟩
+      have hlt : l.length < 8 := by
+        match l with
+        | [] => exact absurd rfl h2
+        | [_] | [_, _] | [_, _, _] | [_, _, _, _] | [_, _, _, _, _]
+        | [_, _, _, _, _, _] | [_, _, _, _, _, _, _] => simp
+        | _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ :: _ => exact False.elim (h1 _ _ _ _ _ _ _ _ _ rfl)
+      exact (Nat.mod_eq_of_lt hlt).symm
+    · exact h1
+    · exact h2
+
+def toBytesFast (s : List Bool) : ByteArray :=
+  match toBytesAux s #[] with
+  | (arr, rem) =>
+    if rem == 0 && !(s.take 8 == bitsOfByte 4) then
+      ⟨arr⟩
+    else
+      ⟨#[4, UInt8.ofNat rem]⟩ ++ bitsToBytes (fillUp s)
+
+@[csimp] theorem toBytes_eq_fast : toBytes = toBytesFast := by
+  funext s
+  unfold toBytes toBytesFast plainB whole bitsToBytes
+  rw [toBytesAux_eq]
+  simp
+
 theorem whole_fillUp (s : List Bool) : whole (fillUp s) = true := by
   refine (whole_iff _).2 ⟨(s.length + (8 - s.length % 8) % 8) / 8, ?_⟩
   unfold fillUp
