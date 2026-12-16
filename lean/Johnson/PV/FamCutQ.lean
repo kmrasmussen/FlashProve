@@ -94,7 +94,7 @@ def famCutQB : (o : TypedOracleCompiler.Compile.Batch.OracleName) → domOf 256 
     if fit && allIn c then .cells (cellsOf K (mP q.round) (blockP O (fun _ => []) K true c))
     else .cells (cellsOf K (mP q.round) fun j => O (rowBytes fit (c.call K j) fun _ => bk (.inl
         (fbPt .onl q j))))
-  | o, q => .arr (famRunB (fun _ => L) (cutAll (bothOf P ΦK ΦP)) bk O o q)
+  | o, q => .arr (famCutB P ΦK ΦP R bk O o q)
 
 /-- **The typed oracle functions, for a long evaluation, at any bk.** -/
 def famCutQ : Fam (typedOracleFamily 256 K L) := fun o q => decC K o (famCutQB P ΦK ΦP R bk O mK mP o q)

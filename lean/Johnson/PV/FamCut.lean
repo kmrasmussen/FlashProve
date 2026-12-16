@@ -89,8 +89,63 @@ theorem rowBytes_eq (fit : Bool) (oc : Option Fmt.OQ) (esc : Unit → List Bool)
 variable (P : PageJ L K) (ΦK : FitJ L .test) (ΦP : FitJ L .onl) (R : RunJ P)
   (bk : AllPts 256 K L → List Bool) (O : ByteArray → ByteArray)
 
+/-- The header bytes of a Merkle internal-node query (`pNode P.cfg`). -/
+def nodeHdrBytes (cfg : ByteArray) : ByteArray :=
+  ⟨#[0]⟩ ++ _root_.Fmt.pblock 166 cfg ++ _root_.Fmt.label 166 0 0
+
+private theorem bytesL_append_of_len : ∀ (n : ℕ) (a b : List Bool),
+    a.length = 8 * n → _root_.Run.bytesL (a ++ b) = _root_.Run.bytesL a ++ _root_.Run.bytesL b
+  | 0, [], _, _ => rfl
+  | 0, _ :: _, _, h => by simp at h
+  | n + 1, b0 :: b1 :: b2 :: b3 :: b4 :: b5 :: b6 :: b7 :: r, b, h => by
+    simp only [List.cons_append, _root_.Run.bytesL]
+    congr 1
+    exact bytesL_append_of_len n r b (by simp at h; omega)
+  | _ + 1, [], _, h | _ + 1, [_], _, h | _ + 1, [_, _], _, h | _ + 1, [_, _, _], _, h
+  | _ + 1, [_, _, _, _], _, h | _ + 1, [_, _, _, _, _], _, h | _ + 1, [_, _, _, _, _, _], _, h
+  | _ + 1, [_, _, _, _, _, _, _], _, h => by simp at h; try omega
+
+private theorem toBytes_node_eq (cfg : ByteArray) (q1 q2 : List Bool)
+    (h1 : q1.length = 256) (h2 : q2.length = 256) :
+    toBytes (_root_.Run.hdr 0 166 0 0 cfg ++ (q1 ++ q2)) =
+      ⟨(nodeHdrBytes cfg).data ++ (_root_.Run.bytesL q1).toArray ++ (_root_.Run.bytesL q2).toArray⟩ := by
+  have hhdr : _root_.Run.hdr 0 166 0 0 cfg = bytesToBits (nodeHdrBytes cfg) := rfl
+  have hlen_hdr : (_root_.Run.hdr 0 166 0 0 cfg).length = 8 * (nodeHdrBytes cfg).size := by
+    rw [hhdr, _root_.Run.length_bytesToBits]
+  have hwhole : _root_.Run.whole (_root_.Run.hdr 0 166 0 0 cfg ++ (q1 ++ q2)) = true := by
+    unfold _root_.Run.whole
+    rw [List.length_append, List.length_append, hlen_hdr, h1, h2]
+    have : (8 * (nodeHdrBytes cfg).size + (256 + 256)) % 8 = 0 := by omega
+    simp [this]
+  have hne4 : (!((_root_.Run.hdr 0 166 0 0 cfg ++ (q1 ++ q2)).take 8 == bitsOfByte 4)) = true := by
+    obtain ⟨r, hr⟩ := _root_.Run.hdr_head 0 166 0 0 cfg
+    rw [hr, List.append_assoc, List.take_left' (_root_.Run.length_bitsOfByte 0)]
+    decide
+  have hplain : _root_.Run.plainB (_root_.Run.hdr 0 166 0 0 cfg ++ (q1 ++ q2)) = true := by
+    unfold _root_.Run.plainB
+    rw [hwhole, hne4]
+    rfl
+  rw [_root_.Run.toBytes_plain _ hplain]
+  unfold bitsToBytes
+  rw [bytesL_append_of_len (nodeHdrBytes cfg).size _ _ hlen_hdr,
+    bytesL_append_of_len 32 q1 q2 h1, hhdr]
+  rw [show _root_.Run.bytesL (bytesToBits (nodeHdrBytes cfg)) = (nodeHdrBytes cfg).data.toList from
+    _root_.Run.bytesL_bitsL _]
+  simp [Array.append_assoc]
+
 /-- **The answer to a typed query as data.** -/
 def famCutB : (o : TypedOracleCompiler.Compile.Batch.OracleName) → domOf 256 L o → Array (Thunk ByteArray)
+  | .leaf, q =>
+    match P.leafX q with
+    | some s => #[Thunk.pure (O (toBytes s))]
+    | none => #[Thunk.pure (O (toBytes (bitsOfByte 2 ++ bk (.inl (.inl q)))))]
+  | .node, q =>
+    match _root_.Run.packExactBytes 32 q.1 (nodeHdrBytes P.cfg).data with
+    | some a1 =>
+      match _root_.Run.packExactBytes 32 q.2 a1 with
+      | some a2 => #[Thunk.pure (O ⟨a2⟩)]
+      | none => #[Thunk.pure (O (toBytes (bitsOfByte 2 ++ bk (.inl (.inr (.inl q))))))]
+    | none => #[Thunk.pure (O (toBytes (bitsOfByte 2 ++ bk (.inl (.inr (.inl q))))))]
   | .fb .test, q =>
     let fit := fitPart ΦK q.round q.rt q.plain q.head
     let c := R.key q
@@ -112,6 +167,35 @@ def famCut : Fam (typedOracleFamily 256 K L) := fun o q => decRun K o (famCutB P
 theorem famCutB_eq (o : TypedOracleCompiler.Compile.Batch.OracleName) (q : domOf 256 L o) :
     famCutB P ΦK ΦP R bk O o q = famRunB (fun _ => L) (cutAll (bothOf P ΦK ΦP)) bk O o q := by
   cases o with
+  | leaf =>
+    show (match P.leafX q with
+      | some s => #[Thunk.pure (O (toBytes s))]
+      | none => #[Thunk.pure (O (toBytes (bitsOfByte 2 ++ bk (.inl (.inl q)))))]) =
+      #[Thunk.pure (O (toBytes (strR (fun _ => L) (cutAll (bothOf P ΦK ΦP)) bk (.inl q))))]
+    unfold strR cutAll cutBoth takenProof rowBoth rowProof bothOf BothCut.proof
+    dsimp only
+    cases P.leafX q <;> rfl
+  | node =>
+    show (match _root_.Run.packExactBytes 32 q.1 (nodeHdrBytes P.cfg).data with
+      | some a1 =>
+        match _root_.Run.packExactBytes 32 q.2 a1 with
+        | some a2 => #[Thunk.pure (O ⟨a2⟩)]
+        | none => #[Thunk.pure (O (toBytes (bitsOfByte 2 ++ bk (.inl (.inr (.inl q))))))]
+      | none => #[Thunk.pure (O (toBytes (bitsOfByte 2 ++ bk (.inl (.inr (.inl q))))))]) =
+      #[Thunk.pure (O (toBytes (strR (fun _ => L) (cutAll (bothOf P ΦK ΦP)) bk (.inr (.inl q)))))]
+    rw [_root_.Run.packExactBytes_eq]
+    unfold strR cutAll cutBoth takenProof rowBoth rowProof bothOf BothCut.proof _root_.Run.pNode
+    dsimp only
+    by_cases h1 : q.1.length = 256
+    · rw [if_pos h1]
+      dsimp only
+      rw [_root_.Run.packExactBytes_eq]
+      by_cases h2 : q.2.length = 256
+      · rw [if_pos h2, if_pos ⟨h1, h2⟩]
+        dsimp only
+        rw [toBytes_node_eq P.cfg q.1 q.2 h1 h2]
+      · rw [if_neg h2, if_neg (fun h => h2 h.2)]; rfl
+    · rw [if_neg h1, if_neg (fun h => h1 h.1)]; rfl
   | fb t =>
     cases t with
     | test =>

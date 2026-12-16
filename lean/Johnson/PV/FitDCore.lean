@@ -27,34 +27,41 @@ variable {I X : Type} {L : BatchProtocolWithLeafBody I X} {t : Tag} (C : CK) (D 
   (tJ : TJ) (t3 : T3)
   (rd : PBt L t → Option (PlainPart (chainsOf C D tF tJ t3).sh (chainsOf C D tF tJ t3).ann))
 
-/-- fitAt's text with partAtD in partAt's place. -/
+/-- fitAt's text with partAtD in partAt's place, pre-indexing `D.ds₁/ds₂/ds₃` as arrays once. -/
 def fitAtD (fF : List (Dig 256) → Option X → TF → Bool) (fJ : List (Dig 256) → TJ → Bool)
-    (f3 : T3 → Bool) : FitJ L t where
-  row := fun i rt z =>
-    match Lite.partAtD C D tF tJ t3 rd z with
-    | .row i' _ n => decide (i' = i) && decide (n < 2 ^ 64) && rootsFit D i rt
-    | _ => false
-  front := fun cms x z =>
-    match Lite.partAtD C D tF tJ t3 rd z with
-    | .front p => fF cms x p
-    | _ => false
-  join := fun cms z =>
-    match Lite.partAtD C D tF tJ t3 rd z with
-    | .join p => fJ cms p
-    | _ => false
-  seam := fun z =>
-    match Lite.partAtD C D tF tJ t3 rd z with
-    | .seam p => f3 p
-    | _ => false
-  slot := slotAt C D tF tJ t3 rd
+    (f3 : T3 → Bool) : FitJ L t :=
+  let a1 := D.ds₁.toArray
+  let a2 := D.ds₂.toArray
+  let a3 := D.ds₃.toArray
+  { row := fun i rt z =>
+      match Lite.partAtD C D tF tJ t3 rd z with
+      | .row i' _ n => decide (i' = i) && decide (n < 2 ^ 64) &&
+          match Lite.rdAtArr a1 a2 a3 i with
+          | some d => (TypedOracleCompiler.Run.PQ.toRoots d.items rt).isSome
+          | none => false
+      | _ => false
+    front := fun cms x z =>
+      match Lite.partAtD C D tF tJ t3 rd z with
+      | .front p => fF cms x p
+      | _ => false
+    join := fun cms z =>
+      match Lite.partAtD C D tF tJ t3 rd z with
+      | .join p => fJ cms p
+      | _ => false
+    seam := fun z =>
+      match Lite.partAtD C D tF tJ t3 rd z with
+      | .seam p => f3 p
+      | _ => false
+    slot := slotAt C D tF tJ t3 rd }
 
 /-- **It is fitAt.** -/
 theorem fitAtD_eq (fF : List (Dig 256) → Option X → TF → Bool) (fJ : List (Dig 256) → TJ → Bool)
     (f3 : T3 → Bool) : fitAtD C D tF tJ t3 rd fF fJ f3 = fitAt C D tF tJ t3 rd fF fJ f3 := by
   have e : Lite.partAtD C D tF tJ t3 rd = partAt C D tF tJ t3 rd := funext (Lite.partAtD_eq C D tF
       tJ t3 rd)
-  unfold fitAtD
-  rw [e]
+  unfold fitAtD fitAt
+  dsimp only
+  simp only [Lite.rdAtArr_eq, e]
   rfl
 
 end

@@ -257,8 +257,17 @@ def fastFAt (h₀ : HId)
     (rcd : RecFull) (copy : ℕ) (fT : FileIn) (e : EntryIn) (fB : FileIn) : Bool :=
   let pr := Pe Kb h₀ G.k G.c sp okS PV.Front.r0Full c sR linkF dK dP
   let bk := Bq
-  let F := W4M.famPrepQ pr bk O (W4M.hintK (Kb + 1) (DK.at frS.P.T.a))
-    (Johnson.RunOne.Lite.needAt (DP.at frS.P.T.a))
+  let dDK := DK.at frS.P.T.a
+  let dDP := DP.at frS.P.T.a
+  let ka1 := dDK.ds₁.toArray
+  let ka2 := dDK.ds₂.toArray
+  let ka3 := dDK.ds₃.toArray
+  let pa1 := dDP.ds₁.toArray
+  let pa2 := dDP.ds₂.toArray
+  let pa3 := dDP.ds₃.toArray
+  let F := W4M.famPrepQ pr bk O
+    (fun i => if i ≤ 2 then Kb + 1 else Johnson.RunOne.Lite.needAtArr ka1 ka2 ka3 i)
+    (Johnson.RunOne.Lite.needAtArr pa1 pa2 pa3)
   fastFT DK DP runK runP G.rec₀ G.z₀.2 (sTG G) (sBG G)
     G.early ds xs dec Kb (saltG G) PV.MFull.tF (PV.MFull.cfgF c) PV.MFull.shapeF PLe PLe
     PV.Front.numCopy (recSeedK recT recLg recS (Kb + 1) (hKF DK DP)) PV.Front.r0Full (pAt (saltG G))
@@ -275,10 +284,19 @@ def stepsFAt (h₀ : HId)
     (rcd : RecFull) (copy : ℕ) (fT : FileIn) (e : EntryIn) (fB : FileIn) : FastSteps :=
   let pr := Pe Kb h₀ G.k G.c sp okS PV.Front.r0Full c sR linkF dK dP
   let bk := Bq
-  let F := W4M.famPrepQ pr bk O (W4M.hintK (Kb + 1) (DK.at frS.P.T.a))
-    (Johnson.RunOne.Lite.needAt (DP.at frS.P.T.a))
-  fastStepsT DK DP runK runP G.rec₀ G.z₀.2 (sTG G) (sBG G)
-    G.early ds xs dec Kb (saltG G) PV.MFull.tF (PV.MFull.cfgF c) PV.MFull.shapeF PLe PLe
+  let dDK := DK.at frS.P.T.a
+  let dDP := DP.at frS.P.T.a
+  let ka1 := dDK.ds₁.toArray
+  let ka2 := dDK.ds₂.toArray
+  let ka3 := dDK.ds₃.toArray
+  let pa1 := dDP.ds₁.toArray
+  let pa2 := dDP.ds₂.toArray
+  let pa3 := dDP.ds₃.toArray
+  let F := W4M.famPrepQ pr bk O
+    (fun i => if i ≤ 2 then Kb + 1 else Johnson.RunOne.Lite.needAtArr ka1 ka2 ka3 i)
+    (Johnson.RunOne.Lite.needAtArr pa1 pa2 pa3)
+  fastStepsTBytes DK DP runK runP G.rec₀ G.z₀.2 (sTG G) (sBG G)
+    G.early ds xs dec Kb (saltG G) (W4M.nodeHdrBytes c) O PV.MFull.tF (PV.MFull.cfgF c) PV.MFull.shapeF PLe PLe
     PV.Front.numCopy (recSeedK recT recLg recS (Kb + 1) (hKF DK DP)) PV.Front.r0Full (pAt (saltG G))
     F
     (fun k => PV.EncId.encF (_root_.Run.bytesToDig c) k.cm k.rcd) (Flat.buildReq) (hashOf O)
