@@ -95,6 +95,7 @@ structure ChunkResult where
   nextKV : KVCache
   newKVBlock : KVCache
   allChoices : Array Nat
+  allLogits : Matrix
   deriving Inhabited
 
 /-- Execute a single incremental turn on `newTokens` given the previous `KVCache`. -/
@@ -119,7 +120,7 @@ def runChunk (s : Settings) (tables : Tables) (weights : Weights)
     && (newTokens.all fun token => token < s.vocabulary)
     && nextKV.pastOk
   let nextToken? := if valid then some (choices.entry (newTokens.size - 1)) else none
-  { nextToken?, nextKV, newKVBlock, allChoices := choices }
+  { nextToken?, nextKV, newKVBlock, allChoices := choices, allLogits := logits }
 
 /-- Helper loop for `runTurns`, threading the `KVCache` across turns. -/
 def runTurnsLoop (s : Settings) (tables : Tables) (weights : Weights)

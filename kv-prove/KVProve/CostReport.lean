@@ -1,0 +1,266 @@
+import KVProve.CostModel
+
+/-!
+# Cost Model Calibration & Comparative Report Executable (`kv-cost-report`)
+
+1. Runs a **calibration sanity check** on Llama-4 Maverick 400B (`N = 1, c = 1024`) verifying
+   `batch = 1` (~58.8 s), `batch = 8` (~13.4 s/req), `batch = 24` (~9.2 s/req), and proof size
+   (~18.78 MB) match FlashProve's `docs/figures.tsv` within tight tolerance.
+2. Prints comparison tables for **Tiny GQA**, **Llama-3.1 8B** (VRAM-resident),
+   **Llama-3.1 70B** (VRAM-resident), and **Llama-4 Maverick 400B** (232 GB PCIe-streamed)
+   across `N ∈ {1, 2, 5, 10, 20}`, `c ∈ {16, 64, 128, 256}`, `batch ∈ {1, 8, 24}`,
+   `KVLayout` (`perTurn` vs. `paged`), `KVOpeningMode` (`perBlock` vs. `folded`), and
+   `WeightOpenMode` (`temporalBatch k` for `k ∈ {1, 5, 10}`).
+-/
+
+open IntegerTransformer
+open KVProve
+
+namespace KVProveReport
+
+/-- Format integer `val / 100` with 2 decimal places (e.g. `1878 -> "18.78"`). -/
+def fmtFixed2 (centi : Nat) : String :=
+  let whole := centi / 100
+  let frac := centi % 100
+  let fracStr := if frac < 10 then s!"0{frac}" else s!"{frac}"
+  s!"{whole}.{fracStr}"
+
+/-- Format microseconds as seconds with 2 decimal places (`58796000 -> "58.79"`). -/
+def fmtUsAsSec (us : Nat) : String :=
+  fmtFixed2 ((us + 5000) / 10000)
+
+/-- Format bytes as MB (10^6 bytes, matching `docs/figures.tsv`) with 2 decimal places. -/
+def fmtBytesAsMB (b : Nat) : String :=
+  fmtFixed2 ((b + 5000) / 10000)
+
+/-- Format ratio `num / den` as `X.XXx` (returns `"--"` if `den == 0`). -/
+def fmtRatio (num den : Nat) : String :=
+  if den == 0 then "--" else fmtFixed2 ((num * 100 + den / 2) / den) ++ "x"
+
+/-- Format percentage `num / den` as `XX.X%`. -/
+def fmtPct1 (num den : Nat) : String :=
+  if den == 0 then "0.0%"
+  else
+    let tenths := (num * 1000 + den / 2) / den
+    s!"{tenths / 10}.{tenths % 10}%"
+
+/-- Left-pad string to width `w`. -/
+def padL (w : Nat) (s : String) : String :=
+  if s.length >= w then s else String.ofList (List.replicate (w - s.length) ' ') ++ s
+
+/-- Right-pad string to width `w`. -/
+def padR (w : Nat) (s : String) : String :=
+  if s.length >= w then s else s ++ String.ofList (List.replicate (w - s.length) ' ')
+
+/-- Find the smallest `N ∈ [1..maxN]` where Incremental beats Naive on wall-clock time. -/
+def wallCrossoverTurn (s : Settings) (hw : HardwareProfile) (c B : Nat)
+    (layout : KVLayout) (kvOpen : KVOpeningMode) (wMode : WeightOpenMode)
+    (maxN : Nat := 20) : Option Nat :=
+  (List.range maxN).findSome? fun idx =>
+    let N := idx + 1
+    let sched : TurnSchedule :=
+      { turns := N, chunkSize := c, concurrentBatch := B,
+        kvLayout := layout, kvOpenMode := kvOpen, weightOpenMode := wMode }
+    let naive := evalNaive s hw sched
+    let inc := evalIncremental s hw sched
+    if inc.totalWallUs < naive.totalWallUs then some N else none
+
+/-- Find the smallest `N ∈ [1..maxN]` where Incremental beats Naive on total trace+KV elements. -/
+def traceCrossoverTurn (s : Settings) (c : Nat) (layout : KVLayout)
+    (budget : BlindingBudget := BlindingBudget.flashProveDefault) (maxN : Nat := 20) : Option Nat :=
+  (List.range maxN).findSome? fun idx =>
+    let N := idx + 1
+    let naiveE := naiveFullLayerTrace s N c
+    let incE := incrementalFullLayerTrace s N c + incrementalKVCommittedElems s N c layout budget
+    if incE < naiveE then some N else none
+
+def runCalibrationCheck : IO Bool := do
+  IO.println "================================================================================"
+  IO.println "1. CALIBRATION SANITY CHECK (Llama-4 Maverick 400B, N=1, c=1024 vs docs/figures.tsv)"
+  IO.println "================================================================================"
+  let s := maverickSettings
+  let hw := hw400B
+  let sched1 : TurnSchedule := { turns := 1, chunkSize := 1024, concurrentBatch := 1 }
+  let sched8 : TurnSchedule := { turns := 1, chunkSize := 1024, concurrentBatch := 8 }
+  let sched24 : TurnSchedule := { turns := 1, chunkSize := 1024, concurrentBatch := 24 }
+  let c1 := evalNaive s hw sched1
+  let c8 := evalNaive s hw sched8
+  let c24 := evalNaive s hw sched24
+  let ok1 := (c1.totalWallUs >= 58_000_000) && (c1.totalWallUs <= 59_600_000)
+  let ok8 := (c8.totalWallUs >= 13_000_000) && (c8.totalWallUs <= 14_000_000)
+  let ok24 := (c24.totalWallUs >= 9_000_000) && (c24.totalWallUs <= 9_400_000)
+  let okPf := (c1.lastTurnProofBytes >= 18_680_000) && (c1.lastTurnProofBytes <= 18_880_000)
+  IO.println s!"  batch=1  wall time : model = {fmtUsAsSec c1.totalWallUs} s   | figures.tsv = 58.80 s   | pass={ok1}"
+  IO.println s!"  batch=8  wall time : model = {fmtUsAsSec c8.totalWallUs} s   | figures.tsv = 13.41 s   | pass={ok8}"
+  IO.println s!"  batch=24 wall time : model = {fmtUsAsSec c24.totalWallUs} s   | figures.tsv =  9.21 s   | pass={ok24}"
+  IO.println s!"  proof size         : model = {fmtBytesAsMB c1.lastTurnProofBytes} MB | figures.tsv = 18.78 MB  | pass={okPf}"
+  IO.println s!"  commit time (ref)  : {calCommitTime400BMs / 60000}m {(calCommitTime400BMs % 60000) / 1000}s | leaf-table budget = {calLeafTableBatches} batches/leaf"
+  let allOk := ok1 && ok8 && ok24 && okPf
+  IO.println s!"  CALIBRATION STATUS : {if allOk then "PASS" else "FAIL"}\n"
+  return allOk
+
+def printGQAAndBlindingTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "2. GQA KV-TO-TRACE FRACTION & SHORT-CHUNK BLINDING/PADDING OVERHEAD"
+  IO.println "================================================================================"
+  let models : List (String × Settings) :=
+    [("Tiny GQA (2L)", tinyGQASettings),
+     ("Llama-3.1 8B (32L)", llama8BSettings),
+     ("Llama-3.1 70B (80L)", llama70BSettings),
+     ("Maverick 400B (48L)", maverickSettings)]
+  IO.println (padR 22 "Model" ++ padL 10 "GQA H:Gk" ++ padL 12 "KV/Layer" ++
+    padL 12 "Trace/Layer" ++ padL 10 "KV/Trace" ++ padL 12 "Xover(c=16)" ++ padL 12 "Xover(c=128)")
+  for (name, s) in models do
+    let kvL := kvElemsPerTokenLayer s
+    let trL := layerTraceElemsPerToken s
+    let x16 := match traceCrossoverTurn s 16 .perTurn with | some n => s!"N={n}" | none => ">20"
+    let x128 := match traceCrossoverTurn s 128 .perTurn with | some n => s!"N={n}" | none => ">20"
+    IO.println (padR 22 name ++ padL 10 s!"{s.queryHeads}:{s.keyValueHeads}" ++
+      padL 12 s!"{kvL}" ++ padL 12 s!"{trL}" ++ padL 10 (fmtPct1 kvL trL) ++
+      padL 12 x16 ++ padL 12 x128)
+  IO.println ""
+  IO.println "  Short-chunk blinding/padding overhead (blindingRows = 64, Maverick 400B):"
+  IO.println ("  " ++ padR 10 "Chunk c" ++ padL 14 "perTurn Rows" ++ padL 14 "perTurn KV/Tr" ++
+    padL 14 "paged64 Rows" ++ padL 14 "paged128 Rows" ++ padL 14 "Blinding/Raw")
+  let b := BlindingBudget.flashProveDefault
+  for c in [16, 64, 128, 256] do
+    let rPT := kvCommittedRowsPerTurn c .perTurn b
+    let rP64 := kvCommittedRowsPerTurn c (.paged 64) b
+    let rP128 := kvCommittedRowsPerTurn c (.paged 128) b
+    let kvE := incrementalKVCommittedElems maverickSettings 1 c .perTurn b
+    let trE := incrementalFullLayerTrace maverickSettings 1 c
+    let rawE := incrementalKVRawElems maverickSettings 1 c
+    IO.println ("  " ++ padR 10 s!"c={c}" ++ padL 14 s!"{rPT}" ++ padL 14 (fmtPct1 kvE trE) ++
+      padL 14 s!"{rP64}" ++ padL 14 s!"{rP128}" ++ padL 14 (fmtPct1 (kvE - rawE) rawE))
+  IO.println ""
+
+def printMultiTurnTable (title : String) (s : Settings) (hw : HardwareProfile)
+    (c : Nat) (batches : List Nat) : IO Unit := do
+  IO.println s!"--- {title} (c={c}, KV=perTurn+folded, Weights=everyTurn) ---"
+  IO.println (padR 8 "Batch" ++ padL 5 "N" ++ padL 12 "Naive(s)" ++ padL 12 "Inc(s)" ++
+    padL 12 "OneShot(s)" ++ padL 10 "Speedup" ++ padL 11 "Trace+KV%" ++
+    padL 11 "WtOpen%" ++ padL 10 "Proof(MB)")
+  for B in batches do
+    for N in [1, 2, 5, 10, 20] do
+      let sched : TurnSchedule :=
+        { turns := N, chunkSize := c, concurrentBatch := B,
+          kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := .everyTurn }
+      let naive := evalNaive s hw sched
+      let inc := evalIncremental s hw sched
+      let one := evalOneShot s hw sched
+      IO.println (padR 8 s!"B={B}" ++ padL 5 s!"{N}" ++
+        padL 12 (fmtUsAsSec naive.totalWallUs) ++
+        padL 12 (fmtUsAsSec inc.totalWallUs) ++
+        padL 12 (fmtUsAsSec one.totalWallUs) ++
+        padL 10 (fmtRatio naive.totalWallUs inc.totalWallUs) ++
+        padL 11 (fmtPct1 inc.traceAndKVWallUs inc.totalWallUs) ++
+        padL 11 (fmtPct1 inc.weightOpenWallUs inc.totalWallUs) ++
+        padL 10 (fmtBytesAsMB inc.lastTurnProofBytes))
+    let xover := match wallCrossoverTurn s hw c B .perTurn .folded .everyTurn with
+      | some n => s!"N={n}"
+      | none => ">20"
+    IO.println s!"  -> Wall-clock crossover (B={B}, c={c}): {xover}"
+  IO.println ""
+
+def printTemporalBatchTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "4. TEMPORAL WEIGHT-OPENING BATCHING (N=10, c=128, k ∈ {1, 5, 10})"
+  IO.println "================================================================================"
+  IO.println (padR 22 "Model / Batch" ++ padL 6 "k" ++ padL 9 "WtOpens" ++
+    padL 12 "Naive(s)" ++ padL 12 "Inc(s)" ++ padL 12 "OneShot(s)" ++
+    padL 10 "Speedup" ++ padL 11 "WtOpen%" ++ padL 11 "LeafUsed%")
+  let configs : List (String × Settings × HardwareProfile × Nat) :=
+    [("Maverick 400B B=1", maverickSettings, hw400B, 1),
+     ("Maverick 400B B=8", maverickSettings, hw400B, 8),
+     ("Maverick 400B B=24", maverickSettings, hw400B, 24),
+     ("Llama-3.1 70B B=1", llama70BSettings, hw70B, 1),
+     ("Llama-3.1 8B  B=1", llama8BSettings, hw8B, 1)]
+  for (label, s, hw, B) in configs do
+    for k in [1, 5, 10] do
+      let wMode := if k == 1 then WeightOpenMode.everyTurn else WeightOpenMode.temporalBatch k
+      let sched : TurnSchedule :=
+        { turns := 10, chunkSize := 128, concurrentBatch := B,
+          kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := wMode }
+      let naive := evalNaive s hw sched
+      let inc := evalIncremental s hw sched
+      let one := evalOneShot s hw sched
+      IO.println (padR 22 label ++ padL 6 s!"k={k}" ++ padL 9 s!"{inc.weightOpenings}" ++
+        padL 12 (fmtUsAsSec naive.totalWallUs) ++
+        padL 12 (fmtUsAsSec inc.totalWallUs) ++
+        padL 12 (fmtUsAsSec one.totalWallUs) ++
+        padL 10 (fmtRatio naive.totalWallUs inc.totalWallUs) ++
+        padL 11 (fmtPct1 inc.weightOpenWallUs inc.totalWallUs) ++
+        padL 11 (fmtPct1 inc.leafBatchesConsumed calLeafTableBatches))
+  IO.println ""
+
+def printProofSizeTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "5. PROOF-SIZE SCALING: FOLDED O(1) vs. PER-BLOCK O(t) (c=128, everyTurn)"
+  IO.println "================================================================================"
+  IO.println (padR 18 "Model" ++ padL 5 "N" ++ padL 14 "NaiveLast(MB)" ++
+    padL 15 "FoldedLast(MB)" ++ padL 17 "PerBlockLast(MB)" ++ padL 15 "FoldedBound(MB)")
+  let models : List (String × Settings) :=
+    [("Llama-3.1 8B", llama8BSettings),
+     ("Llama-3.1 70B", llama70BSettings),
+     ("Maverick 400B", maverickSettings)]
+  for (name, s) in models do
+    let bound := foldedProofSizeBound s 128
+    for N in [1, 2, 5, 10, 20] do
+      let naiveB := flashProveProofBytes s (N * 128)
+      let foldedB := (incrementalTurnProofShape s 128 (N - 1) .perTurn .folded .everyTurn).totalBytes
+      let perBlkB := (incrementalTurnProofShape s 128 (N - 1) .perTurn .perBlock .everyTurn).totalBytes
+      IO.println (padR 18 name ++ padL 5 s!"{N}" ++
+        padL 14 (fmtBytesAsMB naiveB) ++
+        padL 15 (fmtBytesAsMB foldedB) ++
+        padL 17 (fmtBytesAsMB perBlkB) ++
+        padL 15 (fmtBytesAsMB bound))
+  IO.println ""
+
+def printChunkSweepTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "6. CHUNK-SIZE SWEEP (N=10, c ∈ {16, 64, 128, 256}, folded, everyTurn)"
+  IO.println "================================================================================"
+  IO.println (padR 22 "Model / Batch" ++ padL 7 "c" ++ padL 12 "Naive(s)" ++
+    padL 12 "Inc(s)" ++ padL 10 "Speedup" ++ padL 12 "KV/Trace%" ++ padL 11 "WtOpen%")
+  let configs : List (String × Settings × HardwareProfile × Nat) :=
+    [("Llama-3.1 8B  B=1", llama8BSettings, hw8B, 1),
+     ("Llama-3.1 70B B=1", llama70BSettings, hw70B, 1),
+     ("Maverick 400B B=1", maverickSettings, hw400B, 1),
+     ("Maverick 400B B=24", maverickSettings, hw400B, 24)]
+  for (label, s, hw, B) in configs do
+    for c in [16, 64, 128, 256] do
+      let sched : TurnSchedule :=
+        { turns := 10, chunkSize := c, concurrentBatch := B,
+          kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := .everyTurn }
+      let naive := evalNaive s hw sched
+      let inc := evalIncremental s hw sched
+      IO.println (padR 22 label ++ padL 7 s!"c={c}" ++
+        padL 12 (fmtUsAsSec naive.totalWallUs) ++
+        padL 12 (fmtUsAsSec inc.totalWallUs) ++
+        padL 10 (fmtRatio naive.totalWallUs inc.totalWallUs) ++
+        padL 12 (fmtPct1 inc.kvCommittedElems inc.traceElems) ++
+        padL 11 (fmtPct1 inc.weightOpenWallUs inc.totalWallUs))
+  IO.println ""
+
+def runReport : IO UInt32 := do
+  let calOk ← runCalibrationCheck
+  if !calOk then
+    IO.println "ERROR: Calibration sanity check failed!"
+    return 1
+  printGQAAndBlindingTable
+  IO.println "================================================================================"
+  IO.println "3. MULTI-TURN WALL-CLOCK COMPARISON (Naive vs. Incremental KV vs. Post-hoc One-Shot)"
+  IO.println "================================================================================"
+  printMultiTurnTable "Tiny GQA (2L, VRAM)" tinyGQASettings hwTiny 128 [1]
+  printMultiTurnTable "Llama-3.1 8B (32L, 5GB VRAM)" llama8BSettings hw8B 128 [1, 8, 24]
+  printMultiTurnTable "Llama-3.1 70B (80L, 38GB VRAM)" llama70BSettings hw70B 128 [1, 8, 24]
+  printMultiTurnTable "Llama-4 Maverick 400B (48L, 232GB PCIe)" maverickSettings hw400B 128 [1, 8, 24]
+  printTemporalBatchTable
+  printProofSizeTable
+  printChunkSweepTable
+  return 0
+
+end KVProveReport
+
+def main : IO UInt32 :=
+  KVProveReport.runReport
