@@ -163,7 +163,6 @@ int main() {
                dec_16_alone, dec_16_alone / dec_full,
                prv_full, dec_conc, alpha, prv_conc, eta, eff);
     }
-    }
     CUBLAS_CK(cublasDestroy(h_dec));
     CU_CK(cuStreamDestroy(st_dec)); CU_CK(cuStreamDestroy(st_prv));
     CU_CK(cuGreenCtxDestroy(g_dec)); CU_CK(cuGreenCtxDestroy(g_prv));
