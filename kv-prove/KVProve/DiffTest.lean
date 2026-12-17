@@ -1,3 +1,4 @@
+import Lean.Data.Json
 import KVProve.Crypto
 import KVProve.Sumcheck
 
@@ -249,7 +250,150 @@ theorem negative_tamper_ext3_rejected :
     foldPairE v.a v.b v.g ≠ E.mk3 (v.cudaFold.c0 ^^^ 1) v.cudaFold.c1 v.cudaFold.c2 := by
   decide
 
-/-! ## 5. Executable Differential Verification Runner (`kv-prove-diff`) -/
+/-! ## 5. Dynamic JSON Parsing & Executable Differential Verification Runner (`kv-prove-diff`) -/
+
+/-- Self-contained differential test vector bundle (supports both Run #11 snapshot and `--seed <S>` JSON). -/
+structure DiffVectorSet where
+  sourceLabel : String
+  gpu : String
+  seed : Option UInt64
+  fp : Array FpVector
+  ext3 : Array Ext3Vector
+  tableP : Array E
+  tableQ : Array E
+  challengesR : Array E
+  mleEval : E
+  sumcheckR0G0 : E
+  sumcheckR0G1 : E
+  sumcheckR0G2 : E
+  initMsg : String
+  leafPayloads : Array UInt64
+  blake2bInitHex : String
+  blake2bSealHex : String
+  merkle16RootHex : String
+  merkle16Path5Hex : Array String
+  deriving Repr
+
+/-- Default deterministic Run #11 NVIDIA L4 (`sm_89`) edge-case vector bundle. -/
+def defaultRun11Vectors : DiffVectorSet := {
+  sourceLabel := "kv-prove/test_vectors/l4_cuda_diff_vectors.json (Run #11)"
+  gpu := "NVIDIA L4 (sm_89)"
+  seed := some 0
+  fp := fpVectors
+  ext3 := ext3Vectors
+  tableP := testTableP
+  tableQ := testTableQ
+  challengesR := testChallengesR
+  mleEval := cudaMleEval
+  sumcheckR0G0 := cudaSumcheckR0G0
+  sumcheckR0G1 := cudaSumcheckR0G1
+  sumcheckR0G2 := cudaSumcheckR0G2
+  initMsg := "M6-Diff-L4-Test"
+  leafPayloads := Array.ofFn (n := 16) fun ⟨i, _⟩ => (1000 + i).toUInt64
+  blake2bInitHex := cudaBlake2bInitHex
+  blake2bSealHex := cudaBlake2bSealHex
+  merkle16RootHex := cudaMerkle16RootHex
+  merkle16Path5Hex := cudaMerkle16Path5Hex
+}
+
+private def parseUInt64 (j : Lean.Json) : Except String UInt64 := do
+  let n ← j.getNat?
+  if n < UInt64.size then
+    return UInt64.ofNat n
+  else
+    throw s!"uint64 out of range: {n}"
+
+private def parseExt3 (j : Lean.Json) : Except String E := do
+  let arr ← j.getArr?
+  if arr.size != 3 then
+    throw s!"expected Ext3 array of length 3, got {arr.size}"
+  let c0 ← parseUInt64 arr[0]!
+  let c1 ← parseUInt64 arr[1]!
+  let c2 ← parseUInt64 arr[2]!
+  return E.mk3 c0 c1 c2
+
+private def parseFpVector (j : Lean.Json) : Except String FpVector := do
+  let a ← parseUInt64 (← j.getObjVal? "a")
+  let b ← parseUInt64 (← j.getObjVal? "b")
+  let cudaAdd ← parseUInt64 (← j.getObjVal? "add")
+  let cudaSub ← parseUInt64 (← j.getObjVal? "sub")
+  let cudaMul ← parseUInt64 (← j.getObjVal? "mul")
+  return { a, b, cudaAdd, cudaSub, cudaMul }
+
+private def parseExt3Vector (j : Lean.Json) : Except String Ext3Vector := do
+  let a ← parseExt3 (← j.getObjVal? "a")
+  let b ← parseExt3 (← j.getObjVal? "b")
+  let g ← parseExt3 (← j.getObjVal? "g")
+  let cudaMul ← parseExt3 (← j.getObjVal? "mul")
+  let cudaFold ← parseExt3 (← j.getObjVal? "fold")
+  return { a, b, g, cudaMul, cudaFold }
+
+/-- Parse any JSON file produced by `cuda_lean_diff_vectors [--seed <S>]` (or the Run #11 snapshot). -/
+def parseDiffVectorSet (sourceLabel : String) (j : Lean.Json) : Except String DiffVectorSet := do
+  let gpu ← match j.getObjVal? "gpu" with
+    | .ok v => v.getStr?
+    | .error _ => pure "unknown"
+  let seed ← match j.getObjVal? "seed" with
+    | .ok v => some <$> parseUInt64 v
+    | .error _ => pure none
+  let fpArr ← (← j.getObjVal? "fp").getArr?
+  let fp ← fpArr.mapM parseFpVector
+  if fp.isEmpty then
+    throw "field 'fp' must be non-empty"
+  let ext3Arr ← (← j.getObjVal? "ext3").getArr?
+  let ext3 ← ext3Arr.mapM parseExt3Vector
+  if ext3.isEmpty then
+    throw "field 'ext3' must be non-empty"
+  let tableP ← match j.getObjVal? "P" with
+    | .ok v => do
+      let arr ← (← v.getArr?).mapM parseExt3
+      if arr.size != 16 then throw s!"field 'P' must have length 16, got {arr.size}"
+      pure arr
+    | .error _ => pure testTableP
+  let tableQ ← match j.getObjVal? "Q" with
+    | .ok v => do
+      let arr ← (← v.getArr?).mapM parseExt3
+      if arr.size != 16 then throw s!"field 'Q' must have length 16, got {arr.size}"
+      pure arr
+    | .error _ => pure testTableQ
+  let challengesR ← match j.getObjVal? "r" with
+    | .ok v => do
+      let arr ← (← v.getArr?).mapM parseExt3
+      if arr.size != 4 then throw s!"field 'r' must have length 4, got {arr.size}"
+      pure arr
+    | .error _ => do
+      let arr := ext3.map (·.g)
+      if arr.size != 4 then throw s!"fallback 'r' from ext3.g must have length 4, got {arr.size}"
+      pure arr
+  let mleEval ← parseExt3 (← j.getObjVal? "mle_eval")
+  let scArr ← (← j.getObjVal? "sumcheck_r0").getArr?
+  if scArr.size != 3 then
+    throw s!"field 'sumcheck_r0' must have length 3, got {scArr.size}"
+  let sumcheckR0G0 ← parseExt3 scArr[0]!
+  let sumcheckR0G1 ← parseExt3 scArr[1]!
+  let sumcheckR0G2 ← parseExt3 scArr[2]!
+  let initMsg ← match j.getObjVal? "init_msg" with
+    | .ok v => v.getStr?
+    | .error _ => pure "M6-Diff-L4-Test"
+  let leafPayloads ← match j.getObjVal? "leaf_payloads" with
+    | .ok v => do
+      let arr ← (← v.getArr?).mapM parseUInt64
+      if arr.size != 16 then throw s!"field 'leaf_payloads' must have length 16, got {arr.size}"
+      pure arr
+    | .error _ => pure (Array.ofFn (n := 16) fun ⟨i, _⟩ => (1000 + i).toUInt64)
+  let blake2bInitHex ← (← j.getObjVal? "blake2b_init").getStr?
+  let blake2bSealHex ← (← j.getObjVal? "blake2b_seal").getStr?
+  let merkle16RootHex ← (← j.getObjVal? "merkle16_root").getStr?
+  let pathArr ← (← j.getObjVal? "merkle16_path5").getArr?
+  let merkle16Path5Hex ← pathArr.mapM (·.getStr?)
+  if merkle16Path5Hex.size != 4 then
+    throw s!"field 'merkle16_path5' must have length 4, got {merkle16Path5Hex.size}"
+  return {
+    sourceLabel, gpu, seed, fp, ext3, tableP, tableQ, challengesR,
+    mleEval, sumcheckR0G0, sumcheckR0G1, sumcheckR0G2,
+    initMsg, leafPayloads, blake2bInitHex, blake2bSealHex,
+    merkle16RootHex, merkle16Path5Hex
+  }
 
 private structure CatResult where
   name : String
@@ -268,17 +412,20 @@ private def runCategory (name : String) (checks : List (String × Bool × String
   IO.println s!"  [{status}] {name} ({passed}/{total})"
   return { name, passed, total }
 
-/-- Execute the full NVIDIA L4 (`sm_89`) CUDA ↔ Lean 4 bit-for-bit differential test suite. -/
-def runDiffTests : IO UInt32 := do
+/-- Verify an arbitrary `DiffVectorSet` (Run #11 snapshot or live seeded CUDA JSON) bit-for-bit against Lean 4. -/
+def runDiffVectorSet (vs : DiffVectorSet) : IO UInt32 := do
+  let seedDesc := match vs.seed with
+    | some s => s!" | Seed: {s}"
+    | none => ""
   IO.println "================================================================================"
-  IO.println "MILESTONE 6-DIFF: NVIDIA L4 (sm_89) CUDA <-> LEAN 4 BIT-FOR-BIT DIFF HARNESS"
-  IO.println "Vector Source: kv-prove/test_vectors/l4_cuda_diff_vectors.json (Run #11)"
+  IO.println s!"MILESTONE 6-DIFF: {vs.gpu} CUDA <-> LEAN 4 BIT-FOR-BIT DIFF HARNESS"
+  IO.println s!"Vector Source: {vs.sourceLabel}{seedDesc}"
   IO.println "================================================================================"
 
-  -- Category 1: Goldilocks Base Field F_p (8 vectors x 3 ops = 24 checks)
+  -- Category 1: Goldilocks Base Field F_p (N vectors x 3 ops)
   let mut fpChecks : List (String × Bool × String) := []
-  for idx in List.range fpVectors.size do
-    let v := fpVectors[idx]!
+  for idx in List.range vs.fp.size do
+    let v := vs.fp[idx]!
     let lAdd := addF v.a v.b
     let lSub := subF v.a v.b
     let lMul := mulF v.a v.b
@@ -289,10 +436,10 @@ def runDiffTests : IO UInt32 := do
     ]
   let rFp ← runCategory "Goldilocks F_p (addF, subF, mulF)" fpChecks
 
-  -- Category 2: Cubic Extension OnBytes.E (4 vectors x 2 ops = 8 checks)
+  -- Category 2: Cubic Extension OnBytes.E (M vectors x 2 ops)
   let mut extChecks : List (String × Bool × String) := []
-  for idx in List.range ext3Vectors.size do
-    let v := ext3Vectors[idx]!
+  for idx in List.range vs.ext3.size do
+    let v := vs.ext3[idx]!
     let lMul := mulE v.a v.b
     let lFold := foldPairE v.a v.b v.g
     extChecks := extChecks ++ [
@@ -302,55 +449,57 @@ def runDiffTests : IO UInt32 := do
   let rExt ← runCategory "Cubic Extension OnBytes.E (mulE, foldPairE)" extChecks
 
   -- Category 3: 16-Element Multilinear Extension (evalMLE)
-  let lMle := evalMLE testTableP testChallengesR
+  let lMle := evalMLE vs.tableP vs.challengesR
   let rMle ← runCategory "16-Element MLE (KVProve.evalMLE)" [
-    ("evalMLE(P, r)", lMle == cudaMleEval, s!"lean={fmtE lMle} cuda={fmtE cudaMleEval}")
+    ("evalMLE(P, r)", lMle == vs.mleEval, s!"lean={fmtE lMle} cuda={fmtE vs.mleEval}")
   ]
 
   -- Category 4: 16-Element Sumcheck Round-0 (sumcheckRoundPoly + RoundPoly.eval at 0, 1, 2)
-  let poly := sumcheckRoundPoly testTableP testTableQ
+  let poly := sumcheckRoundPoly vs.tableP vs.tableQ
   let lG0 := poly.eval zeroE
   let lG1 := poly.eval oneE
   let lG2 := poly.eval (ofF 2)
   let rSc ← runCategory "16-Element Sumcheck Round-0 (g(0), g(1), g(2))" [
-    ("g(0)", lG0 == cudaSumcheckR0G0, s!"lean={fmtE lG0} cuda={fmtE cudaSumcheckR0G0}"),
-    ("g(1)", lG1 == cudaSumcheckR0G1, s!"lean={fmtE lG1} cuda={fmtE cudaSumcheckR0G1}"),
-    ("g(2)", lG2 == cudaSumcheckR0G2, s!"lean={fmtE lG2} cuda={fmtE cudaSumcheckR0G2}")
+    ("g(0)", lG0 == vs.sumcheckR0G0, s!"lean={fmtE lG0} cuda={fmtE vs.sumcheckR0G0}"),
+    ("g(1)", lG1 == vs.sumcheckR0G1, s!"lean={fmtE lG1} cuda={fmtE vs.sumcheckR0G1}"),
+    ("g(2)", lG2 == vs.sumcheckR0G2, s!"lean={fmtE lG2} cuda={fmtE vs.sumcheckR0G2}")
   ]
 
   -- Category 5: Domain-Separated BLAKE2b-256 Transcript (init, seal)
-  let tr := Transcript.init "M6-Diff-L4-Test"
+  let tr := Transcript.init vs.initMsg
   let lInitHex := bytesToHex tr.state
   let lSealHex := bytesToHex tr.seal
   let rBlake ← runCategory "BLAKE2b-256 Transcript (Transcript.init, seal)" [
-    ("Transcript.init", lInitHex == cudaBlake2bInitHex, s!"lean={lInitHex} cuda={cudaBlake2bInitHex}"),
-    ("Transcript.seal", lSealHex == cudaBlake2bSealHex, s!"lean={lSealHex} cuda={cudaBlake2bSealHex}")
+    ("Transcript.init", lInitHex == vs.blake2bInitHex, s!"lean={lInitHex} cuda={vs.blake2bInitHex}"),
+    ("Transcript.seal", lSealHex == vs.blake2bSealHex, s!"lean={lSealHex} cuda={vs.blake2bSealHex}")
   ]
 
   -- Category 6: 16-Leaf BLAKE2b Merkle Tree
-  let tree := MerkleTree.build merkle16Cols
+  let cols : Array ByteArray := vs.leafPayloads.map u64ToLEBytes
+  let tree := MerkleTree.build cols
   let lRootHex := bytesToHex tree.root
   let path5 := tree.openCol 5
-  let leaf4 := merkleHashLeaf 4 (u64ToLEBytes 1004)
-  let leaf5 := merkleHashLeaf 5 (u64ToLEBytes 1005)
-  let leaf6 := merkleHashLeaf 6 (u64ToLEBytes 1006)
-  let leaf7 := merkleHashLeaf 7 (u64ToLEBytes 1007)
+  let leaf4 := merkleHashLeaf 4 (u64ToLEBytes vs.leafPayloads[4]!)
+  let leaf5 := merkleHashLeaf 5 (u64ToLEBytes vs.leafPayloads[5]!)
+  let leaf6 := merkleHashLeaf 6 (u64ToLEBytes vs.leafPayloads[6]!)
+  let leaf7 := merkleHashLeaf 7 (u64ToLEBytes vs.leafPayloads[7]!)
   let node67 := merkleHashNode leaf6 leaf7
-  let cudaRootBytes := hexToBytes cudaMerkle16RootHex
+  let cudaRootBytes := hexToBytes vs.merkle16RootHex
+  let cudaPath5 : MerklePath := { index := 5, siblings := vs.merkle16Path5Hex.map hexToBytes }
   let mut merkleChecks : List (String × Bool × String) := [
-    ("MerkleTree.root", lRootHex == cudaMerkle16RootHex, s!"lean={lRootHex} cuda={cudaMerkle16RootHex}"),
-    ("merkleHashLeaf(4) == path5[0]", bytesToHex leaf4 == cudaMerkle16Path5Hex[0]!,
-      s!"lean={bytesToHex leaf4} cuda={cudaMerkle16Path5Hex[0]!}"),
-    ("merkleHashNode(leaf6, leaf7) == path5[1]", bytesToHex node67 == cudaMerkle16Path5Hex[1]!,
-      s!"lean={bytesToHex node67} cuda={cudaMerkle16Path5Hex[1]!}")
+    ("MerkleTree.root", lRootHex == vs.merkle16RootHex, s!"lean={lRootHex} cuda={vs.merkle16RootHex}"),
+    ("merkleHashLeaf(4) == path5[0]", bytesToHex leaf4 == vs.merkle16Path5Hex[0]!,
+      s!"lean={bytesToHex leaf4} cuda={vs.merkle16Path5Hex[0]!}"),
+    ("merkleHashNode(leaf6, leaf7) == path5[1]", bytesToHex node67 == vs.merkle16Path5Hex[1]!,
+      s!"lean={bytesToHex node67} cuda={vs.merkle16Path5Hex[1]!}")
   ]
   for d in List.range 4 do
     let lSibHex := bytesToHex (path5.siblings.getD d Digest.zero)
-    let cSibHex := cudaMerkle16Path5Hex[d]!
+    let cSibHex := vs.merkle16Path5Hex[d]!
     merkleChecks := merkleChecks ++ [
       (s!"openCol(5).siblings[{d}]", lSibHex == cSibHex, s!"lean={lSibHex} cuda={cSibHex}")
     ]
-  let verifyCudaPath := MerkleTree.verifyPath cudaRootBytes leaf5 cudaMerklePath5
+  let verifyCudaPath := MerkleTree.verifyPath cudaRootBytes leaf5 cudaPath5
   let verifyLeanPath := MerkleTree.verifyPath tree.root leaf5 path5
   merkleChecks := merkleChecks ++ [
     ("verifyPath(cudaRoot, leaf5, cudaPath5)", verifyCudaPath, "expected true, got false"),
@@ -359,16 +508,16 @@ def runDiffTests : IO UInt32 := do
   let rMerkle ← runCategory "16-Leaf BLAKE2b Merkle Tree (build/root/openCol/verifyPath)" merkleChecks
 
   -- Category 7: Negative Tamper Controls (1-bit flips MUST be rejected)
-  let vFp := fpVectors[6]!
+  let vFp := vs.fp[min 6 (vs.fp.size - 1)]!
   let negFp := mulF vFp.a vFp.b != (vFp.cudaMul ^^^ 1)
-  let vExt := ext3Vectors[2]!
+  let vExt := vs.ext3[min 2 (vs.ext3.size - 1)]!
   let negExt := foldPairE vExt.a vExt.b vExt.g != E.mk3 (vExt.cudaFold.c0 ^^^ 1) vExt.cudaFold.c1 vExt.cudaFold.c2
-  let tamperedSeal := flipBitByte (hexToBytes cudaBlake2bSealHex) 0
+  let tamperedSeal := flipBitByte (hexToBytes vs.blake2bSealHex) 0
   let negSeal := tr.seal != tamperedSeal
   let tamperedRoot := flipBitByte cudaRootBytes 0
-  let negRoot := !(MerkleTree.verifyPath tamperedRoot leaf5 cudaMerklePath5)
-  let tamperedSib0 := flipBitByte (cudaMerklePath5.siblings[0]!) 0
-  let tamperedPath : MerklePath := { cudaMerklePath5 with siblings := cudaMerklePath5.siblings.set! 0 tamperedSib0 }
+  let negRoot := !(MerkleTree.verifyPath tamperedRoot leaf5 cudaPath5)
+  let tamperedSib0 := flipBitByte (cudaPath5.siblings[0]!) 0
+  let tamperedPath : MerklePath := { cudaPath5 with siblings := cudaPath5.siblings.set! 0 tamperedSib0 }
   let negPath := !(MerkleTree.verifyPath cudaRootBytes leaf5 tamperedPath)
   let rNeg ← runCategory "Negative Tamper Controls (1-bit flips MUST reject)" [
     ("1-bit flip in F_p mulF output", negFp, "tampered F_p unexpectedly matched"),
@@ -392,5 +541,30 @@ def runDiffTests : IO UInt32 := do
   else
     IO.println s!"RESULT: FAILED ({totalChecks - totalPassed} mismatches detected)."
     return 1
+
+/-- Execute the default Run #11 NVIDIA L4 (`sm_89`) CUDA ↔ Lean 4 bit-for-bit differential test suite. -/
+def runDiffTests : IO UInt32 :=
+  runDiffVectorSet defaultRun11Vectors
+
+/-- Load and dynamically verify any JSON file emitted by `cuda_lean_diff_vectors [--seed <S>]`. -/
+def runDiffTestsFromJsonFile (path : String) : IO UInt32 := do
+  let contents? : Option String ←
+    try
+      pure (some (← IO.FS.readFile path))
+    catch e =>
+      IO.eprintln s!"Failed to read JSON file '{path}': {e}"
+      pure none
+  let some contents := contents? | return 1
+  match Lean.Json.parse contents with
+  | .error err =>
+    IO.eprintln s!"JSON parse error in '{path}': {err}"
+    return 1
+  | .ok json =>
+    match parseDiffVectorSet path json with
+    | .error err =>
+      IO.eprintln s!"Vector schema error in '{path}': {err}"
+      return 1
+    | .ok vs =>
+      runDiffVectorSet vs
 
 end KVProve.DiffTest

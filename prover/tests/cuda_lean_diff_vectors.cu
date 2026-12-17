@@ -1,9 +1,12 @@
 // Run #11 (Milestone 6-Diff): Real-Silicon CUDA <-> Lean Bit-for-Bit Differential Vector Generator.
 // Runs on NVIDIA L4 (sm_89) using FlashProve's common/blake2b_f.h (f2b::F) and Goldilocks F_p /
 // Ext3 = F_p[X]/(X^3 - 2) GPU kernels, emitting JSON vectors verified bit-for-bit by Lean 4 KVProve.
+// Supports optional `--seed <uint64>` (default 0 reproduces the deterministic Run #11 edge-case suite;
+// seed > 0 generates fresh randomized inputs via deterministic splitmix64 for multi-seed fuzzing).
 #include <cuda_runtime.h>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #include "common/blake2b_f.h"
@@ -145,17 +148,19 @@ __global__ void k_test_sumcheck_r0(const Ext3* P, const Ext3* Q, Ext3* out_g012)
     out_g012[0] = g0; out_g012[1] = g1; out_g012[2] = g2;
 }
 
-__global__ void k_test_blake_and_merkle(Digest32* out_hashes, Digest32* out_root, Digest32* out_path5) {
+__global__ void k_test_blake_and_merkle(
+    const u8* init_msg, int init_msg_len,
+    const u64* leaf_payloads,
+    Digest32* out_hashes, Digest32* out_root, Digest32* out_path5) {
     if (threadIdx.x != 0) return;
     // 1. Named domain-separated hashes
     const char* p_init = "KVProve/Init";
-    const char* m_init = "M6-Diff-L4-Test";
-    gpu_blake2b_pers((const u8*)p_init, 12, (const u8*)m_init, 15, out_hashes[0].b);
+    gpu_blake2b_pers((const u8*)p_init, 12, init_msg, init_msg_len, out_hashes[0].b);
 
     const char* p_seal = "KVProve/Seal";
     gpu_blake2b_pers((const u8*)p_seal, 12, out_hashes[0].b, 32, out_hashes[1].b);
 
-    // 2. 16-leaf Merkle tree: leaf i has payload = 8-byte LE of (1000 + i)
+    // 2. 16-leaf Merkle tree: leaf i has payload = 8-byte LE of leaf_payloads[i]
     // merkleHashLeaf i payload = blake2bHash "KVProve/Leaf" (u64ToLEBytes i ++ payload)
     const char* p_leaf = "KVProve/Leaf";
     const char* p_node = "KVProve/Node";
@@ -163,7 +168,7 @@ __global__ void k_test_blake_and_merkle(Digest32* out_hashes, Digest32* out_root
     for (int i = 0; i < 16; ++i) {
         u8 buf[16];
         u64 idx = (u64)i;
-        u64 pay = (u64)(1000 + i);
+        u64 pay = leaf_payloads[i];
         for (int j = 0; j < 8; ++j) {
             buf[j]     = (u8)((idx >> (8 * j)) & 0xFF);
             buf[8 + j] = (u8)((pay >> (8 * j)) & 0xFF);
@@ -190,16 +195,113 @@ __global__ void k_test_blake_and_merkle(Digest32* out_hashes, Digest32* out_root
     *out_root = lvl[0];
 }
 
+static u64 sm64_next(u64& state) {
+    u64 z = (state += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+static u64 rng_fp(u64& state) {
+    return sm64_next(state) % GL64_P;
+}
+
+static Ext3 rng_ext3(u64& state) {
+    return {rng_fp(state), rng_fp(state), rng_fp(state)};
+}
+
 static void print_hex(const u8* b, int n) {
     putchar('"');
     for (int i = 0; i < n; ++i) printf("%02x", b[i]);
     putchar('"');
 }
 
-int main() {
+static void print_ext3(const Ext3& e) {
+    printf("[%llu,%llu,%llu]",
+           (unsigned long long)e.c0,
+           (unsigned long long)e.c1,
+           (unsigned long long)e.c2);
+}
+
+int main(int argc, char** argv) {
+    u64 seed = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+            seed = strtoull(argv[++i], nullptr, 10);
+        } else if (strncmp(argv[i], "--seed=", 7) == 0) {
+            seed = strtoull(argv[i] + 7, nullptr, 10);
+        } else {
+            fprintf(stderr, "Usage: %s [--seed <uint64>]\n", argv[0]);
+            return 1;
+        }
+    }
+
+    // Host inputs
+    u64 ha[8], hb[8];
+    Ext3 ea[4], eb[4], eg[4];
+    Ext3 hP[16], hQ[16], hr[4];
+    char init_msg[64];
+    u64 leaf_payloads[16];
+
+    if (seed == 0) {
+        // Exact deterministic Run #11 edge-case vectors
+        u64 def_ha[8] = {0, 1, GL64_P - 1, GL64_P - 2, 1ULL << 32, (1ULL << 32) - 1, 0x123456789abcdef1ULL, 0xfedcba9876543210ULL};
+        u64 def_hb[8] = {0, GL64_P - 1, GL64_P - 1, 5, 1ULL << 32, GL64_P - 1, 0x0fedcba987654321ULL, 0x0123456789abcdefULL};
+        for (int i = 0; i < 8; ++i) { ha[i] = def_ha[i]; hb[i] = def_hb[i]; }
+
+        Ext3 def_ea[4] = {
+            {1, 2, 3},
+            {GL64_P - 1, GL64_P - 2, GL64_P - 3},
+            {0x123456789abcdef1ULL, 0x23456789abcdef01ULL, 0x3456789abcdef012ULL},
+            {1ULL << 32, (1ULL << 32) - 1, 0xdeadbeefcafebabeULL}
+        };
+        Ext3 def_eb[4] = {
+            {4, 5, 6},
+            {7, 8, 9},
+            {0xfedcba9876543210ULL, 0xedcba9876543210fULL, 0xdcba9876543210feULL},
+            {GL64_P - 1, 0, 1}
+        };
+        Ext3 def_eg[4] = {
+            {10, 11, 12},
+            {GL64_P - 1, 1, GL64_P - 2},
+            {0x5555555555555555ULL, 0xaaaaaaaaaaaaaaaaULL, 0x3333333333333333ULL},
+            {2, 3, 5}
+        };
+        for (int i = 0; i < 4; ++i) { ea[i] = def_ea[i]; eb[i] = def_eb[i]; eg[i] = def_eg[i]; hr[i] = def_eg[i]; }
+
+        for (int i = 0; i < 16; ++i) {
+            hP[i] = {(u64)(i + 1) * 1000003ULL, (u64)(i + 7) * 999983ULL, (u64)(i + 13) * 123457ULL};
+            hQ[i] = {(u64)(17 - i) * 7654321ULL, (u64)(i + 3) * 111111ULL, (u64)(29 - i) * 65537ULL};
+            leaf_payloads[i] = (u64)(1000 + i);
+        }
+        snprintf(init_msg, sizeof(init_msg), "M6-Diff-L4-Test");
+    } else {
+        // Deterministic splitmix64(seed) randomized fuzz vectors
+        u64 rng = seed;
+        for (int i = 0; i < 8; ++i) {
+            ha[i] = rng_fp(rng);
+            hb[i] = rng_fp(rng);
+        }
+        for (int i = 0; i < 4; ++i) {
+            ea[i] = rng_ext3(rng);
+            eb[i] = rng_ext3(rng);
+            eg[i] = rng_ext3(rng);
+        }
+        for (int i = 0; i < 16; ++i) {
+            hP[i] = rng_ext3(rng);
+            hQ[i] = rng_ext3(rng);
+        }
+        for (int i = 0; i < 4; ++i) {
+            hr[i] = rng_ext3(rng);
+        }
+        snprintf(init_msg, sizeof(init_msg), "M6-Diff-Seed-%llu", (unsigned long long)seed);
+        for (int i = 0; i < 16; ++i) {
+            leaf_payloads[i] = sm64_next(rng);
+        }
+    }
+    int init_msg_len = (int)strlen(init_msg);
+
     // 1. F_p vectors
-    u64 ha[8] = {0, 1, GL64_P - 1, GL64_P - 2, 1ULL << 32, (1ULL << 32) - 1, 0x123456789abcdef1ULL, 0xfedcba9876543210ULL};
-    u64 hb[8] = {0, GL64_P - 1, GL64_P - 1, 5, 1ULL << 32, GL64_P - 1, 0x0fedcba987654321ULL, 0x0123456789abcdefULL};
     u64 *da, *db, *dadd, *dsub, *dmul;
     cudaMalloc(&da, 64); cudaMalloc(&db, 64); cudaMalloc(&dadd, 64); cudaMalloc(&dsub, 64); cudaMalloc(&dmul, 64);
     cudaMemcpy(da, ha, 64, cudaMemcpyHostToDevice); cudaMemcpy(db, hb, 64, cudaMemcpyHostToDevice);
@@ -210,24 +312,6 @@ int main() {
     cudaMemcpy(hmul, dmul, 64, cudaMemcpyDeviceToHost);
 
     // 2. Ext3 vectors
-    Ext3 ea[4] = {
-        {1, 2, 3},
-        {GL64_P - 1, GL64_P - 2, GL64_P - 3},
-        {0x123456789abcdef1ULL, 0x23456789abcdef01ULL, 0x3456789abcdef012ULL},
-        {1ULL << 32, (1ULL << 32) - 1, 0xdeadbeefcafebabeULL}
-    };
-    Ext3 eb[4] = {
-        {4, 5, 6},
-        {7, 8, 9},
-        {0xfedcba9876543210ULL, 0xedcba9876543210fULL, 0xdcba9876543210feULL},
-        {GL64_P - 1, 0, 1}
-    };
-    Ext3 eg[4] = {
-        {10, 11, 12},
-        {GL64_P - 1, 1, GL64_P - 2},
-        {0x5555555555555555ULL, 0xaaaaaaaaaaaaaaaaULL, 0x3333333333333333ULL},
-        {2, 3, 5}
-    };
     Ext3 *dea, *deb, *deg, *demul, *defold;
     cudaMalloc(&dea, 4*sizeof(Ext3)); cudaMalloc(&deb, 4*sizeof(Ext3)); cudaMalloc(&deg, 4*sizeof(Ext3));
     cudaMalloc(&demul, 4*sizeof(Ext3)); cudaMalloc(&defold, 4*sizeof(Ext3));
@@ -240,12 +324,6 @@ int main() {
     cudaMemcpy(hefold, defold, 4*sizeof(Ext3), cudaMemcpyDeviceToHost);
 
     // 3. 16-element MLE + Sumcheck round-0
-    Ext3 hP[16], hQ[16], hr[4];
-    for (int i = 0; i < 16; ++i) {
-        hP[i] = {(u64)(i + 1) * 1000003ULL, (u64)(i + 7) * 999983ULL, (u64)(i + 13) * 123457ULL};
-        hQ[i] = {(u64)(17 - i) * 7654321ULL, (u64)(i + 3) * 111111ULL, (u64)(29 - i) * 65537ULL};
-    }
-    for (int i = 0; i < 4; ++i) hr[i] = eg[i];
     Ext3 *dP, *dQ, *dr, *dmle, *dg012;
     cudaMalloc(&dP, 16*sizeof(Ext3)); cudaMalloc(&dQ, 16*sizeof(Ext3)); cudaMalloc(&dr, 4*sizeof(Ext3));
     cudaMalloc(&dmle, sizeof(Ext3)); cudaMalloc(&dg012, 3*sizeof(Ext3));
@@ -259,17 +337,24 @@ int main() {
     cudaMemcpy(hg012, dg012, 3*sizeof(Ext3), cudaMemcpyDeviceToHost);
 
     // 4. BLAKE2b + 16-leaf Merkle tree
+    u8* d_init_msg;
+    u64* d_leaf_payloads;
     Digest32 *dh, *droot, *dpath;
+    cudaMalloc(&d_init_msg, (size_t)init_msg_len + 1);
+    cudaMalloc(&d_leaf_payloads, 16*sizeof(u64));
     cudaMalloc(&dh, 2*sizeof(Digest32)); cudaMalloc(&droot, sizeof(Digest32)); cudaMalloc(&dpath, 4*sizeof(Digest32));
-    k_test_blake_and_merkle<<<1, 1>>>(dh, droot, dpath);
+    cudaMemcpy(d_init_msg, init_msg, (size_t)init_msg_len + 1, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_leaf_payloads, leaf_payloads, 16*sizeof(u64), cudaMemcpyHostToDevice);
+    k_test_blake_and_merkle<<<1, 1>>>(d_init_msg, init_msg_len, d_leaf_payloads, dh, droot, dpath);
     Digest32 hh[2], hroot, hpath[4];
     cudaMemcpy(hh, dh, 2*sizeof(Digest32), cudaMemcpyDeviceToHost);
     cudaMemcpy(&hroot, droot, sizeof(Digest32), cudaMemcpyDeviceToHost);
     cudaMemcpy(hpath, dpath, 4*sizeof(Digest32), cudaMemcpyDeviceToHost);
     cudaDeviceSynchronize();
 
-    // Emit clean JSON
+    // Emit complete self-contained JSON
     printf("{\n  \"gpu\": \"NVIDIA L4 (sm_89)\",\n");
+    printf("  \"seed\": %llu,\n", (unsigned long long)seed);
     printf("  \"fp\": [\n");
     for (int i = 0; i < 8; ++i) {
         printf("    {\"a\": %llu, \"b\": %llu, \"add\": %llu, \"sub\": %llu, \"mul\": %llu}%s\n",
@@ -287,17 +372,33 @@ int main() {
                (unsigned long long)hefold[i].c0, (unsigned long long)hefold[i].c1, (unsigned long long)hefold[i].c2,
                i < 3 ? "," : "");
     }
-    printf("  ],\n  \"mle_eval\": [%llu, %llu, %llu],\n",
+    printf("  ],\n  \"P\": [");
+    for (int i = 0; i < 16; ++i) { print_ext3(hP[i]); if (i < 15) printf(", "); }
+    printf("],\n  \"Q\": [");
+    for (int i = 0; i < 16; ++i) { print_ext3(hQ[i]); if (i < 15) printf(", "); }
+    printf("],\n  \"r\": [");
+    for (int i = 0; i < 4; ++i) { print_ext3(hr[i]); if (i < 3) printf(", "); }
+    printf("],\n  \"mle_eval\": [%llu, %llu, %llu],\n",
            (unsigned long long)hmle.c0, (unsigned long long)hmle.c1, (unsigned long long)hmle.c2);
     printf("  \"sumcheck_r0\": [[%llu,%llu,%llu], [%llu,%llu,%llu], [%llu,%llu,%llu]],\n",
            (unsigned long long)hg012[0].c0, (unsigned long long)hg012[0].c1, (unsigned long long)hg012[0].c2,
            (unsigned long long)hg012[1].c0, (unsigned long long)hg012[1].c1, (unsigned long long)hg012[1].c2,
            (unsigned long long)hg012[2].c0, (unsigned long long)hg012[2].c1, (unsigned long long)hg012[2].c2);
-    printf("  \"blake2b_init\": "); print_hex(hh[0].b, 32); printf(",\n");
+    printf("  \"init_msg\": \"%s\",\n", init_msg);
+    printf("  \"leaf_payloads\": [");
+    for (int i = 0; i < 16; ++i) {
+        printf("%llu%s", (unsigned long long)leaf_payloads[i], i < 15 ? ", " : "");
+    }
+    printf("],\n  \"blake2b_init\": "); print_hex(hh[0].b, 32); printf(",\n");
     printf("  \"blake2b_seal\": "); print_hex(hh[1].b, 32); printf(",\n");
     printf("  \"merkle16_root\": "); print_hex(hroot.b, 32); printf(",\n");
     printf("  \"merkle16_path5\": [");
     for (int d = 0; d < 4; ++d) { print_hex(hpath[d].b, 32); if (d < 3) printf(", "); }
     printf("]\n}\n");
+
+    cudaFree(da); cudaFree(db); cudaFree(dadd); cudaFree(dsub); cudaFree(dmul);
+    cudaFree(dea); cudaFree(deb); cudaFree(deg); cudaFree(demul); cudaFree(defold);
+    cudaFree(dP); cudaFree(dQ); cudaFree(dr); cudaFree(dmle); cudaFree(dg012);
+    cudaFree(d_init_msg); cudaFree(d_leaf_payloads); cudaFree(dh); cudaFree(droot); cudaFree(dpath);
     return 0;
 }
