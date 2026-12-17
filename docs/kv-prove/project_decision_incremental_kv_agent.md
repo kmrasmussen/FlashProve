@@ -130,10 +130,11 @@ Consider $N$ turns, each adding $c$ new tokens (total context length $T = N c$):
 13. **Milestone 3.3 — Live Succinct & ZK Prover/Verifier Web UI (§9E):** Upgrade `kv-prove/ui/` (PR #10) to run live `proveTurn`/`verifyTurn`, inspect compacted LSM KV blocks and proof-byte/hash breakdowns, trigger live adversarial tampering, and display `CostModel` 8B/70B/400B projections.
 14. **Milestone 4a — 3-Pillar Formal Statements & Spec Audit (`kasper-thinkpad-2`, §10A) — SOUNDNESS DONE, ADDING PILLAR 3 (ZK/HIDING):** `Bridges.lean`, `KVFoldSound.lean`, and `MultiTurnSound.lean` compile in `2.98 s` (0 Mathlib rebuilds); next add `Soundness/ZeroKnowledge.lean` statements directly reusing FlashProve's cached `Code/Facts.lean`, `Blocks/SumCheckBlock.lean`, `Blocks/LookupSim.lean`, `Ior/Masked.lean`, and `ZeroKnowledgeBeforeHashing.lean`, plus `singleTurnStepSound_of_primitives`.
 15. **Milestone 4b — 3-Pillar Proof Implementation (`kasper-thinkpad-2`, §10B) — DONE (30 / 30 + `intToE_injective_of_abs_lt`, 0 `sorry`):** Discharged every single `sorry` across `Bridges.lean` (11/11), `KVFoldSound.lean` (7/7), `MultiTurnSound.lean` (8/8 + `intToE_injective_of_abs_lt`), and `ZeroKnowledge.lean` (4/4) in `13.33 s` (`4,201` jobs, 0 Mathlib rebuilds), all depending strictly on `[propext, Classical.choice, Quot.sound]`.
-16. **Milestone 4c — End-to-End Byte-Level Wire-Format & `Rom.OComp` Compiled Verifier Soundness & ZK (`kasper-thinkpad-2`, §10C):** Lower Milestone 4b's structured-verifier guarantees all the way down to raw `ByteArray` wire streams and FlashProve's `Rom.OComp` Random Oracle Model compiler (`OnBytes` + `Iop.Ser` + `cmsRA_binding_at` + `CompilerTheorems.lean`) end-to-end across the full Milestone 3.2b verifier.
-17. **Milestone 5 — Technical Report & Claim Card:** Write up the protocol, incremental-specific optimizations, **formal ablation table** (step-by-step Layer 1 attribution + Layer 2 Roofline interactions across `ProverConfig`, `WeightOpenMode`, and `HardwareProfile`), span-adaptive policy analysis, 3-pillar security parity audit, and an `Inference Proofs`-style Claim Card.
-18. **Milestone 6 — Real H100 CUDA Incremental Prover Prototype & Empirical Roofline Validation (§11, \$100 GPU Budget):** Extend FlashProve's open-source CUDA prover (`prover/prover/cp_prove.cu`, reusing 100% of its existing Goldilocks/RS/BLAKE2b/Sumcheck kernels via host/orchestration plumbing) to run real head-to-head **Naive Repeated FlashProve vs. Incremental KV-Cache** benchmarks on Llama-3.1 8B & 70B on rented H100s, empirically validating our Layer 2 Roofline `CostModel.lean` on real silicon.
-19. **Milestone 7 — End-to-End Agent Latency, Tool-Call Overlap & Falling-Token-Cost Economics (§12):** Combine Milestone 6's empirical H100 timings, public agent tool-call latency distributions (coding/compiling/testing/web-agent benchmarks), and open token-cost / capability-per-FLOP deflation curves (e.g., Epoch AI) to quantify real end-to-end agent latency overhead (including read-only tool-call pipelining vs. irreversible-action gating), \$/M-token proving multipliers, and the feasibility horizon for real-time verifiable frontier-quality agents.
+16. **Milestone 4c — End-to-End Byte-Level Wire-Format & `Rom.OComp` Compiled Verifier Soundness & ZK (`kasper-thinkpad-2`, §10C) — 4c-1 IN PROGRESS:** Lower Milestone 4b's structured-verifier guarantees all the way down to raw `ByteArray` wire streams and FlashProve's `Rom.OComp` Random Oracle Model compiler (`OnBytes` + `Iop.Ser` + `cmsRA_binding_at` + `CompilerTheorems.lean`) end-to-end across the full Milestone 3.2b verifier (split into 4c-1 `OnBytesKV` + 4c-2 `OnBytesTurn`).
+17. **Milestone 4.5 — Verified Optimization Sprint (§10D, Post-4c):** Once the 3-pillar end-to-end baseline is locked, run a fresh ideation audit and aggressively implement the remaining high-ROI ZK-domain optimizations (shared KV prefix $C_{\text{KV}}^{(0)}$ with cross-session mask-budget rotation, executable `temporalBatch k`, cross-layer weight & attention batching, buffered Fiat–Shamir, explicit LSM re-blinding) — each required to preserve all 3 security pillars and prove **both** an extrinsic Layer 1 improvement and a Layer 2 Roofline cluster speedup.
+18. **Milestone 5 — Technical Report & Claim Card:** Write up the protocol, incremental-specific optimizations, **formal ablation table** (step-by-step Layer 1 attribution + Layer 2 Roofline interactions across `ProverConfig`, `WeightOpenMode`, and `HardwareProfile`), span-adaptive policy analysis, 3-pillar security parity audit, and an `Inference Proofs`-style Claim Card.
+19. **Milestone 6 — Real H100 CUDA Incremental Prover Prototype & Empirical Roofline Validation (§11, \$100 GPU Budget):** Extend FlashProve's open-source CUDA prover (`prover/prover/cp_prove.cu`, reusing 100% of its existing Goldilocks/RS/BLAKE2b/Sumcheck kernels via host/orchestration plumbing) to run real head-to-head **Naive Repeated FlashProve vs. Incremental KV-Cache** benchmarks on Llama-3.1 8B & 70B on rented H100s, empirically validating our Layer 2 Roofline `CostModel.lean` on real silicon.
+20. **Milestone 7 — End-to-End Agent Latency, Tool-Call Overlap & Falling-Token-Cost Economics (§12):** Combine Milestone 6's empirical H100 timings, public agent tool-call latency distributions (coding/compiling/testing/web-agent benchmarks), and open token-cost / capability-per-FLOP deflation curves (e.g., Epoch AI) to quantify real end-to-end agent latency overhead (including read-only tool-call pipelining vs. irreversible-action gating), \$/M-token proving multipliers, and the feasibility horizon for real-time verifiable frontier-quality agents.
 
 ---
 
@@ -555,6 +556,27 @@ Milestone 4b proves 31 machine-checked 3-pillar theorems for our **structured Le
   - `verifyTurnM32Bytes_eq_structured`,
   - **`multiTurnSoundBytes_exact`**, **`multiTurnSoundBytes_spanAdaptive`**, and **`refusedTurnBytes_empty`** (full end-to-end raw-byte `Rom.OComp` soundness & refusal discipline matching FlashProve's `Johnson.SoundOfVerifyAt` assurance level!).
 - **Acceptance criteria for 4c-2:** `lake build` across all `Soundness.*` modules succeeds on `kasper-thinkpad-2` with **0 `sorry`** and standard axioms `[propext, Classical.choice, Quot.sound]` only.
+
+---
+
+#### 10D. Milestone 4.5 — Verified Optimization Sprint (Post-4c, Full-Chain Proofs)
+
+##### Purpose & Golden Chain Rule
+Once Milestones 3.3 and 4c have locked down our full 3-pillar (Soundness + Completeness + Zero-Knowledge) end-to-end baseline, Milestone 4.5 aggressively pursues the remaining high-ROI ZK-domain optimizations — starting with a **fresh ideation audit** on the locked 3-pillar ZK-RS + Roofline system to surface any new opportunities.
+
+> [!IMPORTANT]
+> **Full Golden Chain Rule (Mandatory for Every Optimization in Milestone 4.5):**
+> Every optimization implemented in Milestone 4.5 must satisfy **all three** machine-checked bars:
+> 1. **3-Pillar Security Preservation:** Zero regression in Soundness, Completeness, or Zero-Knowledge/Hiding in `kv-prove-soundness/` (0 `sorry`).
+> 2. **Extrinsic Layer 1 Proof:** Proves directly on the executable prover code that `newProverCost ≤ newCostModel < oldCostModel = oldProverCost`.
+> 3. **Layer 2 Roofline Cluster Proof:** Proves `evalRooflineSession newConfig hw < evalRooflineSession oldConfig hw` under our `1× H100` / `8× H100` cluster model, and adds a row to `kv-cost-report`'s Formal Ablation Table.
+
+##### Pre-Identified Optimization Targets
+1. **Shared System-Prompt / Forked KV Prefix ($C_{\text{KV}}^{(0)}$):** Commit common system prompts and tool schemas once and reuse across sessions/forks (>50% savings on 2K–8K prefixes), with explicit cross-session mask-budget accounting & rotation ($r_{\text{prefix}} \ge M \cdot N \cdot q$).
+2. **Executable `temporalBatch k`:** Implement deferred weight-opening amortization across $k$ non-destructive turns in `Prover.lean` / `Verifier.lean` (5.0×–9.25× speedup on Maverick 400B `1× H100`).
+3. **Cross-Layer Weight-Opening Batching & Cross-Head/Layer Attention Sumcheck Batching:** Unify weight openings across all $L$ layers at one shared column query set and batch attention Sumchecks across $L \cdot H$ heads.
+4. **Buffered Fiat–Shamir Transcript Absorption:** Pack small field absorbs into full BLAKE2b blocks (10×–50× fewer `blake2bF` calls in the Lean verified verifier).
+5. **Explicit LSM Re-Blinding in `ZKRS.lean`:** Reset per-block repeated-opening mask counters on binary compaction merges, keeping KV mask overhead `< 0.2%` of total prover time even at $N = 100$ turns.
 
 ---
 
