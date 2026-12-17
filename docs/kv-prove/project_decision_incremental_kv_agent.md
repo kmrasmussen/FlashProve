@@ -21,15 +21,17 @@
 
 ### Primary Apples-to-Apples Comparison ($N = 10$ turns, $c = 128$ tokens/turn, $T = 1{,}280$, $q = 128$, `lake exe kv-cost-report` §10)
 
-| # | Serving Regime (Model / Hardware / Batch) | Real-World Role | One-Shot (s) *(same HW & $B$)* | M3.2b Before (s) | **M4.6 After (s)** *(Strict Every-Turn)* | Naive Repeated (s) | **M4.6 / One-Shot** | **Speedup vs. Naive** | Turn Proof (MB) | NVLink Barriers | M6 Silicon (s) |
-|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| **1** | **Llama-3.1 8B**, `1×H100` (VRAM), `B = 1` | Production small-model serving | 4.98 | 5.45 | **5.23** | 26.78 | **1.05×** | **5.12×** | `11.60 → 9.19` | `6,400 → 200` | *TBD (M6)* |
-| **2** | **Llama-3.1 70B**, `1×H100` (VRAM), `B = 1` | Production mid-size serving | 24.73 | 28.62 | **27.54** | 133.74 | **1.11×** | **4.86×** | `26.75 → 20.66` | `16,000 → 200` | *TBD (M6)* |
-| **3** | Maverick 400B, `1×H100` (PCIe), `B = 1` | *Pathological single-GPU PCIe baseline* | 61.33 | 526.63 | 526.21 | 568.59 | 8.58× *(fail)* | 1.08× | `16.65 → 13.02` | `9,600 → 200` | *N/A* |
-| **4** | Maverick 400B, `8×H100` (VRAM), `B = 1` | *Unbatched single-user diagnostic* | 1.66 | 5.74 | 5.57 | 11.00 | 3.36× | 1.98× | `16.65 → 13.02` | `9,600 → 200` | *TBD (M6)* |
-| **5** | **★ Maverick 400B, `8×H100` (VRAM), `B = 24`** | **Primary production frontier serving** *(multi-tenant continuous batching)* | **1.23** | 1.46 | **1.29** | **6.72** | **1.05×** | **5.22×** *(~8.5× at $N=20$)* | **`16.65 → 13.02`** | **`9,600 → 200`** | *TBD (M6)* |
+| # | Serving Regime (Model / Hardware / Batch) | Real-World Role | One-Shot (s) *(same HW & $B$)* | M3.2b (s) | M4.6 (s) | **M4.7b (s)** *(Strict Every-Turn)* | Naive (s) | **M4.7b / One-Shot** | **Speedup vs. Naive** | Trace Saved | Proof (MB) | M6 Silicon (s) |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **1** | **Llama-3.1 8B**, `1×H100` (VRAM), `B = 1` | Production small-model serving | 4.98 | 5.45 | 5.23 | **5.07** | 26.78 | **1.02×** | **5.28×** | 4.9% *(3.3% gen + 1.6% KV)* | `11.60 → 9.19` | *TBD (M6)* |
+| **2** | **Llama-3.1 70B**, `1×H100` (VRAM), `B = 1` | Production mid-size serving | 24.73 | 28.62 | 27.54 | **26.90** | 133.74 | **1.09×** | **4.97×** | 4.1% *(3.3% gen + 0.8% KV)* | `26.75 → 20.66` | *TBD (M6)* |
+| **3** | Maverick 400B, `1×H100` (PCIe), `B = 1` | *Pathological single-GPU PCIe baseline* | 61.33 | 526.63 | 526.21 | 525.94 | 568.59 | 8.58× *(fail)* | 1.08× | 4.3% *(3.1% gen + 1.2% KV)* | `16.65 → 13.02` | *N/A* |
+| **4** | Maverick 400B, `8×H100` (VRAM), `B = 1` | *Unbatched single-user diagnostic* | 1.66 | 5.74 | 5.57 | 5.53 | 11.00 | 3.34× | 1.99× | 4.3% *(3.1% gen + 1.2% KV)* | `16.65 → 13.02` | *TBD (M6)* |
+| **5** | **★ Maverick 400B, `8×H100` (VRAM), `B = 24`** | **Primary production frontier serving** *(multi-tenant continuous batching)* | **1.23** | 1.46 | 1.29 | **1.25** | **6.72** | **1.02×** | **5.36×** *(~8.7× at $N=20$)* | **4.3%** *(3.1% gen + 1.2% KV)* | **`16.65 → 13.02`** | *TBD (M6)* |
 
-**Why Row 5 (plus Rows 1–2) is the real-world production scheme:** Real inference providers do not serve a 400B frontier model to 1 user at a time over PCIe (Row 3) or on an idle 8-GPU node (Row 4). Production providers serve **concurrent batches of active users/agents (`B = 24+`) on VRAM-resident multi-GPU nodes (`8× H100`, Row 5)**—and smaller 8B/70B models directly in H100 VRAM (Rows 1–2). In all three real-world production regimes (Rows 1, 2, and 5), **Milestone 4.6 strict every-turn Incremental lands within `1.05×–1.11×` of post-hoc One-Shot** (`1.05×` on both 8B and 400B `8×H100 B=24`!) while beating Naive Repeated FlashProve by **`4.86×–5.22×`** at $N = 10$ and cutting turn proof size by **20.8%–22.8%** and NVLink barriers by **$32\times\text{--}80\times$**.
+*(Long-horizon $N \to \infty$: Milestone 4.7a Explicit LSM Re-Blinding holds KV mask overhead at a strict **`0.2%` constant** vs. static `99.8%` blowup at $N = 512$, cutting mask symbols **51.1×** from `33.49M → 655K` and permanently removing the Turn-1 $N_{\max}$ hard cap.)*
+
+**Why Row 5 (plus Rows 1–2) is the real-world production scheme:** Real inference providers do not serve a 400B frontier model to 1 user at a time over PCIe (Row 3) or on an idle 8-GPU node (Row 4). Production providers serve **concurrent batches of active users/agents (`B = 24+`) on VRAM-resident multi-GPU nodes (`8× H100`, Row 5)**—and smaller 8B/70B models directly in H100 VRAM (Rows 1–2). In all three real-world production regimes (Rows 1, 2, and 5), **Milestone 4.7b strict every-turn Incremental lands within `1.02×–1.09×` of post-hoc One-Shot** (`1.02×` on both 8B and 400B `8×H100 B=24`!) while beating Naive Repeated FlashProve by **`4.97×–5.36×`** at $N = 10$.
 
 ### Separate Optional / Workload-Specific Extensions *(Not Mixed Into Primary Numbers)*
 
@@ -648,6 +650,19 @@ Closed the **entire** Golden Chain end-to-end in one flagship PR (**PR #28**, **
 2. **Milestone 4.7b (`kv-prove-m4-7b`) — End-to-End Virtualized Residual Additions & `(K, V)` Trace Deduplication in $C_{\text{trace}}^{(t)}$:**
    - **Live `kv-prove/`:** Eliminates redundant RS encoding and Merkle hashing of linear residual additions (`attnRes = x + attnOut`, `layerOut = attnRes + ffnOut`, evaluated virtually inside Sumcheck as `MLE(a+b)(r) = MLE(a)(r) + MLE(b)(r)`) and deduplicates `(K, V)` (reading `K, V` directly from $C_{\text{KV}}^{(t)}$ instead of committing them twice in $C_{\text{trace}}^{(t)}$) — wired directly into `TraceCommit.lean` / `SuccinctLayer.lean` / `Prover.lean` / `Verifier.lean` (`proveTurnM47b` / `verifyTurnM47b` on top of M4.6) + `ProverConfig.m47bVirtualTrace` + `CostReport` **Step 7** & updated **Section 10 5-Regime Scoreboard** + `M47bCostProofs.lean` + `Asymptotics.lean` + **Attack 13b** (forged virtual residual sum / cross-commitment `(K, V)` substitution).
    - **Formal Security (`kv-prove-soundness/Soundness/VirtualTraceSound.lean`):** 3-pillar Soundness (MLE linearity binding for virtual residuals + cross-commitment `(K, V)` binding to $C_{\text{KV}}^{(t)}$), Completeness, Zero-Knowledge (strictly fewer committed trace elements, zero extra queries), and `OnBytes` `Rom.OComp` equivalence.
+
+---
+
+#### 10G. Post-Optimization Finishing Sequence — Harsh Self-Review & Real Academic LaTeX Paper (Upgraded Milestone 5)
+
+1. **Step 1 — Complete Flagship Golden Chain Wins (`M4.7a`, `M4.7b`) + Sensitivity Sweep:**
+   - Merge both parallel flagship PRs (`M4.7a` + `M4.7b`) with full 3-pillar & `OnBytes` proofs on ThinkPad, verify the stacked `M4.6 + M4.7a + M4.7b` Living Benchmark Scoreboard, and add a reviewer-proof Sensitivity Sweep (`c ∈ {16, 32, 64, 128, 256}`, `N ∈ {1, 5, 10, 50, 100, 256}`) to `CostReport.lean`.
+2. **Step 2 — Brutally Harsh Reviewer Self-Audit:**
+   - Conduct an adversarial, top-venue (CCS / S&P / CRYPTO / OSDI) self-review across all Lean proofs, executable code, Layer 2 Roofline assumptions, and experimental claims — surfacing and fixing every overlooked gap, unproven seam, or unfair comparison *before* writing the paper.
+3. **Step 3 — Publication-Grade LaTeX Paper (`paper/` → compiled `.pdf`):**
+   - Replace internal milestone-report framing with a real academic paper written in **LaTeX** and compiled to PDF (`pdflatex` / `latexmk`):
+     - **Main Paper (zero internal milestone/PR jargon):** *Abstract → 1. Introduction & Contributions → 2. Background & Threat Model → 3. Protocol Design (Incremental KV Commitments, Span-Adaptive Policies, ZK-RS Trace PCS, Optimizations) → 4. Formal Verification in Lean 4 (3-Pillar Soundness, Completeness, Zero-Knowledge & Raw-Byte `Rom.OComp`) → 5. Asymptotic Optimality & Calibrated Roofline Evaluation → 6. Agent Latency & Token Economics → 7. Related Work → 8. Limitations & Conclusion*.
+     - **Structured Appendices:** Systematically distill each novel technical innovation across our PRs (exact theorem statements, proof sketches, Lean module cross-references, full ablation & sensitivity tables, and `Inference Proofs`-style Claim Card).
 
 ---
 
