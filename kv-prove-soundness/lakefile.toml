@@ -49,7 +49,7 @@ path = "../FlashProve/lean/.lake/packages/Cli"
 
 [[lean_lib]]
 name = "KVProve"
-srcDir = "../kv-prove-m3-05/kv-prove"
+srcDir = "../kv-prove-m3-2b/kv-prove"
 
 [[lean_lib]]
 name = "Soundness"

@@ -491,6 +491,8 @@ private theorem verifyTurn_accept_spec
     proof.embOpenings.size == m &&
     proof.layerProofs.size == s.layers &&
     proof.logits.size == m &&
+    KVProve.matrixInSignedGoldilocksRange proof.embedded &&
+    KVProve.matrixInSignedGoldilocksRange proof.logits &&
     proof.newKVCommit.turnIndex == st.turnsVerified &&
     proof.newKVCommit.startPos == st.totalTokens &&
     proof.newKVCommit.tokenCount == m &&
@@ -502,7 +504,7 @@ private theorem verifyTurn_accept_spec
   · rw [if_neg hHdr] at hVer
     have hHdrT : headerOk = true := by simpa using hHdr
     simp only [headerOk, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hHdrT
-    rcases hHdrT with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hExtPos⟩, hPosLe⟩, hTokVoc⟩, _⟩, _⟩, _⟩, hEmbSz⟩, _⟩, _⟩, hLogSz⟩, _⟩, hStartPos⟩, hTokCnt⟩, _⟩, _⟩, hPart⟩
+    rcases hHdrT with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hExtPos⟩, hPosLe⟩, hTokVoc⟩, _⟩, _⟩, _⟩, hEmbSz⟩, _⟩, _⟩, hLogSz⟩, _⟩, _⟩, _⟩, hStartPos⟩, hTokCnt⟩, _⟩, _⟩, hPart⟩
     set tr0 := (KVProve.Transcript.init "KVProve.FullTurn.v1")
       |>.absorbBytes "session.weightRoot" wc.root
       |>.absorbBytes "session.prevSeal" st.transcriptSeal
