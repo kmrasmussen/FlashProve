@@ -305,7 +305,11 @@ struct HfOncePool {
 // recomputed in a pass to leave it. No formula gives what the engine needs, and much less than
 // this can be too little. The run's last line
 // prints the peak of the engine's pool. No byte of an output file depends on this number.
+#ifdef FP_COMPACT_SMEM_96K
+constexpr size_t HF_ONCE_ENGINE_ROOM = (size_t)8 << 30; // fits 24 GiB Ada Lovelace (L4/4090) VRAM
+#else
 constexpr size_t HF_ONCE_ENGINE_ROOM = (size_t)24 << 30;
+#endif
 // Added to the slab's computed size: while the slab exists, other code's small buffers come out of
 // it too, since cudaMalloc is lent_memory.h's macro in the whole translation unit.
 constexpr size_t HF_ONCE_SLAB_SPARE = (size_t)1 << 30;
