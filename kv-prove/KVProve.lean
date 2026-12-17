@@ -9,3 +9,8 @@ import KVProve.Crypto
 import KVProve.Sumcheck
 import KVProve.KVCommit
 import KVProve.AttnProof
+import KVProve.WeightCommit
+import KVProve.Lookup
+import KVProve.LayerProof
+import KVProve.Verifier
+import KVProve.Prover
