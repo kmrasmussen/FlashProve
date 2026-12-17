@@ -61,6 +61,13 @@ Whether **CUDA Green Contexts** (spatial SM partitioning: $p_{\text{dec}}$ SMs f
 3. **Stage-Aware Co-Scheduler Insight:** On low-bandwidth GPUs (L4 / consumer cards), co-schedule **only ALU-bound stages** (BLAKE2b Merkle + Sumcheck: `Eff = 1.39×–1.77×`) alongside Decode, and run DRAM-bound RS NTT between decode bursts!
 4. **Naive Dual CUDA Streams is broken everywhere:** Starves BLAKE2b to **`2.5%` speed (`0.025×`)** and RS NTT to `6.2%`; **CUDA Green Contexts** rescues prover speed by **13.7×–21×**!
 
+### 3.3 Controllable Pareto Frontier & Open Optimality Considerations (Must Highlight in Paper / Report)
+Run #5 demonstrates that co-scheduled inference + proving is **not** a single fixed slowdown number, but a **continuously controllable Pareto frontier** parameterized by the SM split $(p_{\text{dec}}, p_{\text{prv}})$ (e.g., on the 58-SM L4 at `B = 16`: `8/50` gives `α = 1.257×, η = 0.835×, Eff = 1.631×`; `12/46` gives `α = 1.100×, η = 0.681×, Eff = 1.590×`; `16/42` gives `α = 1.076×, η = 0.630×, Eff = 1.560×`). Reaching true system optimality along this frontier requires solving several non-trivial design considerations:
+- **Dynamic per-stage SM allocation:** Choosing different $(p_{\text{dec}}, p_{\text{prv}})$ splits (or pausing overlap) depending on each ZK stage's arithmetic intensity relative to the GPU's ridge point (e.g., co-scheduling BLAKE2b + Sumcheck vs. deferring DRAM-heavy RS NTT on low-bandwidth GPUs).
+- **Dynamic batch-size & phase awareness:** Optimal $p_{\text{dec}}$ shifts across batch size $B$ (`B = 1` vs. `B = 16` vs. `B = 24`), prefill vs. decode phases, and KV-cache attention length $T$.
+- **L2 cache & memory-controller isolation:** Streaming loads (`__ldcs`) alone added `+9.1%` efficiency on BLAKE2b by preventing L2 eviction; deeper cache-partitioning / warp-scheduling policies remain open.
+- **SLO-driven operating point selection:** Latency-sensitive interactive chat favors the low-slowdown knee (`16/42`: `+7.6%` decode latency), whereas tool-calling agents gated on **Post-Answer Proof Wait** favor the prover-heavy point (`8/50`: `83.5%` prover speed, `Eff = 1.631×`).
+
 ---
 
 ## 4. Project 2 Milestones (Separating \$0 CPU-Parallel Work From Short GPU Bursts)
