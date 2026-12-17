@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Lightweight local web server for the kv-prove Milestone 2.5 dashboard.
+Lightweight local web server for the kv-prove Milestone 3.3 live Succinct/ZK dashboard.
 Zero external dependencies (Python 3 stdlib only).
 
 Usage:
-    python3 ui/server.py --port 8765
+    python3 ui/server.py --host 127.0.0.1 --port 8766
 """
 
 import argparse
@@ -37,12 +37,12 @@ def run_kv_prove_cli(payload_bytes: bytes) -> tuple[int, dict]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=str(PKG_DIR),
-            timeout=30,
+            timeout=60,
         )
     except FileNotFoundError as exc:
         return 500, {"error": f"Failed to execute kv-prove-cli: {exc}"}
     except subprocess.TimeoutExpired:
-        return 504, {"error": "kv-prove-cli timed out after 30s"}
+        return 504, {"error": "kv-prove-cli timed out after 60s"}
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     if proc.returncode != 0:
@@ -96,6 +96,8 @@ class KVProveHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
+                    "milestone": "3.3",
+                    "protocol": "M3.2b-Full-3-Pillar-ZK",
                     "binaryExists": CLI_BIN.is_file(),
                     "binaryPath": str(CLI_BIN),
                 },

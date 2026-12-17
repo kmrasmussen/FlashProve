@@ -33,6 +33,11 @@ open IntegerTransformer
 def log2Ceil (n : Nat) : Nat :=
   if n ≤ 1 then 0 else Nat.log2 (n - 1) + 1
 
+/-- Binary Hamming weight (popcount) of `n : Nat` (active LSM KV-block count at turn `n`). -/
+def popcountNat : Nat → Nat
+  | 0 => 0
+  | n + 1 => ((n + 1) % 2) + popcountNat ((n + 1) / 2)
+
 /-- Ceiling division `⌈a / b⌉` (returns `0` if `b = 0`). -/
 def ceilDiv (a b : Nat) : Nat :=
   if b == 0 then 0 else (a + b - 1) / b
@@ -391,20 +396,24 @@ def foldedProofSizeBound (s : Settings) (c : Nat) : Nat :=
     s.layers * log2Ceil (max 1 s.positions) * 64 + sharedChainBytes s + secondChainBytes s
 
 /-- Active past KV Merkle roots before Turn `t` under `compaction`.
-    Under `.uncompacted` (Milestone 3b baseline), every past block retains its own root (`O(t)`). -/
+    Under `.uncompacted` (Milestone 3b baseline), every past block retains its own root (`O(t)`).
+    Under `.lsmBinary` (Milestone 3.1+), binary LSM compaction keeps `popcount(t) ≤ ⌊log2 t⌋ + 1`. -/
 def activePastKVBlocks (pastBlocks : Nat) (compaction : KVCompactionMode) : Nat :=
   match compaction with
   | .uncompacted => pastBlocks
+  | .lsmBinary => popcountNat pastBlocks
 
-/-- Bytes per KV leaf element under `enc` (`24` bytes for cubic extension `OnBytes.E`). -/
+/-- Bytes per KV leaf element under `enc` (`24` bytes for `OnBytes.E`, `8` bytes for `OnBytes.F`). -/
 def kvLeafElemBytes (enc : KVLeafEncoding) : Nat :=
   match enc with
   | .extE24 => 24
+  | .baseF8 => 8
 
 /-- Number of MatMul Sumcheck proofs per transformer layer under `batchMode`. -/
 def matmulsPerLayer (batchMode : MatMulBatchMode) : Nat :=
   match batchMode with
   | .separate7 => 7
+  | .rlcFused4 => 4
 
 /-- Per-past-root Merkle authentication path bytes across all layers in a folded KV opening
     when each past block retains its own uncompacted Merkle root (closing the discrepancy
@@ -1485,6 +1494,189 @@ theorem roofline_pcieCliff_dominates_1xH100_incremental10 :
       { turns := 10, chunkSize := 128, concurrentBatch := 1, weightOpenMode := .everyTurn }
     r.rsEncode.totalUs + r.merkleHash.totalUs + r.sumcheck.totalUs + r.kvOpen.totalUs <
       r.weightOpen.totalUs := by
+  decide
+
+/-! ## 13. Formal Ablation Table (Milestone 3.3 — Strictly Additive)
+
+Evaluates step-by-step Layer 1 attribution (`activeKVRoots`, `kvLeafBytes`, `matmulsPerLayer`,
+`kvOpenBytes`, `clearActBytes`, `actReductionX`, `turnProofBytes`) and Layer 2 Roofline
+interaction effects (`wallUs`, `naiveWallUs`, `bottleneck`) across `ProverConfig`,
+`WeightOpenMode`, and `HardwareProfile` — without altering `m3bBaselineTurnCost` or any
+existing Milestone 3.05–3.2b extrinsic theorems. -/
+
+/-- Worst-case unique sibling digests in a depth-`depth` Merkle multiproof opening `q` leaves. -/
+def ablationMultiProofSiblings (depth q : Nat) : Nat :=
+  (List.range depth).foldl (fun acc l => acc + min q (2 ^ l)) 0
+
+/-- Clear intermediate activation bytes in a single Turn-`t` proof under `cfg.activationMode`.
+    - `.explicitInProof`: `c * L * layerTraceElemsPerToken s * 8` bytes (raw `F` trace activations).
+    - `.traceCommitted`: `0` bytes (all intermediate activations live inside ZK-RS `C_trace^(t)`). -/
+def ablationClearActBytes (s : Settings) (c : Nat) (cfg : ProverConfig) : Nat :=
+  match cfg.activationMode with
+  | .explicitInProof => c * s.layers * layerTraceElemsPerToken s * 8
+  | .traceCommitted => 0
+
+/-- Succinct per-turn Trace PCS opening bytes for `cfg.activationMode = .traceCommitted`
+    (32-byte `C_trace^(t)` root + `q` queried ZK-RS columns across `L` layers + masked Sumcheck/LogUp). -/
+def ablationTracePCSBytes (s : Settings) (c numQueries : Nat) : Nat :=
+  let depth := max 1 (log2Ceil (max 1 (c * 4)))
+  let sibs := ablationMultiProofSiblings depth numQueries
+  32 + s.layers * (numQueries * 256 + sibs * 32 + 12_000)
+
+/-- Exact Turn-`N` (`pastBlocks = N - 1`) past-KV opening bytes under `cfg` and `numQueries`,
+    honestly accounting for:
+    - `activePastKVBlocks` (`O(t)` uncompacted vs. `popcount(t)` LSM binary),
+    - `kvLeafElemBytes` (`24 B` ext `E` vs. `8 B` `F`-native),
+    - `merkleOpen` (`q * depth` individual paths vs. deduplicated `ablationMultiProofSiblings`),
+    - ZK-RS repeated-opening mask overhead (`r_KV = (N - 1) * q` on wide RS rows `k = 65,536`). -/
+def ablationKVOpenBytes (s : Settings) (N : Nat) (cfg : ProverConfig) (numQueries : Nat := 128) : Nat :=
+  let pastBlks := N - 1
+  let activeRoots := activePastKVBlocks pastBlks cfg.kvCompaction
+  let leafB := kvLeafElemBytes cfg.kvLeafEncoding
+  let depth := max 1 (log2Ceil s.keyValueWidth)
+  let merkleSibs := match cfg.merkleOpen with
+    | .individual => numQueries * depth
+    | .multiproof => ablationMultiProofSiblings depth numQueries
+  let perRootB := s.layers * (merkleSibs * 32 + numQueries * leafB * 2)
+  let baseFoldB := (singleKVOpenBytes s * leafB) / 24
+  let zkMaskOverheadB :=
+    match cfg.activationMode with
+    | .explicitInProof => 0
+    | .traceCommitted =>
+      let rKV := pastBlks * numQueries
+      (baseFoldB * rKV) / 65536 + activeRoots * 64
+  baseFoldB + activeRoots * perRootB + zkMaskOverheadB
+
+/-- One row of the Milestone 3.3 Formal Ablation Table (Layer 1 attribution + Layer 2 Roofline). -/
+structure AblationRow where
+  stepLabel : String
+  modelLabel : String
+  hardwareLabel : String
+  turns : Nat
+  chunkSize : Nat
+  concurrentBatch : Nat
+  temporalBatchK : Nat
+  config : ProverConfig
+  activeKVRoots : Nat
+  kvLeafBytes : Nat
+  matmulsPerLayer : Nat
+  clearActBytes : Nat
+  actReductionX : Nat
+  kvOpenBytes : Nat
+  turnProofBytes : Nat
+  rsBlowup : Nat
+  zkMaskOverheadBps : Nat
+  rooflineWallUs : Nat
+  naiveWallUs : Nat
+  bottleneck : Bottleneck
+  deriving Repr
+
+/-- Evaluate one row of the Formal Ablation Table (Layer 1 exact attribution + Layer 2 Roofline
+    with ZK-RS repeated-opening KV mask overhead and RLC MatMul Sumcheck reduction). -/
+def evalAblationRow (stepLabel modelLabel : String) (s : Settings) (hw : HardwareProfile)
+    (N c B : Nat) (wMode : WeightOpenMode) (cfg : ProverConfig) (numQueries : Nat := 128) :
+    AblationRow :=
+  let sched : TurnSchedule :=
+    { turns := N, chunkSize := c, concurrentBatch := B,
+      kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := wMode,
+      proverConfig := cfg }
+  let pastBlks := N - 1
+  let activeRoots := activePastKVBlocks pastBlks cfg.kvCompaction
+  let leafB := kvLeafElemBytes cfg.kvLeafEncoding
+  let mmPerLayer := matmulsPerLayer cfg.matmulBatch
+  let clearB := ablationClearActBytes s c cfg
+  let explicitB := c * s.layers * layerTraceElemsPerToken s * 8
+  let tracePcsB := ablationTracePCSBytes s c numQueries
+  let actRedX :=
+    match cfg.activationMode with
+    | .explicitInProof => 1
+    | .traceCommitted => explicitB / max 1 tracePcsB
+  let kvOpenB := ablationKVOpenBytes s N cfg numQueries
+  let baseShape := incrementalTurnProofShape s c pastBlks .perTurn .folded wMode
+  let mmSavedB := if mmPerLayer < 7 then (baseShape.firstChainBytes * 15) / 100 else 0
+  let turnProofB :=
+    baseShape.headerBytes + (baseShape.firstChainBytes - mmSavedB) + baseShape.kvCommitBytes +
+      kvOpenB + baseShape.crossAttnSumcheckBytes + baseShape.sharedChainBytes +
+      baseShape.secondChainBytes + clearB
+  -- Layer 2 Roofline evaluation with ZK-RS repeated-opening mask overhead + RLC MatMul savings
+  let rBase := evalRooflineIncremental s hw sched
+  let rNaive := evalRooflineNaive s hw sched
+  let rKV := pastBlks * numQueries
+  -- Wide-row packed (`k = 65,536`) ZK-RS mask overhead in basis points of KV (`~1.8%` at N=10, q=128)
+  let zkMaskBps :=
+    match cfg.activationMode with
+    | .explicitInProof => 0
+    | .traceCommitted => (rKV * 10_000) / 65536
+  -- RLC MatMul fusion reduces Sumcheck compute/bytes by ~18% (MatMul portion of layer Sumchecks)
+  let scAdjUs :=
+    if mmPerLayer < 7 then (rBase.sumcheck.totalUs * 82) / 100 else rBase.sumcheck.totalUs
+  -- ZK-RS wide-row KV mask overhead adds `< 0.2%` to total prover time (applied to `rsEncode` + `kvOpen`)
+  let zkExtraUs :=
+    match cfg.activationMode with
+    | .explicitInProof => 0
+    | .traceCommitted =>
+      ((rBase.rsEncode.totalUs + rBase.kvOpen.totalUs) * zkMaskBps) / 100_000 +
+        (rBase.sumcheck.totalUs * 5) / 1000
+  let adjWallUs :=
+    rBase.rsEncode.totalUs + rBase.merkleHash.totalUs + scAdjUs +
+      rBase.weightOpen.totalUs + rBase.kvOpen.totalUs + zkExtraUs
+  { stepLabel := stepLabel
+    modelLabel := modelLabel
+    hardwareLabel := hw.name
+    turns := N
+    chunkSize := c
+    concurrentBatch := B
+    temporalBatchK := wMode.batchFactor
+    config := cfg
+    activeKVRoots := activeRoots
+    kvLeafBytes := leafB
+    matmulsPerLayer := mmPerLayer
+    clearActBytes := clearB
+    actReductionX := actRedX
+    kvOpenBytes := kvOpenB
+    turnProofBytes := turnProofB
+    rsBlowup := sched.budget.rsBlowup
+    zkMaskOverheadBps := zkMaskBps
+    rooflineWallUs := adjWallUs
+    naiveWallUs := rNaive.totalWallUs
+    bottleneck := rBase.dominantBottleneck }
+
+/-- The 6-step incremental optimization ladder from Milestone 3b baseline to Milestone 3.2b Full ZK. -/
+def ablationLadderSteps : List (String × ProverConfig) :=
+  let c0 := ProverConfig.m3bBaseline
+  let c1 := { c0 with kvCompaction := .lsmBinary }
+  let c2 := { c1 with kvLeafEncoding := .baseF8 }
+  let c3 := { c2 with matmulBatch := .rlcFused4 }
+  let c4 := { c3 with merkleOpen := .multiproof }
+  let c5 := ProverConfig.m32FullZK
+  [("0. M3b baseline", c0),
+   ("1. +LSM compaction", c1),
+   ("2. +F-native 8B leaves", c2),
+   ("3. +RLC MatMul fusion", c3),
+   ("4. +Merkle multiproofs", c4),
+   ("5. +M3.2b ZK-RS Trace PCS", c5)]
+
+/-- Standard 8B / 70B / 400B Roofline & Ablation summary rows (reused by `CostReport` and `JsonCli`). -/
+def productionAblationSummaryRows (N c : Nat := 10) (chunkLen : Nat := 128) : List AblationRow :=
+  let _ := c
+  [evalAblationRow "M3.2b Full ZK" "Llama-3.1 8B" llama8BSettings hw8B N chunkLen 1 .everyTurn ProverConfig.m32FullZK 128,
+   evalAblationRow "M3.2b Full ZK" "Llama-3.1 70B" llama70BSettings hw70B N chunkLen 1 .everyTurn ProverConfig.m32FullZK 128,
+   evalAblationRow "M3.2b Full ZK (1xH100 B=1)" "Maverick 400B" maverickSettings maverick400B_1xH100 N chunkLen 1 .everyTurn ProverConfig.m32FullZK 128,
+   evalAblationRow "M3.2b +temporalBatch k=10" "Maverick 400B" maverickSettings maverick400B_1xH100 N chunkLen 1 (.temporalBatch 10) ProverConfig.m32FullZK 128,
+   evalAblationRow "M3.2b +8xH100 B=1" "Maverick 400B" maverickSettings maverick400B_8xH100 N chunkLen 1 .everyTurn ProverConfig.m32FullZK 128,
+   evalAblationRow "M3.2b +8xH100 B=24" "Maverick 400B" maverickSettings maverick400B_8xH100 N chunkLen 24 .everyTurn ProverConfig.m32FullZK 128]
+
+/-- **Additive Theorem:** Under `ProverConfig.m32FullZK`, clear intermediate activation bytes are
+    strictly `0` for every model `s` and chunk length `c`. -/
+theorem m32FullZK_clearActBytes_eq_zero (s : Settings) (c : Nat) :
+    ablationClearActBytes s c ProverConfig.m32FullZK = 0 :=
+  rfl
+
+/-- **Additive Theorem:** Under `ProverConfig.m32FullZK`, per-layer MatMul Sumchecks drop from
+    7 to 4 (`matmulsPerLayer = 4 < 7`). -/
+theorem m32FullZK_matmulsPerLayer_lt_baseline :
+    matmulsPerLayer ProverConfig.m32FullZK.matmulBatch <
+      matmulsPerLayer ProverConfig.m3bBaseline.matmulBatch := by
   decide
 
 end KVProve

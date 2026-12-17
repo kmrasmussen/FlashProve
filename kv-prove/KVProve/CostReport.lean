@@ -362,6 +362,64 @@ def printRooflineClusterTable : IO Unit := do
     printRooflineStageRow r.fitsInVRAM r.kvOpen
   IO.println ""
 
+def fmtActReduction (x : Nat) : String :=
+  if x <= 1 then "1x" else s!"{x}x"
+
+def printFormalAblationTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "9. FORMAL ABLATION TABLE (Layer 1 Attribution + Layer 2 Roofline Interactions)"
+  IO.println "================================================================================"
+  IO.println "  (a) Step-by-Step Optimization Ladder (Llama-3.1 8B, N=10, c=128, 1xH100 B=1, q=128):"
+  IO.println ("  " ++ padR 28 "Optimization Step" ++ padL 7 "Roots" ++ padL 6 "Leaf" ++
+    padL 5 "MM" ++ padL 12 "KVOpen(MB)" ++ padL 13 "ClearAct(MB)" ++
+    padL 9 "ActRed" ++ padL 11 "Wall(s)" ++ padL 9 "Speedup" ++ padL 11 "Bottleneck")
+  for (label, cfg) in ablationLadderSteps do
+    let r := evalAblationRow label "Llama-3.1 8B" llama8BSettings hw8B 10 128 1 .everyTurn cfg 128
+    IO.println ("  " ++ padR 28 r.stepLabel ++
+      padL 7 s!"{r.activeKVRoots}" ++
+      padL 6 s!"{r.kvLeafBytes}B" ++
+      padL 5 s!"{r.matmulsPerLayer}" ++
+      padL 12 (fmtBytesAsMB r.kvOpenBytes) ++
+      padL 13 (fmtBytesAsMB r.clearActBytes) ++
+      padL 9 (fmtActReduction r.actReductionX) ++
+      padL 11 (fmtUsAsSec r.rooflineWallUs) ++
+      padL 9 (fmtRatio r.naiveWallUs r.rooflineWallUs) ++
+      padL 11 r.bottleneck.label)
+  IO.println ""
+  IO.println "  (b) Long-Horizon Turn 65 Ablation (past=64 -> 1 LSM root, c=128, q=128):"
+  IO.println ("  " ++ padR 16 "Model" ++ padL 12 "M3b KV(MB)" ++ padL 13 "M3.2b KV(MB)" ++
+    padL 10 "KV Drop" ++ padL 13 "ClearAct(MB)" ++ padL 10 "ActRed" ++ padL 11 "ZKMask%")
+  let prodModels : List (String × Settings × HardwareProfile) :=
+    [("Llama-3.1 8B", llama8BSettings, hw8B),
+     ("Llama-3.1 70B", llama70BSettings, hw70B),
+     ("Maverick 400B", maverickSettings, maverick400B_8xH100)]
+  for (mName, s, hw) in prodModels do
+    let rBase := evalAblationRow "M3b" mName s hw 65 128 1 .everyTurn ProverConfig.m3bBaseline 128
+    let rZK := evalAblationRow "M3.2b" mName s hw 65 128 1 .everyTurn ProverConfig.m32FullZK 128
+    IO.println ("  " ++ padR 16 mName ++
+      padL 12 (fmtBytesAsMB rBase.kvOpenBytes) ++
+      padL 13 (fmtBytesAsMB rZK.kvOpenBytes) ++
+      padL 10 (fmtRatio rBase.kvOpenBytes rZK.kvOpenBytes) ++
+      padL 13 (fmtBytesAsMB rZK.clearActBytes) ++
+      padL 10 (fmtActReduction rZK.actReductionX) ++
+      padL 11 (fmtPct1 rZK.zkMaskOverheadBps 10_000))
+  IO.println ""
+  IO.println "  (c) Layer 2 Roofline & Hardware Interactions (ProverConfig.m32FullZK, N=10, c=128, q=128):"
+  IO.println ("  " ++ padR 44 "Model / Regime" ++ padL 5 "B" ++ padL 4 "k" ++
+    padL 10 "Clear(B)" ++ padL 9 "ActRed" ++ padL 11 "Naive(s)" ++
+    padL 11 "M3.2b(s)" ++ padL 10 "Speedup" ++ padL 11 "Bottleneck")
+  for r in productionAblationSummaryRows 10 128 do
+    IO.println ("  " ++ padR 44 s!"{r.modelLabel}: {r.stepLabel}" ++
+      padL 5 s!"{r.concurrentBatch}" ++
+      padL 4 s!"{r.temporalBatchK}" ++
+      padL 10 s!"{r.clearActBytes}" ++
+      padL 9 (fmtActReduction r.actReductionX) ++
+      padL 11 (fmtUsAsSec r.naiveWallUs) ++
+      padL 11 (fmtUsAsSec r.rooflineWallUs) ++
+      padL 10 (fmtRatio r.naiveWallUs r.rooflineWallUs) ++
+      padL 11 r.bottleneck.label)
+  IO.println ""
+
 def runReport : IO UInt32 := do
   let calOk ← runCalibrationCheck
   if !calOk then
@@ -381,6 +439,7 @@ def runReport : IO UInt32 := do
   printChunkSweepTable
   printLockedBaselineTable
   printRooflineClusterTable
+  printFormalAblationTable
   return 0
 
 end KVProveReport

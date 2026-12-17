@@ -82,35 +82,41 @@ variants; Milestones 3.1a/b and 3.2 will plug in new variants without rewriting 
     - Future (Milestone 3.1a): `lsmBinary` (binary LSM-tree compaction, `≤ ⌊log2 t⌋ + 1` roots). -/
 inductive KVCompactionMode where
   | uncompacted
+  | lsmBinary
   deriving Repr, DecidableEq, Inhabited
 
 /-- Field representation of KV-block Merkle leaves (ZK-domain only).
     - `extE24`: Milestone 3b baseline — 24-byte cubic extension `OnBytes.E` elements per entry.
-    - Future (Milestone 3.1a): `baseF8` (8-byte Goldilocks base field `OnBytes.F`, 3× smaller). -/
+    - `baseF8`: Milestone 3.1 — 8-byte Goldilocks base field `OnBytes.F` (3× smaller). -/
 inductive KVLeafEncoding where
   | extE24
+  | baseF8
   deriving Repr, DecidableEq, Inhabited
 
 /-- How per-layer linear projections (`Wq/Wk/Wv/Wo/W_gate/W_up/W_down`) are proved via Sumcheck
     (ZK-domain only).
     - `separate7`: Milestone 3b baseline — 7 separate `BatchMatMulProof`s per layer.
-    - Future (Milestone 3.1a): `rlcFused4` (RLC-fused `Wq/Wk/Wv` and `W_gate/W_up`, 4 per layer). -/
+    - `rlcFused4`: Milestone 3.1 — RLC-fused `Wq/Wk/Wv` and `W_gate/W_up` (4 per layer). -/
 inductive MatMulBatchMode where
   | separate7
+  | rlcFused4
   deriving Repr, DecidableEq, Inhabited
 
 /-- How multiple column openings in a Merkle tree are serialized and verified (ZK-domain only).
     - `individual`: Milestone 3b baseline — one independent `MerklePath` per queried column.
-    - Future (Milestone 3.1a): `multiproof` (deduplicated shared internal sibling hashes). -/
+    - `multiproof`: Milestone 3.1 — deduplicated shared internal sibling hashes. -/
 inductive MerkleOpenMode where
   | individual
+  | multiproof
   deriving Repr, DecidableEq, Inhabited
 
 /-- How intermediate layer activations are transmitted or committed in `TurnProof` (ZK-domain only).
     - `explicitInProof`: Milestone 3b baseline — intermediate matrices included in `TurnProof`.
-    - Future (Milestone 3.2): `traceCommitted` (single per-turn blinded Trace PCS root `C_trace^(t)`). -/
+    - `traceCommitted`: Milestone 3.2b — single per-turn rate-1/4 ZK-RS blinded Trace PCS root
+      `C_trace^(t)` (0 bytes of clear intermediate activations, masked Sumcheck & committed LogUp). -/
 inductive ActivationMode where
   | explicitInProof
+  | traceCommitted
   deriving Repr, DecidableEq, Inhabited
 
 /-- Modular ZK-domain prover/verifier configuration bundle (zero change to `IntegerModel.Model`). -/
@@ -124,6 +130,14 @@ structure ProverConfig where
 
 /-- Locked Milestone 3b baseline configuration. -/
 def ProverConfig.m3bBaseline : ProverConfig := {}
+
+/-- Full Milestone 3.2b 3-pillar ZK-RS + LSM + F-native + RLC + Multiproof configuration. -/
+def ProverConfig.m32FullZK : ProverConfig :=
+  { kvCompaction := .lsmBinary
+    kvLeafEncoding := .baseF8
+    matmulBatch := .rlcFused4
+    merkleOpen := .multiproof
+    activationMode := .traceCommitted }
 
 /-- Tracks both FlashProve's Leaf-Table query budget (`batches-per-leaf-table = 688,127` in
     `docs/figures.tsv`) and per-KV-block blinding/salting parameters for multi-turn weight hiding. -/
