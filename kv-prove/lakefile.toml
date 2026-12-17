@@ -2,7 +2,7 @@
 # Imports `IntegerModel.Model` directly from `../lean` with zero file duplication.
 name = "kvProve"
 version = "0.1.0"
-defaultTargets = ["KVProve", "kv-prove-test", "kv-prove-cli"]
+defaultTargets = ["KVProve", "kv-prove-test", "kv-cost-report", "kv-m3a-test", "kv-verify-test", "kv-prove-cli"]
 
 [leanOptions]
 pp.unicode.fun = true
@@ -15,11 +15,28 @@ srcDir = "../lean"
 roots = ["IntegerModel.Model"]
 
 [[lean_lib]]
+name = "FlashProveCrypto"
+srcDir = "../lean"
+roots = ["OnBytes", "Fmt", "Run"]
+
+[[lean_lib]]
 name = "KVProve"
 
 [[lean_exe]]
 name = "kv-prove-test"
 root = "KVProve.Main"
+
+[[lean_exe]]
+name = "kv-cost-report"
+root = "KVProve.CostReport"
+
+[[lean_exe]]
+name = "kv-m3a-test"
+root = "KVProve.M3aTest"
+
+[[lean_exe]]
+name = "kv-verify-test"
+root = "KVProve.VerifyTest"
 
 [[lean_exe]]
 name = "kv-prove-cli"

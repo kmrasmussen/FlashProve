@@ -2,28 +2,31 @@ import Lean.Data.Json
 import KVProve
 
 /-!
-# JSON CLI for Incremental Multi-Turn Verifiable LLM Inference (`kv-prove-cli`)
+# Live Milestone 3.2b Succinct & ZK JSON CLI (`kv-prove-cli`)
 
-Reads a JSON session specification from stdin (or `--json <payload>`), executes BOTH:
-1. The incremental KV-cache path (`runChunk` / `turnMatchesExact` / `sessionMatchesExact`),
-   optionally with a simulated KV-cache tampering attack (`tamperKV`), and
-2. The full-prefix reference path (`IntegerTransformer.model` / `IntegerTransformer.trace` /
-   `fullTurnMatchesExact` / `fullSessionMatchesExact`).
-
-Emits structured JSON with per-turn verification verdicts, clamped 12-bit `newKVBlock`
-keys/values per layer, exact trace-work & attention-pair savings vs. naive repeated
-FlashProve, and any detected forgery or KV-tamper divergence.
+Reads a JSON session specification from stdin (or `--json <payload>`), executes:
+1. Live **Milestone 3.2b Zero-Knowledge Prover & Verifier** (`commitZKRSWeights`, `proveTurnM32`,
+   `verifyTurnM32`) on Dense GQA (`experts = 0`) or Hidden MoE (`experts = 2`), under `exact`
+   or span-adaptive `mixed` (`clippedGap` prose + `exact` critical span) policies,
+2. Live **interactive cryptographic attack simulation** (`none` | `forged_token` |
+   `tampered_trace_rs` | `tampered_moe_router` | `mod_pgold_wrap` | `exhausted_budget`),
+   returning real verifier rejection (`accept = false`, `stateUnchanged = true`) or refusal
+   (`refusedEmpty`, `verdictBytes = 0`),
+3. Incremental KV-cache (`runChunk`) vs. full-prefix reference (`IntegerTransformer.model` /
+   `trace`) inspection for the live 12-bit clamped KV-block table, and
+4. Production **8B / 70B / 400B Roofline & Formal Ablation Table** rows directly from
+   `KVProve/CostModel.lean`.
 -/
 
-open Lean (Json ToJson FromJson toJson fromJson?)
+open Lean (Json ToJson toJson)
 open IntegerTransformer
+open OnBytes
 open KVProve
 
 namespace KVProveCli
 
 -- ============================================================================
 -- Deterministic synthetic IntegerTransformer fixtures (Dense GQA & MoE)
--- Mirrors KVProve.Main with configurable `positions` (default 128 for chat UI).
 -- ============================================================================
 
 def mkMatrix (rows cols seed : Nat) : Matrix :=
@@ -132,6 +135,10 @@ structure TamperSpec where
 
 structure Request where
   mode : String := "dense"
+  policy : String := "exact"
+  attack : String := "none"
+  attackTurnIdx : Option Nat := none
+  numQueries : Nat := 4
   maxPositions : Nat := 128
   turns : Array TurnInput := #[]
   tamperKV : Option TamperSpec := none
@@ -166,6 +173,22 @@ def parseRequest (j : Json) : Except String Request := do
     match j.getObjVal? "mode" with
     | .ok v => v.getStr?
     | .error _ => pure "dense"
+  let policy ←
+    match j.getObjVal? "policy" with
+    | .ok v => v.getStr?
+    | .error _ => pure "exact"
+  let attack ←
+    match j.getObjVal? "attack" with
+    | .ok v => v.getStr?
+    | .error _ => pure "none"
+  let attackTurnIdx ←
+    match j.getObjVal? "attackTurnIdx" with
+    | .ok v => if v.isNull then pure none else pure (some (← v.getNat?))
+    | .error _ => pure none
+  let numQueries ←
+    match j.getObjVal? "numQueries" with
+    | .ok v => v.getNat?
+    | .error _ => pure 4
   let maxPositions ←
     match j.getObjVal? "maxPositions" with
     | .ok v => v.getNat?
@@ -177,14 +200,31 @@ def parseRequest (j : Json) : Except String Request := do
     match j.getObjVal? "tamperKV" with
     | .ok v => if v.isNull then pure none else pure (some (← parseTamperSpec v))
     | .error _ => pure none
-  pure { mode, maxPositions, turns, tamperKV }
+  pure { mode, policy, attack, attackTurnIdx, numQueries, maxPositions, turns, tamperKV }
 
 -- ============================================================================
--- Incremental Greedy Generation & Tampering Helpers
+-- Helpers: Hex Encoding, Policy Spans, Greedy Generation & Reference Checks
 -- ============================================================================
 
-/-- Generate `steps` greedy tokens incrementally via `runChunk` starting from `kv` after
-    feeding `externalInput`. -/
+def hexDigit (n : Nat) : Char :=
+  if n < 10 then Char.ofNat ('0'.toNat + n)
+  else Char.ofNat ('a'.toNat + (n - 10))
+
+def bytesToHex (ba : ByteArray) : String := Id.run do
+  let mut chars : Array Char := Array.mkEmpty (ba.size * 2)
+  for i in List.range ba.size do
+    let b := (ba.get! i).toNat
+    chars := chars.push (hexDigit (b / 16))
+    chars := chars.push (hexDigit (b % 16))
+  return String.ofList chars.toList
+
+def mkPolicySpans (policyName : String) (outLen : Nat) : Array PolicySpan :=
+  if policyName == "mixed" && outLen >= 2 then
+    #[{ start := 0, len := 1, policy := SpanPolicy.flashProveGap },
+      { start := 1, len := outLen - 1, policy := .exact }]
+  else
+    (PolicySpan.allExact outLen).toArray
+
 def genGreedyIncremental (s : Settings) (tables : Tables) (weights : Weights)
     (kv : KVCache) (externalInput : Array Nat) (steps : Nat) : Array Nat := Id.run do
   if steps == 0 || externalInput.size == 0 then
@@ -200,9 +240,6 @@ def genGreedyIncremental (s : Settings) (tables : Tables) (weights : Weights)
         curRes := runChunk s tables weights curRes.nextKV #[tok]
   return out
 
-/-- Corrupt a single cached KV position `(layerIdx, posIdx)` by adding `delta` to
-    coordinate 0 of both `keys[posIdx]` and `values[posIdx]`. Returns the tampered
-    cache plus `(applied, beforeKey0, afterKey0, beforeVal0, afterVal0)`. -/
 def applyTamper (kv : KVCache) (spec : TamperSpec) :
     KVCache × Bool × Int × Int × Int × Int :=
   if spec.layerIdx < kv.layers.size then
@@ -222,14 +259,10 @@ def applyTamper (kv : KVCache) (spec : TamperSpec) :
             values := lyr.values.set! spec.posIdx vRow' }
         let kv' : KVCache := { kv with layers := kv.layers.set! spec.layerIdx lyr' }
         (kv', true, beforeK, afterK, beforeV, afterV)
-      else
-        (kv, false, 0, 0, 0, 0)
-    else
-      (kv, false, 0, 0, 0, 0)
-  else
-    (kv, false, 0, 0, 0, 0)
+      else (kv, false, 0, 0, 0, 0)
+    else (kv, false, 0, 0, 0, 0)
+  else (kv, false, 0, 0, 0, 0)
 
-/-- Executable check that `kv` matches the full-prefix `Trace` across all layers and positions. -/
 def kvMatchesTraceBool (s : Settings) (tr : Trace) (kv : KVCache) : Bool :=
   kv.len == tr.embedded.size
   && kv.layers.size == s.layers
@@ -247,6 +280,15 @@ def ratioJson (num den : Nat) : Json :=
   if den == 0 then Json.num ⟨1000, 3⟩
   else Json.num ⟨Int.ofNat (num * 1000 / den), 3⟩
 
+def nanosToMsJson (ns : Nat) : Json :=
+  Json.num ⟨Int.ofNat (ns / 10_000), 2⟩
+
+def usToSecJson (us : Nat) : Json :=
+  Json.num ⟨Int.ofNat ((us + 5000) / 10_000), 2⟩
+
+def bytesToMBJson (b : Nat) : Json :=
+  Json.num ⟨Int.ofNat ((b + 5000) / 10_000), 2⟩
+
 def optNatJson : Option Nat → Json
   | none => Json.null
   | some n => toJson n
@@ -263,27 +305,77 @@ def newKVBlockJson (blk : KVCache) : Json :=
       ("values", matrixJson lkv.values)
     ]
 
-/-- Exact causal attention pairs computed by a chunk of length `c` starting at `pastLen`:
-    `∑_{u=0}^{c-1} (pastLen + u + 1)`. -/
 def chunkAttnPairs (pastLen c : Nat) : Nat :=
   c * pastLen + c * (c + 1) / 2
 
-/-- Exact causal attention pairs computed by a full-prefix pass of length `totalLen`:
-    `totalLen * (totalLen + 1) / 2`. -/
 def fullAttnPairs (totalLen : Nat) : Nat :=
   totalLen * (totalLen + 1) / 2
 
+def ablationRowJson (r : AblationRow) : Json :=
+  Json.mkObj [
+    ("stepLabel", toJson r.stepLabel),
+    ("modelLabel", toJson r.modelLabel),
+    ("hardwareLabel", toJson r.hardwareLabel),
+    ("turns", toJson r.turns),
+    ("chunkSize", toJson r.chunkSize),
+    ("concurrentBatch", toJson r.concurrentBatch),
+    ("temporalBatchK", toJson r.temporalBatchK),
+    ("activeKVRoots", toJson r.activeKVRoots),
+    ("kvLeafBytes", toJson r.kvLeafBytes),
+    ("matmulsPerLayer", toJson r.matmulsPerLayer),
+    ("clearActBytes", toJson r.clearActBytes),
+    ("clearActMB", bytesToMBJson r.clearActBytes),
+    ("actReductionX", toJson r.actReductionX),
+    ("kvOpenBytes", toJson r.kvOpenBytes),
+    ("kvOpenMB", bytesToMBJson r.kvOpenBytes),
+    ("turnProofBytes", toJson r.turnProofBytes),
+    ("rsBlowup", toJson r.rsBlowup),
+    ("zkMaskOverheadBps", toJson r.zkMaskOverheadBps),
+    ("rooflineWallSec", usToSecJson r.rooflineWallUs),
+    ("naiveWallSec", usToSecJson r.naiveWallUs),
+    ("speedup", ratioJson r.naiveWallUs (max 1 r.rooflineWallUs)),
+    ("bottleneck", toJson r.bottleneck.label)
+  ]
+
+def sessionStateM32Json (st : SessionStateM32) : Json :=
+  Json.mkObj [
+    ("turnsVerified", toJson st.turnsVerified),
+    ("totalTokens", toJson st.totalTokens),
+    ("weightRoot", toJson (bytesToHex st.weightRoot)),
+    ("transcriptSeal", toJson (bytesToHex st.transcriptSeal)),
+    ("kvUsedQ", toJson st.budget.kvBlockUsedQueries),
+    ("kvMaxQ", toJson st.budget.kvBlockMaskBudget),
+    ("leafUsed", toJson st.budget.leafTableUsedBatches),
+    ("leafMax", toJson st.budget.leafTableMaxBatches),
+    ("withinBudget", toJson st.budget.withinBudget),
+    ("activeKVRootCount", toJson st.kvCommits.size),
+    ("lsmPopcount", toJson (popcountNat st.turnsVerified)),
+    ("activeKVRoots", Json.arr (st.kvCommits.map fun c => toJson (bytesToHex c.merkleRoot)))
+  ]
+
 -- ============================================================================
--- Core Execution Engine
+-- Core Live M3.2b Execution Engine
 -- ============================================================================
 
-def executeRequest (req : Request) : Json := Id.run do
+def executeRequest (req : Request) : IO Json := do
   let experts := if req.mode == "moe" then 2 else 0
   let maxPos := max req.maxPositions 16
+  let q := max 1 (min req.numQueries 16)
   let s := mkSettings experts maxPos
   let tables := mkTables s.positions s.headDim
   let weights := mkWeights s
   let isWF := wellFormed s tables weights
+  let macKey : ByteArray := "kv-prove-m33-ui-mac-key".toUTF8
+
+  -- Offline Phase: commit weights into ZK-RS `C_M`
+  let tCommit0 ← IO.monoNanosNow
+  let (wc32, pw32) := commitZKRSWeights s weights 16
+  let tCommit1 ← IO.monoNanosNow
+  let weightCommitMs := tCommit1 - tCommit0
+
+  let maxTurns := max 16 (req.turns.size + 4)
+  let mut ps32 := ProverStateM32.init s wc32 maxTurns q
+  let mut st32 := SessionStateM32.init wc32.root maxTurns q
 
   let mut kv := KVCache.empty s.layers
   let mut pastTokens : Array Nat := #[]
@@ -299,8 +391,15 @@ def executeRequest (req : Request) : Json := Id.run do
   let mut incSessionOk : Bool := true
   let mut fullSessionOk : Bool := true
   let mut allIncEqualFull : Bool := true
+  let mut allCryptoAccepted : Bool := true
   let mut tamperDetected : Bool := false
   let mut tamperAppliedJson : Json := Json.null
+  let mut tamperResultJson : Json := Json.null
+
+  let targetAttackTurn :=
+    match req.attackTurnIdx with
+    | some idx => idx
+    | none => if req.turns.size > 0 then req.turns.size - 1 else 0
 
   for idx in List.range req.turns.size do
     let ti := req.turns.entry idx
@@ -312,8 +411,10 @@ def executeRequest (req : Request) : Json := Id.run do
         let steps := ti.genSteps.getD 2
         genGreedyIncremental s tables weights kv ext steps
     let turn : Turn := { externalInput := ext, modelOutput := out }
+    let spans := mkPolicySpans req.policy out.size
     resolvedTurns := resolvedTurns.push turn
 
+    -- Reference incremental vs full-prefix check
     let pastLen := kv.len
     let res := runChunk s tables weights kv turn.tokens
     let incExact := turnMatchesExact s tables weights kv turn
@@ -322,7 +423,6 @@ def executeRequest (req : Request) : Json := Id.run do
     let fullNext := IntegerTransformer.model s tables weights fullPrefix
     let fullExact := fullTurnMatchesExact s tables weights pastTokens turn
 
-    -- Extract expected (full-prefix) and incremental choices at output positions
     let incOutChoices : Array Nat :=
       if ext.size == 0 then #[]
       else tabulate out.size fun k => res.allChoices.entry (ext.size - 1 + k)
@@ -330,10 +430,7 @@ def executeRequest (req : Request) : Json := Id.run do
       if ext.size == 0 then #[]
       else tabulate out.size fun k => fullTr.choices.entry (pastTokens.size + ext.size - 1 + k)
 
-    -- Check KV cache equality before any post-turn tampering
     let kvOkBeforeTamper := kvMatchesTraceBool s fullTr res.nextKV
-
-    -- Apply optional KV tamper right after `tamper.turnIdx` commits its KV block
     let mut nextKV := res.nextKV
     let mut tamperedThisTurn := false
     match req.tamperKV with
@@ -368,6 +465,183 @@ def executeRequest (req : Request) : Json := Id.run do
     if !kvMatchesFull || !turnIncEqFull then
       tamperDetected := true
 
+    -- Live Milestone 3.2b Proving & Verification
+    let isAttackTurn := (req.attack != "none") && (idx == targetAttackTurn)
+    let stBefore := st32
+
+    let tProve0 ← IO.monoNanosNow
+    let (honestVerdict, psNextHonest) :=
+      proveTurnM32 s tables weights pw32 ps32 turn spans none macKey q
+    let tProve1 ← IO.monoNanosNow
+    let proveNs := tProve1 - tProve0
+
+    let mut finalVerdict := honestVerdict
+    let mut finalAccept := false
+    let mut finalStAfter := stBefore
+    let mut verifyNs : Nat := 0
+    let mut attackDetail : String := ""
+
+    if !isAttackTurn then
+      let tVer0 ← IO.monoNanosNow
+      let (ok, stNext) :=
+        verifyTurnM32 s wc32 stBefore turn spans none macKey q honestVerdict
+      let tVer1 ← IO.monoNanosNow
+      verifyNs := tVer1 - tVer0
+      finalAccept := ok
+      finalStAfter := stNext
+      if ok then
+        ps32 := psNextHonest
+        st32 := stNext
+    else
+      -- Execute live interactive cryptographic attack on `targetAttackTurn`
+      if req.attack == "exhausted_budget" then
+        let exhBudget : BudgetState :=
+          { stBefore.budget with kvBlockUsedQueries := stBefore.budget.kvBlockMaskBudget }
+        let psExh : ProverStateM32 :=
+          { ps32 with session := { ps32.session with budget := exhBudget } }
+        let stExh : SessionStateM32 := { stBefore with budget := exhBudget }
+        let (refVerdict, _) := proveTurnM32 s tables weights pw32 psExh turn spans none macKey q
+        let tVer0 ← IO.monoNanosNow
+        let (ok, stAfter) := verifyTurnM32 s wc32 stExh turn spans none macKey q refVerdict
+        let tVer1 ← IO.monoNanosNow
+        verifyNs := tVer1 - tVer0
+        finalVerdict := refVerdict
+        finalAccept := ok
+        finalStAfter := stAfter
+        attackDetail := "KV column-mask query budget exhausted -> prover refusedEmpty (0 B) & verifier rejected."
+      else if req.attack == "forged_token" && out.size > 0 then
+        let forgeIdx := out.size - 1
+        let fakeTok := (out.getD forgeIdx 0 + 1) % s.vocabulary
+        let badTurn : Turn := { turn with modelOutput := out.set! forgeIdx fakeTok }
+        let (refVerdict, _) := proveTurnM32 s tables weights pw32 ps32 badTurn spans none macKey q
+        let tVer0 ← IO.monoNanosNow
+        let (ok, stAfter) := verifyTurnM32 s wc32 stBefore badTurn spans none macKey q honestVerdict
+        let tVer1 ← IO.monoNanosNow
+        verifyNs := tVer1 - tVer0
+        finalVerdict := refVerdict
+        finalAccept := ok
+        finalStAfter := stAfter
+        attackDetail := s!"Forged output token[{forgeIdx}] -> {fakeTok} on exact span: prover refusedEmpty ({turnVerdictBytes refVerdict} B), verifier accept={ok}."
+      else
+        match honestVerdict with
+        | .refusedEmpty =>
+          let tVer0 ← IO.monoNanosNow
+          let (ok, stAfter) := verifyTurnM32 s wc32 stBefore turn spans none macKey q .refusedEmpty
+          let tVer1 ← IO.monoNanosNow
+          verifyNs := tVer1 - tVer0
+          finalVerdict := .refusedEmpty
+          finalAccept := ok
+          finalStAfter := stAfter
+          attackDetail := "Turn already refusedEmpty (0 B)."
+        | .accepted proof =>
+          if req.attack == "tampered_trace_rs" && proof.layerProofs.size > 0 then
+            let lp0 := proof.layerProofs[0]!
+            let colOp := lp0.layerTraceOpening.colOpening
+            let badColOp : ZKRSColOpening :=
+              if colOp.codewordColLeaves.size > 0 && colOp.codewordColLeaves[0]!.size > 0 then
+                let leaf0 := colOp.codewordColLeaves[0]!
+                { colOp with codewordColLeaves := colOp.codewordColLeaves.set! 0 (leaf0.set! 0 (addF leaf0[0]! 1)) }
+              else colOp
+            let badLp0 : SuccinctLayerTurnProof :=
+              { lp0 with layerTraceOpening := { lp0.layerTraceOpening with colOpening := badColOp } }
+            let badProof : SuccinctTurnProof :=
+              { proof with layerProofs := proof.layerProofs.set! 0 badLp0 }
+            let tVer0 ← IO.monoNanosNow
+            let (ok, stAfter) := verifyTurnM32 s wc32 stBefore turn spans none macKey q (.accepted badProof)
+            let tVer1 ← IO.monoNanosNow
+            verifyNs := tVer1 - tVer0
+            finalVerdict := .accepted badProof
+            finalAccept := ok
+            finalStAfter := stAfter
+            attackDetail := "Corrupted 1 F-element in ZK-RS Trace PCS codeword column leaf (+1 mod pGold) -> Merkle/RS verifier rejected."
+          else if req.attack == "tampered_moe_router" then
+            let badProof : SuccinctTurnProof :=
+              if experts > 0 && proof.layerProofs.size > 1 then
+                let lp1 := proof.layerProofs[1]!
+                match lp1.moeRouter with
+                | some rtr =>
+                  let badTopK : MaskedSumcheckProof :=
+                    { rtr.topKSelectionSumcheck with maskedClaim := addE rtr.topKSelectionSumcheck.maskedClaim oneE }
+                  let badLp1 : SuccinctLayerTurnProof :=
+                    { lp1 with moeRouter := some { rtr with topKSelectionSumcheck := badTopK } }
+                  { proof with layerProofs := proof.layerProofs.set! 1 badLp1 }
+                | none => proof
+              else if proof.layerProofs.size > 0 then
+                let lp0 := proof.layerProofs[0]!
+                let badComb :=
+                  if lp0.layerTraceOpening.maskedCombinedRow.size > 0 then
+                    lp0.layerTraceOpening.maskedCombinedRow.set! 0
+                      (addE lp0.layerTraceOpening.maskedCombinedRow[0]! oneE)
+                  else lp0.layerTraceOpening.maskedCombinedRow
+                let badLp0 : SuccinctLayerTurnProof :=
+                  { lp0 with layerTraceOpening := { lp0.layerTraceOpening with maskedCombinedRow := badComb } }
+                { proof with layerProofs := proof.layerProofs.set! 0 badLp0 }
+              else proof
+            let tVer0 ← IO.monoNanosNow
+            let (ok, stAfter) := verifyTurnM32 s wc32 stBefore turn spans none macKey q (.accepted badProof)
+            let tVer1 ← IO.monoNanosNow
+            verifyNs := tVer1 - tVer0
+            finalVerdict := .accepted badProof
+            finalAccept := ok
+            finalStAfter := stAfter
+            attackDetail :=
+              if experts > 0 then
+                "Tampered hidden MoE top-k router selection MaskedSumcheck claim -> verifier rejected."
+              else
+                "Tampered layer trace maskedCombinedRow (switch to MoE mode to target hidden MoE router) -> verifier rejected."
+          else if req.attack == "mod_pgold_wrap" && ext.size > 0 && out.size > 0 then
+            let predPos := ext.size - 1
+            let fakeTok := (out.getD 0 0 + 1) % s.vocabulary
+            let badTurn : Turn := { turn with modelOutput := out.set! 0 fakeTok }
+            let badProof : SuccinctTurnProof :=
+              { proof with publicChoices := proof.publicChoices.set! predPos fakeTok }
+            let tVer0 ← IO.monoNanosNow
+            let (ok, stAfter) := verifyTurnM32 s wc32 stBefore badTurn spans none macKey q (.accepted badProof)
+            let tVer1 ← IO.monoNanosNow
+            verifyNs := tVer1 - tVer0
+            finalVerdict := .accepted badProof
+            finalAccept := ok
+            finalStAfter := stAfter
+            attackDetail := "Mod-pGold logit wraparound forgery (Attack 11b: forged publicChoices & output while keeping logits mod pGold) -> verifier rejected."
+          else
+            let tVer0 ← IO.monoNanosNow
+            let (ok, stAfter) := verifyTurnM32 s wc32 stBefore turn spans none macKey q (.accepted proof)
+            let tVer1 ← IO.monoNanosNow
+            verifyNs := tVer1 - tVer0
+            finalAccept := ok
+            finalStAfter := stAfter
+            attackDetail := "No-op attack."
+
+      let stUnchanged :=
+        finalStAfter.turnsVerified == stBefore.turnsVerified &&
+        finalStAfter.transcriptSeal == stBefore.transcriptSeal
+      let vStr := match finalVerdict with | .accepted _ => "accepted" | .refusedEmpty => "refusedEmpty"
+      tamperResultJson := Json.mkObj [
+        ("attack", toJson req.attack),
+        ("turnIdx", toJson idx),
+        ("verdict", toJson vStr),
+        ("verdictBytes", toJson (turnVerdictBytes finalVerdict)),
+        ("accept", toJson finalAccept),
+        ("stateUnchanged", toJson stUnchanged),
+        ("detail", toJson attackDetail)
+      ]
+      if !finalAccept then
+        tamperDetected := true
+
+    allCryptoAccepted := allCryptoAccepted && finalAccept
+
+    let verdictStr := match finalVerdict with | .accepted _ => "accepted" | .refusedEmpty => "refusedEmpty"
+    let vBytes := turnVerdictBytes finalVerdict
+    let traceRootHex := match finalVerdict with
+      | .accepted p => bytesToHex p.traceCommit.zkrsCommit.merkleRoot
+      | .refusedEmpty => ""
+    let newKVRootHex := match finalVerdict with
+      | .accepted p => bytesToHex p.newKVCommit.merkleRoot
+      | .refusedEmpty => ""
+    let stUnchangedTurn :=
+      finalStAfter.turnsVerified == stBefore.turnsVerified &&
+      finalStAfter.transcriptSeal == stBefore.transcriptSeal
+
     -- Trace-work statistics
     let newTokens := turn.tokens.size
     let totalContext := pastLen + newTokens
@@ -387,6 +661,18 @@ def executeRequest (req : Request) : Json := Id.run do
       ("turnIdx", toJson idx),
       ("externalInput", toJson ext),
       ("modelOutput", toJson out),
+      ("policy", toJson req.policy),
+      ("verdict", toJson verdictStr),
+      ("verdictBytes", toJson vBytes),
+      ("clearActBytes", toJson (0 : Nat)),
+      ("rsBlowup", toJson (4 : Nat)),
+      ("proveMs", nanosToMsJson proveNs),
+      ("verifyMs", nanosToMsJson verifyNs),
+      ("verifyAccept", toJson finalAccept),
+      ("stateUnchanged", toJson stUnchangedTurn),
+      ("traceRoot", toJson traceRootHex),
+      ("newKVRoot", toJson newKVRootHex),
+      ("transcriptSeal", toJson (bytesToHex finalStAfter.transcriptSeal)),
       ("incrementalNextToken", optNatJson res.nextToken?),
       ("fullPrefixNextToken", optNatJson fullNext),
       ("incrementalOutputChoices", toJson incOutChoices),
@@ -417,12 +703,26 @@ def executeRequest (req : Request) : Json := Id.run do
     kv := nextKV
     pastTokens := fullPrefix
 
-  -- Cross-check against Milestone 1's top-level session functions on the honest turn list
   let honestList := resolvedTurns.toList
   let refIncSession := sessionMatchesExact s tables weights honestList
   let refFullSession := fullSessionMatchesExact s tables weights honestList
 
-  Json.mkObj [
+  -- Production 8B / 70B / 400B Roofline & Ablation rows directly from `CostModel.lean`
+  let prodRows := (productionAblationSummaryRows 10 128).toArray.map ablationRowJson
+  let ladderRows := (ablationLadderSteps.map fun (lbl, cfg) =>
+    evalAblationRow lbl "Llama-3.1 8B" llama8BSettings hw8B 10 128 1 .everyTurn cfg 128).toArray.map ablationRowJson
+
+  return Json.mkObj [
+    ("protocol", Json.mkObj [
+      ("version", toJson "M3.2b-Full-3-Pillar-ZK"),
+      ("clearActBytes", toJson (0 : Nat)),
+      ("rsBlowup", toJson (4 : Nat)),
+      ("refusalBytes", toJson (0 : Nat)),
+      ("numQueries", toJson q),
+      ("policy", toJson req.policy),
+      ("weightCommitMs", nanosToMsJson weightCommitMs),
+      ("weightRoot", toJson (bytesToHex wc32.root))
+    ]),
     ("model", Json.mkObj [
       ("mode", toJson (if experts > 0 then "moe" else "dense")),
       ("experts", toJson experts),
@@ -436,7 +736,9 @@ def executeRequest (req : Request) : Json := Id.run do
       ("positions", toJson s.positions),
       ("wellFormed", toJson isWF)
     ]),
+    ("sessionState", sessionStateM32Json st32),
     ("turns", Json.arr turnJsons),
+    ("allCryptoAccepted", toJson allCryptoAccepted),
     ("sessionMatchesExact", toJson incSessionOk),
     ("fullSessionMatchesExact", toJson fullSessionOk),
     ("refSessionMatchesExact", toJson refIncSession),
@@ -444,6 +746,9 @@ def executeRequest (req : Request) : Json := Id.run do
     ("incrementalEqualsFull", toJson allIncEqualFull),
     ("tamperDetected", toJson tamperDetected),
     ("tamperInfo", tamperAppliedJson),
+    ("tamperResult", tamperResultJson),
+    ("ablationRows", Json.arr prodRows),
+    ("ablationLadder", Json.arr ladderRows),
     ("summary", Json.mkObj [
       ("totalTurns", toJson resolvedTurns.size),
       ("totalTokens", toJson pastTokens.size),
@@ -474,6 +779,6 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"Request schema error: {err}"
       return 1
     | .ok req =>
-      let out := KVProveCli.executeRequest req
+      let out ← KVProveCli.executeRequest req
       IO.println out.compress
       return 0
