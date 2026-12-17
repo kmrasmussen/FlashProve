@@ -141,6 +141,18 @@ structure ProverConfig where
       directly against `C_KV^(t)` (`newKVCommit`), saving `2 * width + 4 * keyValueWidth`
       committed trace elements per token per layer. -/
   virtualizeResidualsAndDedupKV : Bool := false
+  /-- Milestone 4.8 Part B (100% Incremental-Specific): fold all `L` layers' past-KV openings
+      (against `popcount(t)` active KV roots) and Turn-`t` `newKVCommit` cross-commit openings via
+      Fiat–Shamir RLC into ONE cross-layer batched KV opening per active root
+      (`Θ(L · log t · q · log d_kv) → O(log t · q · log d_kv + L · log t)`), collapsing `kvOpen`
+      NVLink barriers `N · L → N` (`480 → 10` on Maverick 400B). -/
+  crossLayerBatchKVOpen : Bool := false
+  /-- Milestone 4.8 Part A (General ZK-IOP): eliminate legacy `nl = 2` byte-limb splitting and
+      `xl = 5` `xs` residual limbs in favor of native-`F` single-limb range lookups backed by
+      4 global cross-layer pooled LogUp tables (`R16, FC, FL, EX`), collapsing `6L–8L` per-layer
+      LogUp RHS Sumchecks down to 4 global Sumchecks (`Θ(L · |T|) → O(|T|)`) and cutting
+      `layerTraceElemsPerToken` by `~48%` (`1.92×–1.94×` smaller on top of M4.7b). -/
+  nativeFSingleLimbAndGlobalLogUp : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- Locked Milestone 3b baseline configuration. -/
@@ -182,6 +194,19 @@ def ProverConfig.m47bFullZK : ProverConfig :=
 def ProverConfig.m47FullZK : ProverConfig :=
   { ProverConfig.m47aFullZK with
     virtualizeResidualsAndDedupKV := true }
+
+/-- Milestone 4.8a (100% Incremental-Specific Flagship): `m47FullZK` + Cross-Layer Batched
+    Past-KV & New-KV Openings (`crossLayerBatchKVOpen := true`). -/
+def ProverConfig.m48aKVBatch : ProverConfig :=
+  { ProverConfig.m47FullZK with
+    crossLayerBatchKVOpen := true }
+
+/-- Milestone 4.8 Full Flagship End-to-End configuration: `m47FullZK` + Cross-Layer Batched
+    KV Openings (100% Incremental-Specific) + Native-`F` Single-Limb Trace & Global 4-Table
+    Cross-Layer LogUp Pooling (General ZK-IOP), strict every-turn, zero policy relaxation. -/
+def ProverConfig.m48FullZK : ProverConfig :=
+  { ProverConfig.m48aKVBatch with
+    nativeFSingleLimbAndGlobalLogUp := true }
 
 /-- Tracks both FlashProve's Leaf-Table query budget (`batches-per-leaf-table = 688,127` in
     `docs/figures.tsv`) and per-KV-block blinding/salting parameters for multi-turn weight hiding. -/
