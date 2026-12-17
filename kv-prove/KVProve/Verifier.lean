@@ -1060,4 +1060,239 @@ def verifyTurnM46 (s : Settings) (wc : ZKRSWeightCommitment) (st : SessionStateM
                               budget := st.budget.consumeTurn }
                           (true, stNext)
 
+/-! ## 7. Milestone 4.7b — Live Flagship Verifier (`verifyTurnM47b`: Virtualized Residuals + `(K, V)` Dedup) -/
+
+/-- Helper verifying all `s.layers` virtualized linear residual claims (`layerOutEval =
+    attnInEval + attnOutEval + ffnOutEval`) against `claimedEvals`, chaining `embeddedSlice` →
+    layer `0` → … → layer `L - 1` → `finalNormInSlice`, and absorbing into `tr`. -/
+def verifyVirtualResidualsM47b (numLayers : Nat)
+    (summaries : Array VirtualTraceLayerSummaryM47b)
+    (claimedEvals : Array E) (trStart : Transcript) : Option Transcript :=
+  let embEval := claimedEvals.getD 0 zeroE
+  let fnInEval := claimedEvals.getD 1 zeroE
+  let init : Option (Nat × E × Transcript) := some (5, embEval, trStart)
+  let res := (List.range numLayers).foldl (fun accOpt l =>
+    match accOpt with
+    | none => none
+    | some (baseIdx, prevOut, tr) =>
+      let ls := summaries.getD l default
+      let vr := ls.virtualResidualClaim
+      let openAttnIn := claimedEvals.getD (baseIdx + 0) zeroE
+      let openAttnOut := claimedEvals.getD (baseIdx + 3) zeroE
+      let openFfnOut := claimedEvals.getD (baseIdx + 5) zeroE
+      let expectedLayerOut := addE (addE vr.attnInEval vr.attnOutEval) vr.ffnOutEval
+      let chainOk := vr.attnInEval == prevOut
+      let lastOk := if l + 1 == numLayers then vr.layerOutEval == fnInEval else true
+      if vr.layerIdx != l ||
+         vr.attnInEval != openAttnIn ||
+         vr.attnOutEval != openAttnOut ||
+         vr.ffnOutEval != openFfnOut ||
+         vr.layerOutEval != expectedLayerOut ||
+         !chainOk || !lastOk then
+        none
+      else
+        let tr' := tr
+          |>.absorbE "m47b.vr.attnIn" vr.attnInEval
+          |>.absorbE "m47b.vr.attnOut" vr.attnOutEval
+          |>.absorbE "m47b.vr.ffnOut" vr.ffnOutEval
+          |>.absorbE "m47b.vr.layerOut" vr.layerOutEval
+        let nextBase := baseIdx + (if ls.moeSelectorSlice.isSome then 7 else 6)
+        some (nextBase, vr.layerOutEval, tr')) init
+  match res with
+  | none => none
+  | some (_, _, trFinal) => some trFinal
+
+/-- **Milestone 4.7b Live Verifier (`verifyTurnM47b`):**
+    Strict every-turn, full 3-pillar FlashProve ZK-RS security, taking **ONLY**
+    `(s, wc, st, turn, spans, receipt?, macKey, numQueries, verdict)` —
+    **ZERO `Weights`, ZERO `KVCache`, ZERO `Trace`, ZERO clear intermediate activations!**
+    Enforces every Milestone 4.6 check PLUS:
+    1. **Cross-Commitment `(K, V)` Binding (`KVCrossCommitClaim`):** verifies that each layer's
+       `(kRowIdx, vRowIdx)` and `(kEval, vEval)` open validly against `proof.newKVCommit`
+       (`C_KV^(t)`), blocking cross-commitment `(K, V)` substitution without committing `(K, V)`
+       in `C_trace^(t)`.
+    2. **Exact Linear Virtual-Residual Verification (`VirtualResidualClaim`):** verifies for
+       every layer `l` that `layerOutEval == attnInEval + attnOutEval + ffnOutEval` in `E`,
+       matches `proof.batchedTraceOpening.claimedEvals` against `C_trace^(t)`, and chains the
+       residual stream cleanly from `embeddedSlice` → layer `0` → … → layer `L - 1` →
+       `finalNormInSlice`. -/
+def verifyTurnM47b (s : Settings) (wc : ZKRSWeightCommitment) (st : SessionStateM32)
+    (turn : Turn) (spans : Array PolicySpan)
+    (receipt? : Option InputReceipt) (macKey : ByteArray)
+    (numQueries : Nat := 8) (verdict : TurnVerdictM47b) : Bool × SessionStateM32 :=
+  match verdict with
+  | .refusedEmpty => (false, st)
+  | .accepted proof =>
+    if !st.budget.withinBudget then
+      (false, st)
+    else
+      let tokens := turn.tokens
+      let m := tokens.size
+      let extLen := turn.externalInput.size
+      let headerOk : Bool :=
+        wc.matchesSettings s &&
+        wc.root == st.weightRoot &&
+        0 < extLen &&
+        s.vocabulary < goldilocksP &&
+        m < goldilocksP &&
+        st.totalTokens + m ≤ s.positions &&
+        (tokens.all fun tok => tok < s.vocabulary) &&
+        proof.turnIndex == st.turnsVerified &&
+        proof.pastLen == st.totalTokens &&
+        proof.chunkLen == m &&
+        proof.publicTokens == tokens &&
+        proof.publicChoices.size == m &&
+        (proof.publicChoices.all fun c => c < s.vocabulary) &&
+        proof.traceCommit.turnIndex == st.turnsVerified &&
+        proof.traceCommit.chunkLen == m &&
+        proof.traceCommit.zkrsCommit.encoding.rsBlowup == 4 &&
+        proof.newKVCommit.encoding.rsBlowup == 4 &&
+        proof.layerSummaries.size == s.layers &&
+        proof.embOpenings.size == m &&
+        isValidPartition spans.toList turn.modelOutput.size
+      if !headerOk then
+        (false, st)
+      else
+        let exactOutOk : Bool :=
+          spans.toList.all fun sp =>
+            match sp.policy with
+            | .exact =>
+              (List.range sp.len).all fun d =>
+                let outPos := sp.start + d
+                let predPos := extLen - 1 + outPos
+                proof.publicChoices.getD predPos 0 == turn.modelOutput.getD outPos 0
+            | .clippedGap _ _ _ => true
+        let receiptOk : Bool :=
+          match receipt? with
+          | none => true
+          | some rcpt =>
+            rcpt.turnIndex == st.turnsVerified &&
+            verifyReceipt (verifyReceiptMAC macKey) rcpt turn.externalInput
+        if !(exactOutOk && receiptOk) then
+          (false, st)
+        else
+          -- 1. Chain Fiat–Shamir transcript from `wc.root`, `st.transcriptSeal`, `C_trace^(t)`, `C_KV^(t)`
+          let tr0 := (Transcript.init "KVProve.FullTurn.M47b.v1")
+            |>.absorbBytes "session.weightRoot" wc.root
+            |>.absorbBytes "session.prevSeal" st.transcriptSeal
+            |>.absorbBytes "turn.traceRoot" proof.traceCommit.zkrsCommit.merkleRoot
+            |>.absorbBytes "turn.newKVRoot" proof.newKVCommit.merkleRoot
+            |>.absorbBytes "turn.tokens" (natArrayToBytes tokens)
+            |>.absorbBytes "turn.choices" (natArrayToBytes proof.publicChoices)
+          -- 2. Verify ZK-RS embedding openings against `wc.embCommit`
+          let embCwW := wc.embCommit.encoding.codewordWidth
+          let embRes : Option Transcript :=
+            (List.range m).foldl (fun accOpt u =>
+              match accOpt with
+              | none => none
+              | some tr =>
+                let (qIdxs, tr') := deriveZKRSQueryCols tr embCwW numQueries
+                let expectedSorted := (sortDedupNat qIdxs.toList).toArray
+                let op := proof.embOpenings.getD u default
+                if op.colIndices == expectedSorted && zkrsVerifyColOpening wc.embCommit op then
+                  some tr'
+                else
+                  none)
+              (some tr0)
+          match embRes with
+          | none => (false, st)
+          | some tr1 =>
+            -- 3. Verify per-layer metadata, weight-slot binding, folded past-KV openings, and
+            --    cross-commitment `(K, V)` openings against `proof.newKVCommit` (`C_KV^(t)`)
+            let kvColVars := dimVars s.keyValueWidth
+            let layersRes : Option Transcript :=
+              (List.range s.layers).foldl (fun accOpt l =>
+                match accOpt with
+                | none => none
+                | some tr =>
+                  let ls := proof.layerSummaries.getD l default
+                  let isMix := s.isMixture l
+                  let kc := ls.kvCrossCommitEval
+                  let expKRow := l * (2 * m)
+                  let expVRow := l * (2 * m) + m
+                  if ls.layerIdx != l || ls.isMixture != isMix ||
+                     ls.moeSelectorSlice.isSome != isMix ||
+                     ls.layerClaim.layerIdx != l ||
+                     kc.layerIdx != l ||
+                     kc.kRowIdx != expKRow ||
+                     kc.vRowIdx != expVRow ||
+                     kc.kvOpening.rowIndices != #[expKRow, expVRow] ||
+                     kc.kvOpening.claimedEvals != #[kc.kEval, kc.vEval] then
+                    none
+                  else
+                    let qkvWRoot := layerWeightSlotDigest wc l "qkv"
+                    let ffnWRoot := layerWeightSlotDigest wc l (if isMix then "moe.router" else "dense.gu")
+                    let trA := tr
+                      |>.absorbBytes "m47b.qkvWRoot" qkvWRoot
+                      |>.absorbBytes "m47b.ffnWRoot" ffnWRoot
+                    let (_rhoL, trB) := trA.challengeE "m47b.rhoLayer"
+                    let (_rColQKV, trC) := challengeVecE trB "m47b.rColQKV" (dimVars s.queryWidth)
+                    let ffnColDim := if isMix && 0 < s.experts then max 1 s.experts else max 1 s.hidden
+                    let (_rColFFN, trD) := challengeVecE trC "m47b.rColFFN" (dimVars ffnColDim)
+                    let (_betaMix, trE) := trD.challengeE "m47b.betaMix"
+                    let (_rKV, trF) := challengeVecE trE "m47b.rKV" kvColVars
+                    match verifyZKRSFoldedKVOpening trF st.kvCommits numQueries ls.pastKVOpening with
+                    | none => none
+                    | some trG =>
+                      let (_rNewKV, trH) := challengeVecE trG "m47b.rNewKV" kvColVars
+                      match verifyZKRSFoldedKVOpening trH #[proof.newKVCommit, proof.newKVCommit]
+                              numQueries kc.kvOpening with
+                      | none => none
+                      | some trI =>
+                        some (trI
+                          |>.absorbE "m47b.kvCross.k" kc.kEval
+                          |>.absorbE "m47b.kvCross.v" kc.vEval))
+                (some tr1)
+            match layersRes with
+            | none => (false, st)
+            | some tr2 =>
+              -- 4. Verify SINGLE Cross-Layer Batched Masked Sumcheck across ALL `L` layers
+              let vLayer := dimVars s.width
+              let layerClaims := proof.layerSummaries.map (·.layerClaim)
+              match verifyCrossLayerBatch tr2 vLayer layerClaims proof.crossLayerSumcheck with
+              | none => (false, st)
+              | some (_, _, tr3) =>
+                -- 5. Verify Hidden `W_head` MatMul Sumcheck + Masked Policy Sumcheck
+                let headWRoot := layerWeightSlotDigest wc s.layers "head"
+                match verifyHiddenMaskedMatMul tr3 headWRoot s.width s.vocabulary proof.headSumcheck with
+                | none => (false, st)
+                | some tr4 =>
+                  let (rhoPol, tr5) := tr4.challengeE "turn47b.policy.rho"
+                  let vPol := dimVars m
+                  let expectedPolSum := expectedPolicyCheckSum rhoPol proof.publicChoices
+                  match verifyMaskedSumcheck tr5 vPol expectedPolSum proof.policySumcheck with
+                  | none => (false, st)
+                  | some (_, _, tr6) =>
+                    -- 6. Verify SINGLE Batched Cross-Layer Trace PCS Opening against REDUCED `C_trace^(t)`
+                    let msgVars := dimVars proof.traceCommit.zkrsCommit.encoding.messageWidth
+                    let (_rBatch, tr7) := challengeVecE tr6 "turn47b.batchTrace.r" msgVars
+                    let expectedAllSlices :=
+                      collectAllTurnSlicesM47b proof.embeddedSlice proof.finalNormInSlice
+                        proof.finalNormQuotSlice proof.finalNormOutSlice proof.logitsSlice
+                        proof.layerSummaries
+                    if proof.batchedTraceOpening.slices != expectedAllSlices then
+                      (false, st)
+                    else
+                      match verifyTraceOpening tr7 proof.traceCommit numQueries proof.batchedTraceOpening with
+                      | none => (false, st)
+                      | some tr8 =>
+                        -- 7. Verify Exact Linear Virtual-Residual Equations & Inter-Layer Chaining in `E`
+                        match verifyVirtualResidualsM47b s.layers proof.layerSummaries
+                                proof.batchedTraceOpening.claimedEvals tr8 with
+                        | none => (false, st)
+                        | some tr9 =>
+                          -- 8. Verify final 32-byte Fiat–Shamir `turnSeal` and advance session state
+                          let sealVal := tr9.seal
+                          if proof.turnSeal != sealVal then
+                            (false, st)
+                          else
+                            let stNext : SessionStateM32 :=
+                              { st with
+                                turnsVerified := st.turnsVerified + 1
+                                totalTokens := st.totalTokens + m
+                                kvCommits := st.kvCommits.push proof.newKVCommit
+                                transcriptSeal := sealVal
+                                budget := st.budget.consumeTurn }
+                            (true, stNext)
+
 end KVProve

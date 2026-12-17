@@ -1241,4 +1241,305 @@ def turnVerdictM46Bytes : TurnVerdictM46 → Nat
 def refusedHandsOutNoProofM46 (v : TurnVerdictM46) : Prop :=
   v = .refusedEmpty → turnVerdictM46Bytes v = 0
 
+/-- Committed real trace rows in `BatchedTurnProofM46`'s `C_trace^(t)`. -/
+def m46TraceRowsCommitted (p : BatchedTurnProofM46) : Nat :=
+  p.traceCommit.zkrsCommit.numRealRows
+
+/-- Committed trace field elements (`rows * messageWidth`) in `BatchedTurnProofM46`'s `C_trace^(t)`. -/
+def m46TraceElemsCommitted (p : BatchedTurnProofM46) : Nat :=
+  p.traceCommit.zkrsCommit.numRealRows * p.traceCommit.zkrsCommit.encoding.messageWidth
+
+/-! ## 7. Milestone 4.7b — Virtualized Residual Additions & `(K, V)` Trace Deduplication -/
+
+/-- Reduced per-layer `TraceSliceRef` layout for Milestone 4.7b inside `C_trace^(t)`:
+    **Drops 4 redundant matrices per layer (`kSlice`, `vSlice`, `ffnNormIn`, `layerOutSlice`)**:
+    - `kSlice` and `vSlice` are deduplicated and bound directly against `C_KV^(t)` (`newKVCommit`).
+    - `ffnNormIn = x + attnAdd` and `layerOut = x + attnAdd + ffnAdd` are virtualized via linear
+      multilinear extension evaluation (`MLE(a + b)(r) = MLE(a)(r) + MLE(b)(r)`). -/
+structure LayerTraceLayoutM47b where
+  layerIdx : Nat
+  isMixture : Bool
+  attnNormIn : TraceSliceRef
+  attnNormQuot : TraceSliceRef
+  attnNormOut : TraceSliceRef
+  qSlice : TraceSliceRef
+  /-- Attention residual delta `lay.attention.addition` (replaces committed `attnRes = x + attnAdd`). -/
+  attnOutSlice : TraceSliceRef
+  ffnNormQuot : TraceSliceRef
+  ffnNormOut : TraceSliceRef
+  denseGateSlice : TraceSliceRef
+  denseUpSlice : TraceSliceRef
+  /-- FFN residual delta `lay.feedForward.map (·.addition)` (used to virtualize `layerOut`). -/
+  ffnOutSlice : TraceSliceRef
+  moeRouterLogits : TraceSliceRef
+  moeSelectorMask : TraceSliceRef
+  moeGatingWeights : TraceSliceRef
+  moeScaledInput : TraceSliceRef
+  moeRoutedGate : TraceSliceRef
+  moeRoutedUp : TraceSliceRef
+  moeRoutedDown : TraceSliceRef
+  logupMultSlice : TraceSliceRef
+  logupActiveSlice : TraceSliceRef
+  logupLimbsHiSlice : TraceSliceRef
+  sumcheckMaskSlice : TraceSliceRef
+  deriving Inhabited
+
+/-- Pack layer `l` into `C_trace^(t)` for Milestone 4.7b, **omitting** `kSlice`, `vSlice`,
+    `ffnNormIn`, and `layerOutSlice` (`4 * max 1 m` fewer committed trace rows per layer than
+    `packLayerTrace`). Zero activations are leaked to the verifier. -/
+def packLayerTraceVirtualM47b (s : Settings) (l : Nat) (lay : Layer) (tb : TraceTableBuilder) :
+    TraceTableBuilder × LayerTraceLayoutM47b :=
+  let isMix := s.isMixture l
+  let attnNormQuots := lay.attention.norm.map fun nm => nm.quotient
+  let attnNormOuts := lay.attention.norm.map fun nm => nm.out
+  let qMat := lay.attention.projected.map fun pr => pr.query
+  let ffnNormQuots := lay.feedForward.map fun ff => ff.norm.quotient
+  let ffnNormOuts := lay.feedForward.map fun ff => ff.norm.out
+  let (tb, attnNormIn) := tb.addMatrix .attnNormIn l lay.input s.width
+  let (tb, attnNormQuot) := tb.addMatrix .attnNormIn l attnNormQuots s.width
+  let (tb, attnNormOut) := tb.addMatrix .attnNormOut l attnNormOuts s.width
+  let (tb, qSlice) := tb.addMatrix .q l qMat s.queryWidth
+  -- `kSlice` and `vSlice` OMITTED: deduplicated against `newKVCommit` (`C_KV^(t)`)!
+  let (tb, attnOutSlice) := tb.addMatrix .attnOut l lay.attention.addition s.width
+  -- `ffnNormIn` OMITTED: virtualized as `attnNormIn + attnOutSlice`!
+  let (tb, ffnNormQuot) := tb.addMatrix .attnNormIn l ffnNormQuots s.width
+  let (tb, ffnNormOut) := tb.addMatrix .ffnNormOut l ffnNormOuts s.width
+  let shGateMat := lay.feedForward.map fun ff => ff.shared.activation
+  let shUpMat := lay.feedForward.map fun ff => ff.shared.up
+  let shDownMat := lay.feedForward.map fun ff => ff.addition
+  let shWidth := if isMix then s.expertHidden else s.hidden
+  let (tb, denseGateSlice) := tb.addMatrix .ffnGate l shGateMat shWidth
+  let (tb, denseUpSlice) := tb.addMatrix .ffnUp l shUpMat shWidth
+  let (tb, ffnOutSlice) := tb.addMatrix .ffnDown l shDownMat s.width
+  let routerLogitsMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.logits else #[]
+  let selectorMaskMat : Matrix :=
+    if isMix then
+      lay.feedForward.map fun ff =>
+        Array.ofFn (n := s.experts) fun ⟨e, _⟩ => if e == ff.routed.chosen then 1 else 0
+    else #[]
+  let gatingWeightsVec : Array Int :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.scale else #[]
+  let scaledInputMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.input else #[]
+  let routedGateMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.units.activation else #[]
+  let routedUpMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.units.up else #[]
+  let (tb, moeRouterLogits) := tb.addMatrix .moeRouterLogits l routerLogitsMat (max 1 s.experts)
+  let (tb, moeSelectorMask) := tb.addMatrix .moeSelectorMask l selectorMaskMat (max 1 s.experts)
+  let (tb, moeGatingWeights) := tb.addIntVec .moeGatingWeights l gatingWeightsVec
+  let (tb, moeScaledInput) := tb.addMatrix .moeExpertIn l scaledInputMat s.width
+  let (tb, moeRoutedGate) := tb.addMatrix .ffnGate l routedGateMat (max 1 s.expertHidden)
+  let (tb, moeRoutedUp) := tb.addMatrix .ffnUp l routedUpMat (max 1 s.expertHidden)
+  let (tb, moeRoutedDown) := tb.addMatrix .moeExpertOut l shDownMat s.width
+  -- `layerOutSlice` OMITTED: virtualized as `attnNormIn + attnOutSlice + ffnOutSlice`!
+  let (tb, logupMultSlice) := tb.addNatVec .logupMultiplicities l #[1]
+  let (tb, logupActiveSlice) := tb.addIntVec .logupActiveTable l #[0]
+  let (tb, logupLimbsHiSlice) := tb.addIntVec .logupLimbsHi l #[0]
+  let (tb, sumcheckMaskSlice) := tb.addIntVec .sumcheckMaskPoly l #[0]
+  let layout : LayerTraceLayoutM47b :=
+    { layerIdx := l
+      isMixture := isMix
+      attnNormIn := attnNormIn
+      attnNormQuot := attnNormQuot
+      attnNormOut := attnNormOut
+      qSlice := qSlice
+      attnOutSlice := attnOutSlice
+      ffnNormQuot := ffnNormQuot
+      ffnNormOut := ffnNormOut
+      denseGateSlice := denseGateSlice
+      denseUpSlice := denseUpSlice
+      ffnOutSlice := ffnOutSlice
+      moeRouterLogits := moeRouterLogits
+      moeSelectorMask := moeSelectorMask
+      moeGatingWeights := moeGatingWeights
+      moeScaledInput := moeScaledInput
+      moeRoutedGate := moeRoutedGate
+      moeRoutedUp := moeRoutedUp
+      moeRoutedDown := moeRoutedDown
+      logupMultSlice := logupMultSlice
+      logupActiveSlice := logupActiveSlice
+      logupLimbsHiSlice := logupLimbsHiSlice
+      sumcheckMaskSlice := sumcheckMaskSlice }
+  (tb, layout)
+
+/-- **Virtualized Linear Residual Claim (`VirtualResidualClaim`):**
+    Certifies `layerOutEval = attnInEval + attnOutEval + ffnOutEval` in `E` at the batched
+    Trace PCS evaluation point `rBatch`, where `attnInEval`, `attnOutEval`, and `ffnOutEval`
+    are authenticated directly by `batchedTraceOpening.claimedEvals` against `C_trace^(t)`.
+    Zero committed rows in `C_trace^(t)` are needed for `attnRes` or `layerOut`! -/
+structure VirtualResidualClaim where
+  layerIdx : Nat
+  attnInEval : E
+  attnOutEval : E
+  ffnOutEval : E
+  layerOutEval : E
+  deriving Inhabited
+
+/-- **Cross-Commitment `(K, V)` Opening Claim (`KVCrossCommitClaim`):**
+    Binds layer `l`'s newly computed `(K, V)` directly against `newKVCommit` (`C_KV^(t)`)
+    via a ZK-RS folded opening at rows `#[kRowIdx, vRowIdx]`, eliminating duplicate `kSlice`
+    and `vSlice` commitments from `C_trace^(t)` while preventing cross-commitment substitution. -/
+structure KVCrossCommitClaim where
+  layerIdx : Nat
+  kRowIdx : Nat
+  vRowIdx : Nat
+  kEval : E
+  vEval : E
+  kvOpening : ZKRSFoldedKVOpeningProof
+  deriving Inhabited
+
+/-- Lightweight per-layer summary inside `VirtualTurnProofM47b`:
+    - Drops redundant `kSlice`, `vSlice`, `layerOutSlice` from `C_trace^(t)`.
+    - Replaces them with `virtualResidualClaim` (linear residual identity in `E`) and
+      `kvCrossCommitEval` (cross-commitment `(K, V)` opening directly against `newKVCommit`). -/
+structure VirtualTraceLayerSummaryM47b where
+  layerIdx : Nat
+  isMixture : Bool
+  attnNormInSlice : TraceSliceRef
+  attnNormOutSlice : TraceSliceRef
+  qSlice : TraceSliceRef
+  attnOutSlice : TraceSliceRef
+  ffnNormOutSlice : TraceSliceRef
+  ffnOutSlice : TraceSliceRef
+  /-- Present iff `isMixture = true`: committed one-hot selector mask inside `C_trace^(t)`. -/
+  moeSelectorSlice : Option TraceSliceRef
+  /-- Virtualized linear residual claim: `layerOutEval = attnInEval + attnOutEval + ffnOutEval`. -/
+  virtualResidualClaim : VirtualResidualClaim
+  /-- Cross-commitment `(K, V)` opening binding Turn `t`'s `(K, V)` directly to `newKVCommit`. -/
+  kvCrossCommitEval : KVCrossCommitClaim
+  /-- Layer `l`'s degree-2 inner-product claim folded into `crossLayerSumcheck`. -/
+  layerClaim : LayerSumcheckClaim
+  /-- ZK-RS folded past-KV opening proof for cross-turn attention against `st.kvCommits`. -/
+  pastKVOpening : ZKRSFoldedKVOpeningProof
+  deriving Inhabited
+
+/-- **Milestone 4.7b Flagship Turn Proof (`VirtualTurnProofM47b`):**
+    Extends M4.6 (`BatchedTurnProofM46`) with:
+    1. **Virtualized Residual Additions:** `attnRes` and `layerOut` are never committed in
+       `C_trace^(t)`; verified virtually via `VirtualResidualClaim` (`MLE(a+b)(r) = MLE(a)(r) + MLE(b)(r)`)
+       chained across all `L` layers into `finalNormInSlice`.
+    2. **Deduplicated `(K, V)` Trace Commitment:** `kSlice` and `vSlice` are removed from
+       `C_trace^(t)` and bound directly to `newKVCommit` via `KVCrossCommitClaim`. -/
+structure VirtualTurnProofM47b where
+  turnIndex : Nat
+  pastLen : Nat
+  chunkLen : Nat
+  publicTokens : Array Nat
+  publicChoices : Array Nat
+  /-- Reduced per-turn rate-`1/4` ZK-RS blinded Trace PCS commitment (`C_trace^(t)`). -/
+  traceCommit : TraceCommitment
+  /-- Newly committed blinded ZK-RS KV block (`C_KV^(t)`). -/
+  newKVCommit : ZKRSRowCommitment
+  /-- Embedding slice handle + ZK-RS weight-table openings against `C_M`. -/
+  embeddedSlice : TraceSliceRef
+  embOpenings : Array ZKRSColOpening
+  /-- Lightweight virtual-trace per-layer summaries for `l = 0 .. s.layers - 1`. -/
+  layerSummaries : Array VirtualTraceLayerSummaryM47b
+  /-- Single cross-layer RLC-batched masked Sumcheck covering ALL `L` layers in `dimVars s.width` rounds. -/
+  crossLayerSumcheck : CrossLayerBatchProof
+  /-- Turn-level final RMSNorm & logits slice handles inside `C_trace^(t)`. -/
+  finalNormInSlice : TraceSliceRef
+  finalNormQuotSlice : TraceSliceRef
+  finalNormOutSlice : TraceSliceRef
+  logitsSlice : TraceSliceRef
+  /-- Masked `W_head` MatMul Sumcheck against `C_M`. -/
+  headSumcheck : MaskedSumcheckProof
+  /-- Masked Policy Sumcheck binding `publicChoices` without clear `logits`. -/
+  policySumcheck : MaskedSumcheckProof
+  /-- Single batched cross-layer ZK-RS Trace PCS opening authenticating ALL reduced turn & layer slices. -/
+  batchedTraceOpening : TraceOpeningProof
+  /-- Final 32-byte Fiat–Shamir transcript seal chaining Turn `t` into Turn `t + 1`. -/
+  turnSeal : Digest
+  deriving Inhabited
+
+/-- Milestone 4.7b turn prover output enforcing FlashProve's `refusedHandsOutNoProof` discipline. -/
+inductive TurnVerdictM47b where
+  | accepted (proof : VirtualTurnProofM47b)
+  | refusedEmpty
+  deriving Inhabited
+
+/-- Deterministically collect all reduced turn-level and per-layer `TraceSliceRef`s opened in
+    M4.7b's single cross-layer `batchedTraceOpening` against `C_trace^(t)`.
+    Note: `kSlice`, `vSlice`, and `layerOutSlice` are NOT present (6 slices per dense layer
+    instead of 8 in M4.6!). -/
+def collectAllTurnSlicesM47b (embSlice fnInSlice fnQuotSlice fnOutSlice logitsSlice : TraceSliceRef)
+    (summaries : Array VirtualTraceLayerSummaryM47b) : Array TraceSliceRef :=
+  let base : Array TraceSliceRef := #[embSlice, fnInSlice, fnQuotSlice, fnOutSlice, logitsSlice]
+  summaries.foldl (fun acc ls =>
+    let s1 := acc
+      |>.push ls.attnNormInSlice
+      |>.push ls.attnNormOutSlice
+      |>.push ls.qSlice
+      |>.push ls.attnOutSlice
+      |>.push ls.ffnNormOutSlice
+      |>.push ls.ffnOutSlice
+    match ls.moeSelectorSlice with
+    | none => s1
+    | some sel => s1.push sel) base
+
+/-! ### Executable Metric & Byte-Count Functions (Milestone 4.7b) -/
+
+/-- Clear intermediate activation bytes carried by `VirtualTurnProofM47b`: identically `0`. -/
+def m47bTurnExplicitActivationBytes (_p : VirtualTurnProofM47b) : Nat := 0
+
+/-- Number of `TraceOpeningProof`s against `C_trace^(t)` in `VirtualTurnProofM47b`: identically `1`. -/
+def m47bTurnTraceOpeningCount (_p : VirtualTurnProofM47b) : Nat := 1
+
+/-- Number of layer-level masked Sumcheck rounds in `VirtualTurnProofM47b`. -/
+def m47bLayerSumcheckRounds (p : VirtualTurnProofM47b) : Nat :=
+  p.crossLayerSumcheck.maskedSC.proof.rounds.size
+
+/-- Committed real trace rows in `VirtualTurnProofM47b`'s reduced `C_trace^(t)`. -/
+def m47bTraceRowsCommitted (p : VirtualTurnProofM47b) : Nat :=
+  p.traceCommit.zkrsCommit.numRealRows
+
+/-- Committed trace field elements (`rows * messageWidth`) in `VirtualTurnProofM47b`'s reduced `C_trace^(t)`. -/
+def m47bTraceElemsCommitted (p : VirtualTurnProofM47b) : Nat :=
+  p.traceCommit.zkrsCommit.numRealRows * p.traceCommit.zkrsCommit.encoding.messageWidth
+
+/-- Exact serialized bytes of a `VirtualResidualClaim` (`8 + 4 * 24 = 104 B`). -/
+def virtualResidualClaimBytes (_c : VirtualResidualClaim) : Nat :=
+  8 + 24 * 4
+
+/-- Exact serialized bytes of a `KVCrossCommitClaim`. -/
+def kvCrossCommitClaimBytes (c : KVCrossCommitClaim) : Nat :=
+  8 * 3 + 24 * 2 + zkrsFoldedKVOpeningBytes c.kvOpening
+
+/-- Exact serialized bytes of a `VirtualTraceLayerSummaryM47b`. -/
+def virtualTraceLayerSummaryM47bBytes (ls : VirtualTraceLayerSummaryM47b) : Nat :=
+  8 + 1 +
+  24 * 6 +
+  (if ls.moeSelectorSlice.isSome then 24 else 0) +
+  virtualResidualClaimBytes ls.virtualResidualClaim +
+  kvCrossCommitClaimBytes ls.kvCrossCommitEval +
+  32 +
+  zkrsFoldedKVOpeningBytes ls.pastKVOpening
+
+/-- Exact serialized wire bytes of a `VirtualTurnProofM47b`. -/
+def virtualTurnProofM47bBytes (p : VirtualTurnProofM47b) : Nat :=
+  1 +
+  8 * p.publicTokens.size +
+  8 * p.publicChoices.size +
+  p.embOpenings.foldl (fun acc op => acc + zkrsColOpeningBytes op) 0 +
+  p.layerSummaries.foldl (fun acc ls => acc + virtualTraceLayerSummaryM47bBytes ls) 0 +
+  crossLayerBatchProofBytes p.crossLayerSumcheck +
+  24 * 5 +
+  maskedSumcheckProofBytes p.headSumcheck +
+  maskedSumcheckProofBytes p.policySumcheck +
+  traceOpeningProofBytes p.batchedTraceOpening +
+  32
+
+/-- Exact serialized wire-payload size of a `TurnVerdictM47b`.
+    Refused turns emit identically `0` bytes (`refusedHandsOutNoProofM47b`). -/
+def turnVerdictM47bBytes : TurnVerdictM47b → Nat
+  | .accepted p => virtualTurnProofM47bBytes p
+  | .refusedEmpty => 0
+
+/-- FlashProve `refusedHandsOutNoProof` contract for Milestone 4.7b: any refused verdict hands out
+    identically `0` bytes. -/
+def refusedHandsOutNoProofM47b (v : TurnVerdictM47b) : Prop :=
+  v = .refusedEmpty → turnVerdictM47bBytes v = 0
+
 end KVProve

@@ -132,6 +132,11 @@ structure ProverConfig where
   /-- Milestone 4.6: collapse per-layer Trace PCS openings (`14L + 4`) into ONE cross-layer
       RLC-folded `TraceOpeningProof` against `C_trace^(t)` (`O(L log(Lcd)) → O(log(Lcd) + L)`). -/
   batchedCrossLayerTracePCS : Bool := false
+  /-- Milestone 4.7b: virtualize linear residual additions (`attnRes = x + attnAdd`,
+      `layerOut = attnRes + ffnAdd`) and deduplicate `(K, V)` from `C_trace^(t)` by binding
+      directly against `C_KV^(t)` (`newKVCommit`), saving `2 * width + 4 * keyValueWidth`
+      committed trace elements per token per layer. -/
+  virtualizeResidualsAndDedupKV : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- Locked Milestone 3b baseline configuration. -/
@@ -152,6 +157,13 @@ def ProverConfig.m46FullZK : ProverConfig :=
   { ProverConfig.m32FullZK with
     crossLayerBatchSumcheck := true
     batchedCrossLayerTracePCS := true }
+
+/-- Full Milestone 4.7b Flagship End-to-End configuration: M4.6 Full 3-Pillar ZK +
+    Virtualized Residual Additions & `(K, V)` Trace Deduplication in `C_trace^(t)`
+    (strict every-turn, zero policy relaxation). -/
+def ProverConfig.m47bFullZK : ProverConfig :=
+  { ProverConfig.m46FullZK with
+    virtualizeResidualsAndDedupKV := true }
 
 /-- Tracks both FlashProve's Leaf-Table query budget (`batches-per-leaf-table = 688,127` in
     `docs/figures.tsv`) and per-KV-block blinding/salting parameters for multi-turn weight hiding. -/

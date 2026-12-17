@@ -246,6 +246,32 @@ def layerTraceElemsPerToken (s : Settings) : Nat :=
 def kvElemsPerTokenLayer (s : Settings) : Nat :=
   4 * s.keyValueWidth
 
+/-- **Milestone 4.7b General ZK-IOP Win (`virtualResidualElemsPerToken`):**
+    Residual-stream sum elements per token per layer eliminated by virtualizing linear
+    residual additions (`attnRes = x + attnAdd` and `layerOut = attnRes + ffnAdd`): `2 * width`. -/
+def virtualResidualElemsPerToken (s : Settings) : Nat :=
+  2 * s.width
+
+/-- **Milestone 4.7b Incremental-Specific Win (`dedupKVElemsPerToken`):**
+    Duplicate `(K, V)` elements per token per layer eliminated from `C_trace^(t)` because
+    `kx` and `v` (`4 * keyValueWidth`) are already committed in `C_KV^(t)` (`newKVCommit`). -/
+def dedupKVElemsPerToken (s : Settings) : Nat :=
+  4 * s.keyValueWidth
+
+/-- Exact total committed trace elements per token per layer saved by Milestone 4.7b:
+    `2 * s.width` (general residual virtualization) `+ 4 * s.keyValueWidth` (incremental KV dedup). -/
+def layerTraceElemsSavedM47b (s : Settings) : Nat :=
+  virtualResidualElemsPerToken s + dedupKVElemsPerToken s
+
+/-- Config-aware committed witness trace elements per token per layer:
+    identical to `layerTraceElemsPerToken s` unless `cfg.virtualizeResidualsAndDedupKV = true`,
+    in which case `layerTraceElemsSavedM47b s = 2 * width + 4 * keyValueWidth` elements are saved. -/
+def layerTraceElemsPerTokenCfg (s : Settings) (cfg : ProverConfig) : Nat :=
+  if cfg.virtualizeResidualsAndDedupKV then
+    layerTraceElemsPerToken s - layerTraceElemsSavedM47b s
+  else
+    layerTraceElemsPerToken s
+
 /-- Reference Maverick 400B full-layer trace elements at `T = 1024`. -/
 def refTraceElems400B : Nat :=
   maverickSettings.layers * layerTraceElemsPerToken maverickSettings * 1024
@@ -1369,24 +1395,51 @@ def evalRooflineOneShot (s : Settings) (hw : HardwareProfile) (sched : TurnSched
       proverConfig := ProverConfig.m3bBaseline }
   { evalRooflineSession s hw oneShotSched false with schemeName := "One-Shot Floor" }
 
-/-- Config-aware Layer 2 Roofline evaluator supporting Milestone 4.6's
-    `crossLayerBatchSumcheck` (`N * L * 20 → N * 20` NVLink barriers + 10% shared-mask
-    Sumcheck compute reduction) and `batchedCrossLayerTracePCS` (5% Merkle opening hash reduction),
-    while staying bit-for-bit identical to `evalRooflineSession` whenever both flags are `false`. -/
+/-- Config-aware Layer 2 Roofline evaluator supporting:
+    - Milestone 4.6's `crossLayerBatchSumcheck` (`N * L * 20 → N * 20` NVLink barriers + 10%
+      shared-mask Sumcheck compute reduction) and `batchedCrossLayerTracePCS` (5% Merkle opening
+      hash reduction), AND
+    - Milestone 4.7b's `virtualizeResidualsAndDedupKV` (reducing `rsEncode` and `merkleHash`
+      proportionally to the exact reduced committed trace elements `layerTraceElemsPerTokenCfg`),
+    while staying bit-for-bit identical to `evalRooflineSession` whenever all flags are `false`. -/
 def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSchedule)
     (isIncremental : Bool := true) : RooflineSessionCost :=
   let base := evalRooflineSession s hw sched isIncremental
-  if !isIncremental || (!sched.proverConfig.crossLayerBatchSumcheck && !sched.proverConfig.batchedCrossLayerTracePCS) then
+  let cfg := sched.proverConfig
+  if !isIncremental ||
+     (!cfg.crossLayerBatchSumcheck && !cfg.batchedCrossLayerTracePCS && !cfg.virtualizeResidualsAndDedupKV) then
     base
   else
     let N := sched.turns
+    let c := sched.chunkSize
     let g := max 1 hw.numGPUs
     let isMultiGPU := decide (1 < g)
     let hbmBytesPerUs := hw.aggHbmGBs * 1000
     let nvlinkBytesPerUs := hw.aggNvlinkGBs * 1000
+    let trElemsReduced := N * c * s.layers * layerTraceElemsPerTokenCfg s cfg
+    let kvElems := incrementalKVCommittedElems s N c sched.kvLayout sched.budget
+    let totalElemsReduced := trElemsReduced + kvElems
+    let stRS :=
+      if cfg.virtualizeResidualsAndDedupKV then
+        let rsOpsReduced :=
+          rsEncodingOps trElemsReduced (N * c) sched.budget +
+            rsEncodingOps kvElems (N * kvCommittedRowsPerTurn c sched.kvLayout sched.budget) sched.budget
+        let rsBytesReduced := (1 + sched.budget.rsBlowup) * 8 * totalElemsReduced
+        mkRooflineStage "rsEncode"
+          rsOpsReduced rsBytesReduced 0 0
+          (g * hw.rsOpsPerUsPerGPU) hbmBytesPerUs nvlinkBytesPerUs hw.barrierLatencyUs
+          false isMultiGPU
+      else
+        base.rsEncode
     let stMerkle :=
-      if sched.proverConfig.batchedCrossLayerTracePCS then
-        let mHashes := (base.merkleHash.ops * 95) / 100
+      if cfg.batchedCrossLayerTracePCS || cfg.virtualizeResidualsAndDedupKV then
+        let mHashesBase :=
+          if cfg.virtualizeResidualsAndDedupKV then
+            blake2bMerkleHashes totalElemsReduced sched.budget
+          else
+            base.merkleHash.ops
+        let mHashes :=
+          if cfg.batchedCrossLayerTracePCS then (mHashesBase * 95) / 100 else mHashesBase
         let merkleBytes := 64 * mHashes
         mkRooflineStage "merkleHash"
           mHashes merkleBytes base.merkleHash.commBytes base.merkleHash.syncRounds
@@ -1395,7 +1448,7 @@ def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSc
       else
         base.merkleHash
     let stSumcheck :=
-      if sched.proverConfig.crossLayerBatchSumcheck then
+      if cfg.crossLayerBatchSumcheck then
         let scOps := (base.sumcheck.ops * 90) / 100
         let scBytes := (base.sumcheck.bytesMoved * 90) / 100
         let scSyncRounds := N * 20
@@ -1407,19 +1460,20 @@ def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSc
       else
         base.sumcheck
     let totCompute :=
-      base.rsEncode.computeUs + stMerkle.computeUs + stSumcheck.computeUs +
+      stRS.computeUs + stMerkle.computeUs + stSumcheck.computeUs +
         base.weightOpen.computeUs + base.kvOpen.computeUs
     let totHbm :=
-      base.rsEncode.bandwidthUs + stMerkle.bandwidthUs + stSumcheck.bandwidthUs +
+      stRS.bandwidthUs + stMerkle.bandwidthUs + stSumcheck.bandwidthUs +
         (if base.fitsInVRAM then base.weightOpen.bandwidthUs else 0) + base.kvOpen.bandwidthUs
     let totComm :=
-      base.rsEncode.commUs + stMerkle.commUs + stSumcheck.commUs +
+      stRS.commUs + stMerkle.commUs + stSumcheck.commUs +
         base.weightOpen.commUs + base.kvOpen.commUs
     let totWall :=
-      base.rsEncode.totalUs + stMerkle.totalUs + stSumcheck.totalUs +
+      stRS.totalUs + stMerkle.totalUs + stSumcheck.totalUs +
         base.weightOpen.totalUs + base.kvOpen.totalUs
     { base with
-      schemeName := "Incremental KV + M4.6"
+      schemeName := if cfg.virtualizeResidualsAndDedupKV then "Incremental KV + M4.7b" else "Incremental KV + M4.6"
+      rsEncode := stRS
       merkleHash := stMerkle
       sumcheck := stSumcheck
       totalComputeUs := totCompute
@@ -1427,7 +1481,7 @@ def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSc
       totalCommUs := totComm
       totalWallUs := totWall
       dominantBottleneck :=
-        dominantStageBottleneck base.rsEncode stMerkle stSumcheck base.weightOpen base.kvOpen }
+        dominantStageBottleneck stRS stMerkle stSumcheck base.weightOpen base.kvOpen }
 
 /-! ## 12. Hardware-Aware Roofline Regime Theorems (Zero `sorry`, Standard Axioms Only) -/
 
@@ -1675,6 +1729,7 @@ structure AblationRow where
   sumcheckRoundsPerTurn : Nat := 0
   traceOpeningsPerTurn : Nat := 0
   nvlinkBarriers : Nat := 0
+  traceElemsPerToken : Nat := 0
   deriving Repr
 
 /-- Evaluate one row of the Formal Ablation Table (Layer 1 exact attribution + Layer 2 Roofline
@@ -1757,10 +1812,11 @@ def evalAblationRow (stepLabel modelLabel : String) (s : Settings) (hw : Hardwar
     bottleneck := rBase.dominantBottleneck
     sumcheckRoundsPerTurn := ablationLayerSumcheckRoundsPerTurn s cfg
     traceOpeningsPerTurn := ablationTraceOpeningsPerTurn s cfg
-    nvlinkBarriers := ablationNVLinkBarriers s N cfg }
+    nvlinkBarriers := ablationNVLinkBarriers s N cfg
+    traceElemsPerToken := layerTraceElemsPerTokenCfg s cfg }
 
-/-- The 7-step incremental optimization ladder from Milestone 3b baseline through Milestone 4.6
-    Flagship End-to-End (Cross-Layer Batched Masked Sumchecks + Batched Cross-Layer Trace PCS). -/
+/-- The 8-step incremental optimization ladder from Milestone 3b baseline through Milestone 4.7b
+    Flagship End-to-End (Virtualized Residual Additions + `(K, V)` Trace Deduplication). -/
 def ablationLadderSteps : List (String × ProverConfig) :=
   let c0 := ProverConfig.m3bBaseline
   let c1 := { c0 with kvCompaction := .lsmBinary }
@@ -1769,16 +1825,18 @@ def ablationLadderSteps : List (String × ProverConfig) :=
   let c4 := { c3 with merkleOpen := .multiproof }
   let c5 := ProverConfig.m32FullZK
   let c6 := ProverConfig.m46FullZK
+  let c7 := ProverConfig.m47bFullZK
   [("0. M3b baseline", c0),
    ("1. +LSM compaction", c1),
    ("2. +F-native 8B leaves", c2),
    ("3. +RLC MatMul fusion", c3),
    ("4. +Merkle multiproofs", c4),
    ("5. +M3.2b ZK-RS Trace PCS", c5),
-   ("6. +M4.6 CrossLayer+TracePCS", c6)]
+   ("6. +M4.6 CrossLayer+TracePCS", c6),
+   ("7. +M4.7b VirtualTrace+KVDedup", c7)]
 
 /-- One row of Section 10's Apples-to-Apples 5-Regime Scoreboard
-    (One-Shot Floor vs. M3.2b Before vs. M4.6 After vs. Naive). -/
+    (One-Shot Floor vs. M3.2b vs. M4.6 vs. M4.7b vs. Naive). -/
 structure FiveRegimeScoreboardRow where
   regimeLabel : String
   modelLabel : String
@@ -1787,12 +1845,17 @@ structure FiveRegimeScoreboardRow where
   oneShotWallUs : Nat
   m32WallUs : Nat
   m46WallUs : Nat
+  m47bWallUs : Nat
   naiveWallUs : Nat
   m32TurnProofBytes : Nat
   m46TurnProofBytes : Nat
+  m47bTurnProofBytes : Nat
   m32Barriers : Nat
   m46Barriers : Nat
+  traceElemsBase : Nat
+  traceElemsSaved : Nat
   m46Bottleneck : Bottleneck
+  m47bBottleneck : Bottleneck
   deriving Repr
 
 /-- Evaluate Section 10's Apples-to-Apples 5-Regime Scoreboard at `(N, c, q)` across all 5
@@ -1812,6 +1875,7 @@ def evalFiveRegimeScoreboard (N c q : Nat := 128) : List FiveRegimeScoreboardRow
     let rOne := evalRooflineOneShot s hw sched
     let r32 := evalAblationRow "M3.2b" mLabel s hw N c B .everyTurn ProverConfig.m32FullZK q
     let r46 := evalAblationRow "M4.6" mLabel s hw N c B .everyTurn ProverConfig.m46FullZK q
+    let r47b := evalAblationRow "M4.7b" mLabel s hw N c B .everyTurn ProverConfig.m47bFullZK q
     { regimeLabel := rLabel
       modelLabel := mLabel
       numGPUs := hw.numGPUs
@@ -1819,12 +1883,17 @@ def evalFiveRegimeScoreboard (N c q : Nat := 128) : List FiveRegimeScoreboardRow
       oneShotWallUs := rOne.totalWallUs
       m32WallUs := r32.rooflineWallUs
       m46WallUs := r46.rooflineWallUs
-      naiveWallUs := r46.naiveWallUs
+      m47bWallUs := r47b.rooflineWallUs
+      naiveWallUs := r47b.naiveWallUs
       m32TurnProofBytes := r32.turnProofBytes
       m46TurnProofBytes := r46.turnProofBytes
+      m47bTurnProofBytes := r47b.turnProofBytes
       m32Barriers := r32.nvlinkBarriers
       m46Barriers := r46.nvlinkBarriers
-      m46Bottleneck := r46.bottleneck }
+      traceElemsBase := layerTraceElemsPerToken s
+      traceElemsSaved := layerTraceElemsSavedM47b s
+      m46Bottleneck := r46.bottleneck
+      m47bBottleneck := r47b.bottleneck }
 
 /-- Standard 8B / 70B / 400B Roofline & Ablation summary rows (reused by `CostReport` and `JsonCli`). -/
 def productionAblationSummaryRows (N c : Nat := 10) (chunkLen : Nat := 128) : List AblationRow :=
