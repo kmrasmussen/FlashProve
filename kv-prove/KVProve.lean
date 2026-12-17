@@ -16,3 +16,4 @@ import KVProve.Verifier
 import KVProve.Prover
 import KVProve.M31Spec
 import KVProve.M31CostProofs
+import KVProve.M32Spec
