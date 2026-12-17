@@ -170,9 +170,11 @@ def printTemporalBatchTable : IO Unit := do
     padL 12 "Naive(s)" ++ padL 12 "Inc(s)" ++ padL 12 "OneShot(s)" ++
     padL 10 "Speedup" ++ padL 11 "WtOpen%" ++ padL 11 "LeafUsed%")
   let configs : List (String × Settings × HardwareProfile × Nat) :=
-    [("Maverick 400B B=1", maverickSettings, hw400B, 1),
-     ("Maverick 400B B=8", maverickSettings, hw400B, 8),
-     ("Maverick 400B B=24", maverickSettings, hw400B, 24),
+    [("Maverick 1xH100 B=1", maverickSettings, maverick400B_1xH100, 1),
+     ("Maverick 1xH100 B=8", maverickSettings, maverick400B_1xH100, 8),
+     ("Maverick 1xH100 B=24", maverickSettings, maverick400B_1xH100, 24),
+     ("Maverick 8xH100 B=1", maverickSettings, maverick400B_8xH100, 1),
+     ("Maverick 8xH100 B=24", maverickSettings, maverick400B_8xH100, 24),
      ("Llama-3.1 70B B=1", llama70BSettings, hw70B, 1),
      ("Llama-3.1 8B  B=1", llama8BSettings, hw8B, 1)]
   for (label, s, hw, B) in configs do
@@ -225,8 +227,10 @@ def printChunkSweepTable : IO Unit := do
   let configs : List (String × Settings × HardwareProfile × Nat) :=
     [("Llama-3.1 8B  B=1", llama8BSettings, hw8B, 1),
      ("Llama-3.1 70B B=1", llama70BSettings, hw70B, 1),
-     ("Maverick 400B B=1", maverickSettings, hw400B, 1),
-     ("Maverick 400B B=24", maverickSettings, hw400B, 24)]
+     ("Maverick 1xH100 B=1", maverickSettings, maverick400B_1xH100, 1),
+     ("Maverick 1xH100 B=24", maverickSettings, maverick400B_1xH100, 24),
+     ("Maverick 8xH100 B=1", maverickSettings, maverick400B_8xH100, 1),
+     ("Maverick 8xH100 B=24", maverickSettings, maverick400B_8xH100, 24)]
   for (label, s, hw, B) in configs do
     for c in [16, 64, 128, 256] do
       let sched : TurnSchedule :=
@@ -254,7 +258,8 @@ def runReport : IO UInt32 := do
   printMultiTurnTable "Tiny GQA (2L, VRAM)" tinyGQASettings hwTiny 128 [1]
   printMultiTurnTable "Llama-3.1 8B (32L, 5GB VRAM)" llama8BSettings hw8B 128 [1, 8, 24]
   printMultiTurnTable "Llama-3.1 70B (80L, 38GB VRAM)" llama70BSettings hw70B 128 [1, 8, 24]
-  printMultiTurnTable "Llama-4 Maverick 400B (48L, 232GB PCIe)" maverickSettings hw400B 128 [1, 8, 24]
+  printMultiTurnTable "Llama-4 Maverick 400B (48L, 1x H100 232GB PCIe)" maverickSettings maverick400B_1xH100 128 [1, 8, 24]
+  printMultiTurnTable "Llama-4 Maverick 400B (48L, 8x H100 640GB VRAM)" maverickSettings maverick400B_8xH100 128 [1, 8, 24]
   printTemporalBatchTable
   printProofSizeTable
   printChunkSweepTable

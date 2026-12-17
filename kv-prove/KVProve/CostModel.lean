@@ -155,7 +155,12 @@ def tinyGQASettings : Settings :=
 def hwTiny : HardwareProfile := { name := "H100 80GB (Tiny, VRAM)", modelWeightGB := 0 }
 def hw8B : HardwareProfile := { name := "H100 80GB (8B, 5GB VRAM)", modelWeightGB := 5 }
 def hw70B : HardwareProfile := { name := "H100 80GB (70B, 38GB VRAM)", modelWeightGB := 38 }
-def hw400B : HardwareProfile := { name := "H100 80GB (400B, 232GB PCIe)", modelWeightGB := 232 }
+def hw400B : HardwareProfile := { name := "1x H100 80GB (400B, 232GB PCIe)", modelWeightGB := 232 }
+/-- Maverick 400B on a single 80 GB H100 (232 GB weights streamed over PCIe). -/
+def maverick400B_1xH100 : HardwareProfile := hw400B
+/-- Maverick 400B on an 8× H100 640 GB node (232 GB weights fully VRAM-resident, zero PCIe streaming). -/
+def maverick400B_8xH100 : HardwareProfile :=
+  { name := "8x H100 640GB (400B, 232GB VRAM)", vramGB := 640, modelWeightGB := 232 }
 
 /-- Empirical calibration constants from FlashProve `docs/figures.tsv`:
     - `sec-per-request-1` = 58.796 s = 51.746 s (weight opening) + 7.050 s (trace + attention)
