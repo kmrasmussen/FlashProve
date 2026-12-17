@@ -1,0 +1,11 @@
+=== Run #12b: 5-Turn Agentic Verifiable Serving (Exact 57.4% ALU / 42.6% DRAM FlashProve Stage Ratio) ===
+Date: 2026-12-17T19:07:19Z (20:07 CET)
+Script: prover/tests/bench_5turn_agentic_p2_l4.py (ntt_stages=320, branch exp1-green-ctx-bench @ b1525e70)
+GPU: NVIDIA L4 | PyTorch 2.8.0+cu129
+Per-Turn Prover Breakdown (58 SMs): ALU (BLAKE2b+Ext3-SC) = 241.6 ms (57.4%) | DRAM (RS-NTT) = 179.3 ms (42.6%) | Total Proof = 420.9 ms
+
+[A] SEQUENTIAL (58 SMs, 5 turns, B=4): Decode = 2679.5 ms (119.4 tok/s) | Post-Answer Wait = 2144.2 ms (428.8 ms/turn) | Total Billed Wall = 4823.7 ms
+[B] NAIVE DUAL-STREAM (5 turns, B=4):  Decode = 3863.3 ms (82.8 tok/s) | Post-Answer Wait = 896.9 ms (179.4 ms/turn) | Total Billed Wall = 4760.1 ms | Saved = +1.3%
+[C] STAGE-AWARE DYN GREENCTX (16/42 SM): Decode = 3356.2 ms (95.3 tok/s, a=1.253x) | Post-Answer Wait = 896.9 ms (179.4 ms/turn, -58.2%!) | Billed Wall = 4253.1 ms | Saved = +11.8% | Switches=[11, 10, 10, 9, 9]
+[C] STAGE-AWARE DYN GREENCTX (24/34 SM): Decode = 3290.9 ms (97.2 tok/s, a=1.228x) | Post-Answer Wait = 897.0 ms (179.4 ms/turn, -58.2%!) | Billed Wall = 4187.8 ms | Saved = +13.2% | Switches=[14, 13, 13, 13, 12]
+E2E_5TURN_RUN12_DONE

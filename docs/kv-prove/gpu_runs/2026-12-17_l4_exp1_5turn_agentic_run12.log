@@ -1,0 +1,11 @@
+=== Run #12: 5-Turn Agentic Verifiable Serving (All 3 Prover Stages: BLAKE2b + Ext3-SC + RS-NTT) ===
+Date: 2026-12-17T19:06:29Z (20:06 CET)
+Script: prover/tests/bench_5turn_agentic_p2_l4.py (branch exp1-green-ctx-bench @ b1525e70)
+GPU: NVIDIA L4 | PyTorch 2.8.0+cu129
+Per-Turn Prover Breakdown (58 SMs): ALU (BLAKE2b+Ext3-SC) = 241.0 ms (95.1%) | DRAM (RS-NTT) = 12.4 ms (4.9%) | Total Proof = 253.4 ms
+
+[A] SEQUENTIAL (58 SMs, 5 turns, B=4): Decode = 2684.2 ms (119.2 tok/s) | Post-Answer Wait = 1303.3 ms (260.7 ms/turn) | Total Billed Wall = 3987.4 ms
+[B] NAIVE DUAL-STREAM (5 turns, B=4):  Decode = 3858.9 ms (82.9 tok/s) | Post-Answer Wait = 61.5 ms (12.3 ms/turn) | Total Billed Wall = 3920.4 ms | Saved = +1.7%
+[C] STAGE-AWARE DYN GREENCTX (16/42 SM): Decode = 3357.2 ms (95.3 tok/s, a=1.251x) | Post-Answer Wait = 61.4 ms (12.3 ms/turn, -95.3%!) | Billed Wall = 3418.6 ms | Saved = +14.3% | Switches=[11, 10, 10, 9, 9]
+[C] STAGE-AWARE DYN GREENCTX (24/34 SM): Decode = 3279.7 ms (97.6 tok/s, a=1.222x) | Post-Answer Wait = 61.3 ms (12.3 ms/turn, -95.3%!) | Billed Wall = 3340.9 ms | Saved = +16.2% | Switches=[14, 13, 13, 12, 12]
+E2E_5TURN_RUN12_DONE
