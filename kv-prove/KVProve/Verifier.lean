@@ -1,4 +1,5 @@
 import KVProve.LayerProof
+import KVProve.M31Spec
 
 /-!
 # Zero-Trust Live Per-Turn Verifier (`KVProve/Verifier.lean`)
@@ -402,5 +403,300 @@ def verifyTurn (s : Settings) (t : Tables) (wc : WeightCommitment) (st : Session
                           transcriptSeal := sealVal
                           budget := st.budget.consumeLeafBatches 1 }
                       (true, stNext)
+
+/-! ## 5. Milestone 3.1b — Zero-Trust Live Verifier with LSM KV Compaction, `F`-Native Leaves & RLC Projections -/
+
+/-- Live verifier session state for Milestone 3.1b holding a `CompactedKVState`
+    (`popcount turnsVerified ≤ Nat.log2 turnsVerified + 1` active Merkle roots). -/
+structure SessionStateM31 where
+  weightCommitRoot : Digest
+  turnsVerified : Nat
+  totalTokens : Nat
+  kvState : CompactedKVState
+  transcriptSeal : Digest
+  budget : BlindingBudget
+  deriving Inhabited
+
+/-- Initial Milestone 3.1b `SessionStateM31` before Turn 1. -/
+def SessionStateM31.init (weightCommitRoot : Digest) : SessionStateM31 :=
+  { weightCommitRoot := weightCommitRoot
+    turnsVerified := 0
+    totalTokens := 0
+    kvState := CompactedKVState.empty
+    transcriptSeal := Digest.zero
+    budget := (SessionState.init weightCommitRoot).budget }
+
+/-- Proof binding the newly committed level-0 `F`-native KV block to the `(K, V)` vectors proved
+    inside `LayerTurnProofM31`s at a fresh Fiat–Shamir point `rNew`. -/
+structure NewKVBindProofM31 where
+  rowOpenings : Array FLeafFoldedKVOpeningProof
+  deriving Inhabited
+
+/-- Complete Milestone 3.1b zero-trust Turn-`t` proof bundle verified by `verifyTurnM31`. -/
+structure TurnProofM31 where
+  turnIndex : Nat
+  pastLen : Nat
+  chunkLen : Nat
+  /-- New blinded level-0 `F`-native KV block commitment `C_KV^(t)`. -/
+  newKVBlock : LSMKVBlock
+  /-- Proved embedding rows `embedded[u] = W_emb[turn.tokens[u]]`. -/
+  embedded : Matrix
+  embOpenings : Array WeightRowOpeningProof
+  /-- Milestone 3.1b full-layer proofs (RLC-fused 4 MatMuls/layer + `F`-native LSM KV openings). -/
+  layerProofs : Array LayerTurnProofM31
+  /-- Binding proof that `newKVBlock` commits the exact `(K, V)` proved in `layerProofs`. -/
+  newKVBind : NewKVBindProofM31
+  /-- Honest LSM compaction merge proofs emitted when appending `newKVBlock` cascades merges. -/
+  compactionMerges : Array KVCompactionMergeProof
+  /-- Final RMSNorm proof on `lastNew`. -/
+  finalNorm : RMSNormProof
+  /-- Proved logits `finalNorm.out · W_head` (`chunkLen × vocabulary`). -/
+  logits : Matrix
+  headProof : BatchMatMulProof
+  /-- Final 32-byte Fiat–Shamir transcript seal chaining Turn `t` into Turn `t + 1`. -/
+  turnSeal : Digest
+  deriving Inhabited
+
+/-- Number of Merkle hashes verified in an `FLeafFoldedKVOpeningProof`. -/
+def fLeafFoldedKVOpeningHashes (p : FLeafFoldedKVOpeningProof) : Nat :=
+  p.colOpenings.foldl (fun acc op =>
+    acc + op.merklePaths.foldl (fun a mp => a + 1 + mp.siblings.size) 0) 0
+
+/-- Number of Merkle hashes verified in a `KVCompactionMergeProof`. -/
+def kvCompactionMergeHashes (p : KVCompactionMergeProof) : Nat :=
+  p.colOpenings.foldl (fun acc op =>
+    acc + op.merklePaths.foldl (fun a mp => a + 1 + mp.siblings.size) 0) 0
+
+/-- Byte size of an `RLCQKVProof` (1 Sumcheck + 3 weight openings). -/
+def rlcQKVBytes (p : RLCQKVProof) : Nat :=
+  24 + sumcheckProofBytes p.sumcheck + 24 +
+  weightOpeningBytes p.wqOpening + weightOpeningBytes p.wkOpening + weightOpeningBytes p.wvOpening
+
+/-- Byte size of an `RLCGateUpProof` (1 Sumcheck + 2 weight openings). -/
+def rlcGateUpBytes (p : RLCGateUpProof) : Nat :=
+  24 + sumcheckProofBytes p.sumcheck + 24 +
+  weightOpeningBytes p.wGateOpening + weightOpeningBytes p.wUpOpening
+
+/-- Compute exact counters (`activePastKVBlocks`, `sumcheckRounds`, `merkleHashes`, `logupEntries`,
+    `kvRowsCommitted`, `proofBytes`) from a concrete `TurnProofM31`, honestly including
+    `compactionMerges` bytes and hashes. -/
+def measureTurnProofM31 (proof : TurnProofM31) : ExactCounters :=
+  let (lRounds, lHashes, lLogups, lBytes) :=
+    proof.layerProofs.foldl (fun (r, h, lg, b) lp =>
+      let r1 :=
+        rmsNormRounds lp.attnNorm +
+        lp.qkvProof.sumcheck.rounds.size +
+        logupSumcheckRounds lp.qkvFits16Proof.logup + logupSumcheckRounds lp.qkvClampProof.logup +
+        lp.crossScoreProofs.foldl (fun a sp => a + sp.sumcheck.rounds.size) 0 +
+        logupSumcheckRounds lp.exLogUp +
+        lp.woProof.sumcheck.rounds.size +
+        rmsNormRounds lp.ffnNorm +
+        lp.gateUpProof.sumcheck.rounds.size +
+        logupSumcheckRounds lp.ffnFits16Proof.logup + logupSumcheckRounds lp.siluLogUp.logup +
+        lp.wDownProof.sumcheck.rounds.size
+      let h1 :=
+        weightOpeningHashes lp.qkvProof.wqOpening +
+        weightOpeningHashes lp.qkvProof.wkOpening +
+        weightOpeningHashes lp.qkvProof.wvOpening +
+        lp.crossScoreProofs.foldl (fun a sp => a + fLeafFoldedKVOpeningHashes sp.kvOpening) 0 +
+        lp.crossValRowProofs.foldl (fun a vp => a + fLeafFoldedKVOpeningHashes vp.kvOpening) 0 +
+        weightOpeningHashes lp.woProof.weightOpening +
+        weightOpeningHashes lp.gateUpProof.wGateOpening +
+        weightOpeningHashes lp.gateUpProof.wUpOpening +
+        weightOpeningHashes lp.wDownProof.weightOpening
+      let lg1 :=
+        rmsNormLogupEntries lp.attnNorm +
+        logupTotalLookups lp.qkvFits16Proof.logup + logupTotalLookups lp.qkvClampProof.logup +
+        logupTotalLookups lp.exLogUp +
+        rmsNormLogupEntries lp.ffnNorm +
+        logupTotalLookups lp.ffnFits16Proof.logup + logupTotalLookups lp.siluLogUp.logup
+      let b1 :=
+        rmsNormBytes lp.attnNorm +
+        rlcQKVBytes lp.qkvProof +
+        16 * lp.qkvFits16Proof.limbsHi.size + logupProofBytes lp.qkvFits16Proof.logup +
+        16 * lp.qkvClampProof.activeTable.size + logupProofBytes lp.qkvClampProof.logup +
+        lp.crossScoreProofs.foldl (fun a sp =>
+          a + 24 * sp.claimedScores.size + sumcheckProofBytes sp.sumcheck +
+            fLeafFoldedKVOpeningBytes sp.kvOpening) 0 +
+        lp.crossValRowProofs.foldl (fun a vp => a + fLeafFoldedKVOpeningBytes vp.kvOpening) 0 +
+        logupProofBytes lp.exLogUp +
+        batchMatMulBytes lp.woProof +
+        rmsNormBytes lp.ffnNorm +
+        rlcGateUpBytes lp.gateUpProof +
+        16 * lp.ffnFits16Proof.limbsHi.size + logupProofBytes lp.ffnFits16Proof.logup +
+        16 * lp.siluLogUp.activeTable.size + logupProofBytes lp.siluLogUp.logup +
+        batchMatMulBytes lp.wDownProof
+      (r + r1, h + h1, lg + lg1, b + b1)) (0, 0, 0, 0)
+  let embHashes := proof.embOpenings.foldl (fun a op => a + weightRowOpeningHashes op) 0
+  let embBytes := proof.embOpenings.foldl (fun a op => a + weightRowOpeningBytes op) 0
+  let bindHashes := proof.newKVBind.rowOpenings.foldl (fun a op => a + fLeafFoldedKVOpeningHashes op) 0
+  let bindBytes := proof.newKVBind.rowOpenings.foldl (fun a op => a + fLeafFoldedKVOpeningBytes op) 0
+  let mergeHashes := proof.compactionMerges.foldl (fun a mp => a + kvCompactionMergeHashes mp) 0
+  let mergeBytes := proof.compactionMerges.foldl (fun a mp => a + kvCompactionMergeProofBytes mp) 0
+  let headRounds := rmsNormRounds proof.finalNorm + proof.headProof.sumcheck.rounds.size
+  let headHashes := weightOpeningHashes proof.headProof.weightOpening
+  let headLogups := rmsNormLogupEntries proof.finalNorm
+  let headBytes := rmsNormBytes proof.finalNorm + batchMatMulBytes proof.headProof
+  let headerBytes := 32 + 32 + 32 + 24
+  let activePastBlks :=
+    match proof.layerProofs[0]? with
+    | none => 0
+    | some lp0 =>
+      match lp0.crossScoreProofs[0]? with
+      | none => 0
+      | some sp0 => sp0.kvOpening.rowIndices.size
+  { activePastKVBlocks := activePastBlks
+    sumcheckRounds := lRounds + headRounds
+    merkleHashes := embHashes + lHashes + bindHashes + mergeHashes + headHashes
+    logupEntries := lLogups + headLogups
+    kvRowsCommitted := proof.newKVBlock.commitment.committedRows
+    proofBytes := headerBytes + embBytes + lBytes + bindBytes + mergeBytes + headBytes }
+
+/-- **Milestone 3.1b Live Verifier (`verifyTurnM31`):** Complete zero-trust live per-turn verifier
+    with LSM binary KV compaction, `F`-native 8-byte KV leaves, and RLC-fused projection MatMul
+    Sumchecks. Takes **NO `Weights`, NO `KVCache`, NO `Trace`**.
+    Returns `(true, stNext)` on accept, `(false, st)` on reject (leaving `st` unchanged). -/
+def verifyTurnM31 (s : Settings) (t : Tables) (wc : WeightCommitment) (st : SessionStateM31)
+    (turn : Turn) (spans : Array PolicySpan) (receipt? : Option InputReceipt)
+    (macKey : ByteArray) (proof : TurnProofM31) (numQueries : Nat := 16) :
+    Bool × SessionStateM31 :=
+  let tokens := turn.tokens
+  let m := tokens.size
+  let newCommit := proof.newKVBlock.commitment
+  let headerOk : Bool :=
+    wc.matchesSettings s &&
+    st.weightCommitRoot == wc.root &&
+    s.experts == 0 &&
+    0 < turn.externalInput.size &&
+    st.totalTokens + m ≤ s.positions &&
+    (tokens.all fun tok => tok < s.vocabulary) &&
+    proof.turnIndex == st.turnsVerified &&
+    proof.pastLen == st.totalTokens &&
+    proof.chunkLen == m &&
+    proof.embedded.size == m &&
+    proof.embOpenings.size == m &&
+    proof.layerProofs.size == s.layers &&
+    proof.logits.size == m &&
+    proof.newKVBlock.level == 0 &&
+    proof.newKVBlock.turnSpan == 1 &&
+    proof.newKVBlock.startTurn == st.turnsVerified &&
+    newCommit.turnIndex == st.turnsVerified &&
+    newCommit.startPos == st.totalTokens &&
+    newCommit.tokenCount == m &&
+    newCommit.numLayers == s.layers &&
+    newCommit.kvWidth == s.keyValueWidth &&
+    isValidPartition spans.toList turn.modelOutput.size
+  if !headerOk then
+    (false, st)
+  else
+    let receiptOk : Bool :=
+      match receipt? with
+      | none => true
+      | some rcpt =>
+        rcpt.turnIndex == st.turnsVerified &&
+        verifyReceipt (verifyReceiptMAC macKey) rcpt turn.externalInput
+    if !receiptOk then
+      (false, st)
+    else
+      -- 3. Initialize Turn-t Fiat-Shamir transcript chained from `st.transcriptSeal`
+      let tr0 := (Transcript.init "KVProve.FullTurn.M31.v1")
+        |>.absorbBytes "session.weightRoot" wc.root
+        |>.absorbBytes "session.prevSeal" st.transcriptSeal
+        |>.absorbBytes "turn.newKVRoot" newCommit.merkleRoot
+        |>.absorbBytes "turn.tokens" (natArrayToBytes tokens)
+      -- 4. Verify embedding row openings against `wc.root` (C_M)
+      let embRes : Option Transcript :=
+        (List.range m).foldl (fun accOpt u =>
+          match accOpt with
+          | none => none
+          | some tr =>
+            let tok := tokens.getD u 0
+            let rowE := (proof.embedded.entry u).map intToE
+            verifyWeightRowOpening tr wc (weightMatrixIndex s.layers .embedding)
+              s.vocabulary s.width tok rowE numQueries (proof.embOpenings.getD u default))
+          (some tr0)
+      match embRes with
+      | none => (false, st)
+      | some tr1 =>
+        -- 5. Verify all transformer layers via `verifyLayerTurnM31` against `st.kvState`
+        let layersRes : Option (Matrix × Array LayerKV × Transcript) :=
+          (List.range s.layers).foldl (fun accOpt l =>
+            match accOpt with
+            | none => none
+            | some (curStream, newKVs, tr) =>
+              match verifyLayerTurnM31 s t wc st.kvState st.totalTokens l curStream numQueries tr
+                      (proof.layerProofs.getD l default) with
+              | none => none
+              | some (nextStream, lkv, tr') => some (nextStream, newKVs.push lkv, tr'))
+            (some (proof.embedded, #[], tr1))
+        match layersRes with
+        | none => (false, st)
+        | some (lastStream, newKVs, tr2) =>
+          -- 6. Verify new level-0 `F`-native KV commitment binds to proved `(K, V)` rows
+          let colVars := kvColVars s.keyValueWidth
+          let paddedW := kvPaddedWidth s.keyValueWidth
+          let (rNewKV, tr2a) := challengeVecE tr2 "turn.newKV.r" colVars
+          let realRows := s.layers * 2 * m
+          if proof.newKVBind.rowOpenings.size != realRows then
+            (false, st)
+          else
+            let newKVArr : Array KVBlockCommitment := #[newCommit]
+            let bindRes : Option Transcript :=
+              (List.range realRows).foldl (fun accOpt rIdx =>
+                match accOpt with
+                | none => none
+                | some tr =>
+                  let op := proof.newKVBind.rowOpenings.getD rIdx default
+                  let blockIdx := rIdx / m
+                  let tokInBlock := rIdx % m
+                  let l := blockIdx / 2
+                  let isVal := blockIdx % 2 == 1
+                  let lkv := newKVs.getD l default
+                  let vec := (if isVal then lkv.values else lkv.keys).entry tokInBlock
+                  let rowPad := Array.ofFn (n := paddedW) fun ⟨c, _⟩ =>
+                    if c < s.keyValueWidth then intToE (vec.entry c) else zeroE
+                  let expectedEval := evalMLE rowPad rNewKV
+                  if op.rowIndices != #[rIdx] || op.claimedEvals != #[expectedEval] then
+                    none
+                  else
+                    verifyFLeafFoldedKVOpening tr newKVArr rNewKV numQueries op)
+                (some tr2a)
+            match bindRes with
+            | none => (false, st)
+            | some tr3 =>
+              -- 6b. Verify binary LSM KV compaction merges (catches any tampering during merge!)
+              match verifyAndCompactKV tr3 st.kvState proof.newKVBlock proof.compactionMerges numQueries with
+              | none => (false, st)
+              | some (nextKVState, tr3b) =>
+                -- 7. Verify Final RMSNorm + `W_head` MatMul Sumcheck against `wc.root` (C_M)
+                match verifyRMSNormChunk tr3b s.finalBits s.finalShift s.finalEps
+                        lastStream proof.finalNorm with
+                | none => (false, st)
+                | some tr4 =>
+                  match verifyBatchMatMul tr4 wc (weightMatrixIndex s.layers .head)
+                          s.width s.vocabulary
+                          (matrixToE proof.finalNorm.out) (matrixToE proof.logits)
+                          numQueries proof.headProof with
+                  | none => (false, st)
+                  | some tr5 =>
+                    -- 8. Verify span-adaptive output policy on proved logits
+                    let policyOk :=
+                      spans.toList.all (spanMatchesProvedLogits s.vocabulary proof.logits turn)
+                    if !policyOk then
+                      (false, st)
+                    else
+                      -- 9. Verify final 32-byte Fiat-Shamir transcript seal
+                      let sealVal := tr5.seal
+                      if proof.turnSeal != sealVal then
+                        (false, st)
+                      else
+                        let stNext : SessionStateM31 :=
+                          { st with
+                            turnsVerified := st.turnsVerified + 1
+                            totalTokens := st.totalTokens + m
+                            kvState := nextKVState
+                            transcriptSeal := sealVal
+                            budget := st.budget.consumeLeafBatches 1 }
+                        (true, stNext)
 
 end KVProve

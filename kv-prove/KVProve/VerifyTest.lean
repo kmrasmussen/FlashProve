@@ -29,6 +29,12 @@ open KVProve
 #print axioms KVProve.logup_complete
 #print axioms KVProve.sumcheck_complete
 #print axioms KVProve.merkle_verifyPath_complete
+#print axioms KVProve.merkle_verifyMultiProof_complete
+#print axioms KVProve.compactKVState_blocks_eq_popcount
+#print axioms KVProve.compactKVState_blocks_le_log2
+#print axioms KVProve.fLeafFoldedKVOpening_bytes_le_m31Spec
+#print axioms KVProve.fLeafFoldedKVOpening_bytes_strict_lt_m3b
+#print axioms KVProve.commitFLeafKVBlock_rows_eq
 #print axioms KVProve.m3bBaseline_activePastKVBlocks_eq_pastBlocks
 #print axioms KVProve.m3bBaseline_merkleHashes_mono_in_pastBlocks
 #print axioms KVProve.m3bBaseline_pastKVOpeningBytes_mono_in_pastBlocks
@@ -378,7 +384,159 @@ def runVerifyTests : IO UInt32 := do
   IO.println s!"  Attack 7 (Invalid InputReceipt MAC/payload): accept={ok7} (badMac={ok7a}, badPayload={ok7b}) -> {if !ok7 then "REJECTED (PASS)" else "FAIL"}"
   if ok7 then return 1
 
-  IO.println "\nALL MILESTONE 3b TESTS PASSED (2 Honest Multi-Turn Sessions + 7/7 Adversarial Rejections)!"
+  -- ============================================================================
+  -- [4] Milestone 3.1b: Merkle Multiproof Self-Test + 9-Turn Side-by-Side (M3b vs M3.1b) + Attack 8
+  -- ============================================================================
+  IO.println "\n================================================================================"
+  IO.println "MILESTONE 3.1b: LSM COMPACTION + F-NATIVE 8B LEAVES + RLC-FUSED PROJECTIONS"
+  IO.println "================================================================================"
+
+  -- [4a] Deduplicated Merkle Multiproof verification & savings check (depth 4 = 16 leaves, 6 queries)
+  let mpLeaves : Array ByteArray := Array.ofFn (n := 16) fun ⟨i, _⟩ =>
+    (s!"col-leaf-payload-{i}").toUTF8
+  let mpTree := MerkleTree.build mpLeaves
+  let qIdxs : Array Nat := #[1, 0, 5, 4, 12, 13]
+  let mp := mpTree.openMulti qIdxs
+  let mpLeafHashes := mp.leafIndices.map fun idx =>
+    merkleHashLeaf idx (mpLeaves.getD idx ByteArray.empty)
+  let mpOk := MerkleTree.verifyMultiProof mpTree.root mpLeafHashes mp
+  let badLeafHashes := mpLeafHashes.set! 0 (blake2bHash "KVProve/Fake" "bad-leaf".toUTF8)
+  let mpBadOk := MerkleTree.verifyMultiProof mpTree.root badLeafHashes mp
+  let indivSibs := mp.leafIndices.size * mpTree.depth
+  IO.println s!"\n[4a] Deduplicated Merkle Multiproof (16 leaves, depth={mpTree.depth}, {mp.leafIndices.size} queries):"
+  IO.println s!"    honestVerify={mpOk}, tamperedReject={!mpBadOk}, siblings={mp.siblings.size} vs individual={indivSibs} (saved {indivSibs - mp.siblings.size} digests)"
+  if !mpOk || mpBadOk || !(mp.siblings.size < indivSibs) then
+    IO.println "FAIL: MerkleMultiProof check failed"
+    return 1
+
+  -- [4b] 9-Turn Side-by-Side Comparison (Tiny GQA, positions = 40, 4 tokens/turn = 36 tokens)
+  -- Turns 1..8 show LSM compaction collapsing 8 turns into 1 active root; Turn 9 opens that 1 root!
+  let s9 : Settings := { mkSettings with positions := 40 }
+  let tables9 := mkTables 40 4
+  let weights9 := mkWeights s9
+  if !wellFormed s9 tables9 weights9 then
+    IO.println "FAIL: 9-turn Tiny GQA fixture is not wellFormed"
+    return 1
+  let (wc9, pw9) := commitWeights s9 weights9
+
+  let extInputs9 : Array (Array Nat) :=
+    #[#[1, 2], #[3, 4], #[5, 6], #[7, 8], #[9, 10], #[11, 12], #[13, 14], #[15, 0], #[2, 3]]
+  let mut genKV9 := KVCache.empty s9.layers
+  let mut turns9 : Array Turn := #[]
+  for idx in List.range extInputs9.size do
+    match generateGreedyTurn s9 tables9 weights9 genKV9 extInputs9[idx]! 2 with
+    | none =>
+      IO.println s!"FAIL: generateGreedyTurn failed on 9-turn fixture turn {idx + 1}"
+      return 1
+    | some (turn, nextKV) =>
+      turns9 := turns9.push turn
+      genKV9 := nextKV
+
+  IO.println "\n[4b] 9-Turn Zero-Trust Comparison: Milestone 3b (Uncompacted/E24/7-MM) vs Milestone 3.1b (LSM/F8/4-MM)"
+  IO.println "  Turn | M3b Roots -> M3.1 Roots | Merges | M3b Bytes  -> M3.1 Bytes  (Delta)   | M3b Hashes -> M3.1 Hashes | M3.1 Spec Bytes"
+  IO.println "  -----+-------------------------+--------+-------------------------------------+---------------------------+----------------"
+
+  let mut psM3b := ProverState.init s9 wc9
+  let mut stM3b := SessionState.init wc9.root
+  let mut psM31 := ProverStateM31.init s9 wc9
+  let mut stM31 := SessionStateM31.init wc9.root
+  let mut sumM3bBytes : Nat := 0
+  let mut sumM31Bytes : Nat := 0
+  let mut sumM3bHashes : Nat := 0
+  let mut sumM31Hashes : Nat := 0
+
+  -- Save Turn 8 (3 cascading merges: 4+2+1+1 -> 8) for Attack 8 (tampered LSM compaction merge)
+  let mut stBeforeT8M31 : SessionStateM31 := stM31
+  let mut proofT8M31 : TurnProofM31 := default
+  let mut turnT8 : Turn := default
+  let mut spansT8 : Array PolicySpan := #[]
+
+  for t in List.range turns9.size do
+    let turn := turns9[t]!
+    let spans : Array PolicySpan := (PolicySpan.allExact turn.modelOutput.size).toArray
+    -- Run Milestone 3b baseline
+    match proveTurn s9 tables9 weights9 pw9 psM3b turn spans none macKey with
+    | none =>
+      IO.println s!"FAIL: proveTurn (M3b) failed on Turn {t + 1}"
+      return 1
+    | some (p3b, psM3bNext, c3b) =>
+      let (ok3b, stM3bNext) := verifyTurn s9 tables9 wc9 stM3b turn spans none macKey p3b
+      if !ok3b then
+        IO.println s!"FAIL: verifyTurn (M3b) rejected Turn {t + 1}"
+        return 1
+      -- Run Milestone 3.1b optimized
+      match proveTurnM31 s9 tables9 weights9 pw9 psM31 turn spans none macKey with
+      | none =>
+        IO.println s!"FAIL: proveTurnM31 failed on Turn {t + 1}"
+        return 1
+      | some (p31, psM31Next, c31) =>
+        let (ok31, stM31Next) := verifyTurnM31 s9 tables9 wc9 stM31 turn spans none macKey p31
+        if !ok31 then
+          IO.println s!"FAIL: verifyTurnM31 rejected honest Turn {t + 1}"
+          return 1
+        if t == 7 then
+          stBeforeT8M31 := stM31
+          proofT8M31 := p31
+          turnT8 := turn
+          spansT8 := spans
+        sumM3bBytes := sumM3bBytes + c3b.proofBytes
+        sumM31Bytes := sumM31Bytes + c31.proofBytes
+        sumM3bHashes := sumM3bHashes + c3b.merkleHashes
+        sumM31Hashes := sumM31Hashes + c31.merkleHashes
+        let specSummary := m31TurnSummary s9 t turn.tokens.size tables9.exponential.size 4 16
+        let savedPct10 :=
+          if c3b.proofBytes == 0 then 0
+          else if c31.proofBytes ≤ c3b.proofBytes then
+            ((c3b.proofBytes - c31.proofBytes) * 1000) / c3b.proofBytes
+          else 0
+        IO.println s!"  T{t + 1}   | {c3b.activePastKVBlocks} -> {c31.activePastKVBlocks} (after: {stM3bNext.kvBlocks.size} -> {stM31Next.kvState.blocks.size}) | {p31.compactionMerges.size}      | {c3b.proofBytes} -> {c31.proofBytes} (-{savedPct10 / 10}.{savedPct10 % 10}%) | {c3b.merkleHashes} -> {c31.merkleHashes} | {specSummary.m31TurnProofBytes}"
+        -- Verify strict improvements on every turn `t ≥ 1` (Turn 2+) and exact LSM root count
+        if stM31Next.kvState.blocks.size != popcount (t + 1) then
+          IO.println s!"FAIL: LSM active root count mismatch after Turn {t + 1}: got {stM31Next.kvState.blocks.size}, expected {popcount (t + 1)}"
+          return 1
+        if c31.proofBytes ≥ c3b.proofBytes then
+          IO.println s!"FAIL: M3.1b proofBytes ({c31.proofBytes}) not strictly < M3b ({c3b.proofBytes}) on Turn {t + 1}"
+          return 1
+        if t ≥ 2 && c31.merkleHashes ≥ c3b.merkleHashes then
+          IO.println s!"FAIL: M3.1b merkleHashes ({c31.merkleHashes}) not strictly < M3b ({c3b.merkleHashes}) on Turn {t + 1}"
+          return 1
+        psM3b := psM3bNext
+        stM3b := stM3bNext
+        psM31 := psM31Next
+        stM31 := stM31Next
+
+  let totSavedPct10 := ((sumM3bBytes - sumM31Bytes) * 1000) / sumM3bBytes
+  let totHashPct10 := ((sumM3bHashes - sumM31Hashes) * 1000) / sumM3bHashes
+  IO.println s!"  9-Turn Totals: proofBytes {sumM3bBytes} -> {sumM31Bytes} (-{totSavedPct10 / 10}.{totSavedPct10 % 10}%), merkleHashes {sumM3bHashes} -> {sumM31Hashes} (-{totHashPct10 / 10}.{totHashPct10 % 10}%)"
+
+  -- [4c] Attack 8: Tampered KV entry during LSM compaction merge (on Turn 8 with 3 cascading merges)
+  IO.println "\n[4c] Attack 8: Tampered KV Entry During Binary LSM Compaction Merge (Turn 8)"
+  if proofT8M31.compactionMerges.size != 3 then
+    IO.println s!"FAIL: expected 3 cascading merges on Turn 8, got {proofT8M31.compactionMerges.size}"
+    return 1
+  let mp0 := proofT8M31.compactionMerges[0]!
+  -- Attack 8a: Tamper with a base-field KV leaf entry in the merged block column opening
+  let op0 := mp0.colOpenings[0]!
+  let mergedCol := op0.blockCols[2]!
+  let badMergedCol := mergedCol.set! 0 (addF (mergedCol[0]!) 1)
+  let badOp0 : FLeafColOpening := { op0 with blockCols := op0.blockCols.set! 2 badMergedCol }
+  let badMp0a : KVCompactionMergeProof := { mp0 with colOpenings := mp0.colOpenings.set! 0 badOp0 }
+  let badProof8a : TurnProofM31 :=
+    { proofT8M31 with compactionMerges := proofT8M31.compactionMerges.set! 0 badMp0a }
+  let (ok8a, st8a) := verifyTurnM31 s9 tables9 wc9 stBeforeT8M31 turnT8 spansT8 none macKey badProof8a
+  -- Attack 8b: Tamper with claimedMergedEval (claiming altered merged block polynomial)
+  let badMp0b : KVCompactionMergeProof := { mp0 with claimedMergedEval := addE mp0.claimedMergedEval oneE }
+  let badProof8b : TurnProofM31 :=
+    { proofT8M31 with compactionMerges := proofT8M31.compactionMerges.set! 0 badMp0b }
+  let (ok8b, st8b) := verifyTurnM31 s9 tables9 wc9 stBeforeT8M31 turnT8 spansT8 none macKey badProof8b
+  let ok8 := ok8a || ok8b
+  let unchanged8 :=
+    st8a.turnsVerified == stBeforeT8M31.turnsVerified &&
+    st8b.turnsVerified == stBeforeT8M31.turnsVerified
+  IO.println s!"  Attack 8 (Tampered KV entry in LSM merge)  : accept={ok8} (badLeaf={ok8a}, badEval={ok8b}), stateUnchanged={unchanged8} -> {if !ok8 && unchanged8 then "REJECTED (PASS)" else "FAIL"}"
+  if ok8 || !unchanged8 then return 1
+
+  IO.println "\nALL MILESTONE 3b + 3.1b TESTS PASSED (Honest 3-Turn & 9-Turn Sessions + 8/8 Adversarial Rejections)!"
   return 0
 
 end KVProveVerifyTest
