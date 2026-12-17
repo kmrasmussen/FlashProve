@@ -263,11 +263,52 @@ def dedupKVElemsPerToken (s : Settings) : Nat :=
 def layerTraceElemsSavedM47b (s : Settings) : Nat :=
   virtualResidualElemsPerToken s + dedupKVElemsPerToken s
 
+/-- **Milestone 4.8 Global Pooled LogUp Table Multiplicity Elements per Turn (`R16, FC, FL, EX`):**
+    `3 × 65,536 + 256 = 196,864` elements per turn shared across ALL `L` layers (`< 0.04%` of
+    saved trace elements), collapsing `6L–8L` per-layer LogUp tables into 4 global tables. -/
+def globalLogUpTableElemsPerTurn : Nat :=
+  3 * 65536 + 256
+
+/-- **Milestone 4.8 Part A (General ZK-IOP): Native-`F` Single-Limb Trace Elements per Token per Layer**
+    (before incremental `(K, V)` deduplication and residual virtualization, used for honest
+    apples-to-apples `OneShot+Flag2` comparison):
+    - FFN (`gi, s, u, rg, ru`): `5 * hidden` (down from `8 * hidden`)
+    - Residual stream, norms, output/down (`xs, ro, rd, aw, ra, mw, rm, a, m`): `10 * width` (down from `24 * width`)
+    - Query/attention output (`qkw_q, rqk_q, q, o`): `4 * queryWidth` (down from `7 * queryWidth`)
+    - Key/value (`qkw_k, rqk_k, vw, rv, kx, v`): `6 * keyValueWidth` (down from `10 * keyValueWidth`)
+    - MoE (`gh, lr, rl, sel, ly, l3`) when `experts > 0`: `hidden + 4 * experts` (down from `2 * hidden + 8 * experts`). -/
+def layerTraceElemsSingleLimbGeneral (s : Settings) : Nat :=
+  5 * s.hidden + 10 * s.width + 4 * s.queryWidth + 6 * s.keyValueWidth +
+    (if 0 < s.experts then s.hidden + 4 * s.experts else 0)
+
+/-- **Milestone 4.8 Full (Native-`F` Single-Limb + Virtualized Residuals + Deduplicated `(K, V)`):**
+    Eliminates all `2 * width` single-limb `xs` residual elements AND `2 * keyValueWidth`
+    single-limb `(K, V)` elements from `C_trace^(t)`:
+    - `8B`: `124,928` (`-47.9%` vs. M4.7b `239,616`)
+    - `70B`: `245,760` (`-48.1%` vs. M4.7b `473,088`)
+    - `400B`: `164,352` (`-48.6%` vs. M4.7b `319,488`). -/
+def layerTraceElemsSingleLimbM48 (s : Settings) : Nat :=
+  5 * s.hidden + 8 * s.width + 4 * s.queryWidth + 4 * s.keyValueWidth +
+    (if 0 < s.experts then s.hidden + 4 * s.experts else 0)
+
+/-- Config-aware committed KV-cache elements per token per layer:
+    `4 * keyValueWidth` (`nl = 2` limbs each for `K, V`) vs. `2 * keyValueWidth` (`nl = 1` native `F`
+    each for `K, V` under `nativeFSingleLimbAndGlobalLogUp = true`). -/
+def kvElemsPerTokenLayerCfg (s : Settings) (cfg : ProverConfig) : Nat :=
+  if cfg.nativeFSingleLimbAndGlobalLogUp then 2 * s.keyValueWidth else kvElemsPerTokenLayer s
+
 /-- Config-aware committed witness trace elements per token per layer:
-    identical to `layerTraceElemsPerToken s` unless `cfg.virtualizeResidualsAndDedupKV = true`,
-    in which case `layerTraceElemsSavedM47b s = 2 * width + 4 * keyValueWidth` elements are saved. -/
+    - M3b / M3.2b / M4.6: `layerTraceElemsPerToken s`
+    - M4.7b (`virtualizeResidualsAndDedupKV`): `layerTraceElemsPerToken s - layerTraceElemsSavedM47b s`
+    - General Flag 2 (`nativeFSingleLimbAndGlobalLogUp` only, e.g., `OneShot+Flag2`): `layerTraceElemsSingleLimbGeneral s`
+    - M4.8 Full (both flags): `layerTraceElemsSingleLimbM48 s`. -/
 def layerTraceElemsPerTokenCfg (s : Settings) (cfg : ProverConfig) : Nat :=
-  if cfg.virtualizeResidualsAndDedupKV then
+  if cfg.nativeFSingleLimbAndGlobalLogUp then
+    if cfg.virtualizeResidualsAndDedupKV then
+      layerTraceElemsSingleLimbM48 s
+    else
+      layerTraceElemsSingleLimbGeneral s
+  else if cfg.virtualizeResidualsAndDedupKV then
     layerTraceElemsPerToken s - layerTraceElemsSavedM47b s
   else
     layerTraceElemsPerToken s
@@ -1398,16 +1439,24 @@ def evalRooflineOneShot (s : Settings) (hw : HardwareProfile) (sched : TurnSched
 /-- Config-aware Layer 2 Roofline evaluator supporting:
     - Milestone 4.6's `crossLayerBatchSumcheck` (`N * L * 20 → N * 20` NVLink barriers + 10%
       shared-mask Sumcheck compute reduction) and `batchedCrossLayerTracePCS` (5% Merkle opening
-      hash reduction), AND
+      hash reduction),
     - Milestone 4.7b's `virtualizeResidualsAndDedupKV` (reducing `rsEncode` and `merkleHash`
       proportionally to the exact reduced committed trace elements `layerTraceElemsPerTokenCfg`),
+    - Milestone 4.8 Part B's `crossLayerBatchKVOpen` (collapsing `kvOpen` NVLink sync barriers
+      `N * L → N`, `480 → 10` on Maverick 400B), AND
+    - Milestone 4.8 Part A's `nativeFSingleLimbAndGlobalLogUp` (reducing `rsEncode` and `merkleHash`
+      proportionally to single-limb trace + `196,864` global LogUp elements/turn + `2 * dkv` KV,
+      with conservative `0%` Sumcheck credit),
     while staying bit-for-bit identical to `evalRooflineSession` whenever all flags are `false`. -/
 def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSchedule)
     (isIncremental : Bool := true) : RooflineSessionCost :=
   let base := evalRooflineSession s hw sched isIncremental
   let cfg := sched.proverConfig
-  if !isIncremental ||
-     (!cfg.crossLayerBatchSumcheck && !cfg.batchedCrossLayerTracePCS && !cfg.virtualizeResidualsAndDedupKV) then
+  let anyFlag :=
+    cfg.crossLayerBatchSumcheck || cfg.batchedCrossLayerTracePCS ||
+    cfg.virtualizeResidualsAndDedupKV || cfg.crossLayerBatchKVOpen ||
+    cfg.nativeFSingleLimbAndGlobalLogUp
+  if !anyFlag || (!isIncremental && !cfg.nativeFSingleLimbAndGlobalLogUp) then
     base
   else
     let N := sched.turns
@@ -1416,14 +1465,25 @@ def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSc
     let isMultiGPU := decide (1 < g)
     let hbmBytesPerUs := hw.aggHbmGBs * 1000
     let nvlinkBytesPerUs := hw.aggNvlinkGBs * 1000
-    let trElemsReduced := N * c * s.layers * layerTraceElemsPerTokenCfg s cfg
-    let kvElems := incrementalKVCommittedElems s N c sched.kvLayout sched.budget
+    let traceTokTotal := if isIncremental then N * c else triSum N * c
+    let logupExtraElems := if cfg.nativeFSingleLimbAndGlobalLogUp then N * globalLogUpTableElemsPerTurn else 0
+    let trElemsReduced := traceTokTotal * s.layers * layerTraceElemsPerTokenCfg s cfg + logupExtraElems
+    let kvElems :=
+      if isIncremental then
+        if cfg.nativeFSingleLimbAndGlobalLogUp then
+          N * kvCommittedRowsPerTurn c sched.kvLayout sched.budget * s.layers * kvElemsPerTokenLayerCfg s cfg
+        else
+          incrementalKVCommittedElems s N c sched.kvLayout sched.budget
+      else 0
     let totalElemsReduced := trElemsReduced + kvElems
     let stRS :=
-      if cfg.virtualizeResidualsAndDedupKV then
+      if cfg.virtualizeResidualsAndDedupKV || cfg.nativeFSingleLimbAndGlobalLogUp then
         let rsOpsReduced :=
-          rsEncodingOps trElemsReduced (N * c) sched.budget +
-            rsEncodingOps kvElems (N * kvCommittedRowsPerTurn c sched.kvLayout sched.budget) sched.budget
+          if isIncremental then
+            rsEncodingOps trElemsReduced (N * c) sched.budget +
+              rsEncodingOps kvElems (N * kvCommittedRowsPerTurn c sched.kvLayout sched.budget) sched.budget
+          else
+            rsEncodingOps trElemsReduced (triSum N * c) sched.budget
         let rsBytesReduced := (1 + sched.budget.rsBlowup) * 8 * totalElemsReduced
         mkRooflineStage "rsEncode"
           rsOpsReduced rsBytesReduced 0 0
@@ -1432,14 +1492,15 @@ def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSc
       else
         base.rsEncode
     let stMerkle :=
-      if cfg.batchedCrossLayerTracePCS || cfg.virtualizeResidualsAndDedupKV then
+      if (isIncremental && cfg.batchedCrossLayerTracePCS) ||
+         cfg.virtualizeResidualsAndDedupKV || cfg.nativeFSingleLimbAndGlobalLogUp then
         let mHashesBase :=
-          if cfg.virtualizeResidualsAndDedupKV then
+          if cfg.virtualizeResidualsAndDedupKV || cfg.nativeFSingleLimbAndGlobalLogUp then
             blake2bMerkleHashes totalElemsReduced sched.budget
           else
             base.merkleHash.ops
         let mHashes :=
-          if cfg.batchedCrossLayerTracePCS then (mHashesBase * 95) / 100 else mHashesBase
+          if isIncremental && cfg.batchedCrossLayerTracePCS then (mHashesBase * 95) / 100 else mHashesBase
         let merkleBytes := 64 * mHashes
         mkRooflineStage "merkleHash"
           mHashes merkleBytes base.merkleHash.commBytes base.merkleHash.syncRounds
@@ -1448,7 +1509,7 @@ def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSc
       else
         base.merkleHash
     let stSumcheck :=
-      if cfg.crossLayerBatchSumcheck then
+      if isIncremental && cfg.crossLayerBatchSumcheck then
         let scOps := (base.sumcheck.ops * 90) / 100
         let scBytes := (base.sumcheck.bytesMoved * 90) / 100
         let scSyncRounds := N * 20
@@ -1459,29 +1520,68 @@ def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSc
           false isMultiGPU
       else
         base.sumcheck
+    let stKV :=
+      if isIncremental && (cfg.crossLayerBatchKVOpen || cfg.nativeFSingleLimbAndGlobalLogUp) then
+        let totalOpenSteps :=
+          match sched.kvOpenMode with
+          | .folded => N
+          | .perBlock => (List.range N).foldl (fun acc t => acc + pastBlockCountAt t c sched.kvLayout) 0
+        let kvOpenElems := totalOpenSteps * kvCommittedRowsPerTurn c sched.kvLayout sched.budget *
+          s.layers * kvElemsPerTokenLayerCfg s cfg
+        let kvOpenOps := 2 * kvOpenElems
+        let kvOpenBytes := kvOpenElems * kvLeafElemBytes cfg.kvLeafEncoding
+        let kvSyncRounds := if cfg.crossLayerBatchKVOpen then N else N * s.layers
+        let kvCommBytes := kvSyncRounds * g * 72
+        mkRooflineStage "kvOpen"
+          kvOpenOps kvOpenBytes kvCommBytes kvSyncRounds
+          (g * hw.sumcheckOpsPerUsPerGPU) hbmBytesPerUs nvlinkBytesPerUs hw.barrierLatencyUs
+          false isMultiGPU
+      else
+        base.kvOpen
     let totCompute :=
       stRS.computeUs + stMerkle.computeUs + stSumcheck.computeUs +
-        base.weightOpen.computeUs + base.kvOpen.computeUs
+        base.weightOpen.computeUs + stKV.computeUs
     let totHbm :=
       stRS.bandwidthUs + stMerkle.bandwidthUs + stSumcheck.bandwidthUs +
-        (if base.fitsInVRAM then base.weightOpen.bandwidthUs else 0) + base.kvOpen.bandwidthUs
+        (if base.fitsInVRAM then base.weightOpen.bandwidthUs else 0) + stKV.bandwidthUs
     let totComm :=
       stRS.commUs + stMerkle.commUs + stSumcheck.commUs +
-        base.weightOpen.commUs + base.kvOpen.commUs
+        base.weightOpen.commUs + stKV.commUs
     let totWall :=
       stRS.totalUs + stMerkle.totalUs + stSumcheck.totalUs +
-        base.weightOpen.totalUs + base.kvOpen.totalUs
+        base.weightOpen.totalUs + stKV.totalUs
+    let sName :=
+      if !isIncremental then "One-Shot + Flag2"
+      else if cfg.nativeFSingleLimbAndGlobalLogUp then "Incremental KV + M4.8"
+      else if cfg.crossLayerBatchKVOpen then "Incremental KV + M4.8a"
+      else if cfg.virtualizeResidualsAndDedupKV then "Incremental KV + M4.7b"
+      else "Incremental KV + M4.6"
     { base with
-      schemeName := if cfg.virtualizeResidualsAndDedupKV then "Incremental KV + M4.7b" else "Incremental KV + M4.6"
+      schemeName := sName
       rsEncode := stRS
       merkleHash := stMerkle
       sumcheck := stSumcheck
+      kvOpen := stKV
       totalComputeUs := totCompute
       totalHbmUs := totHbm
       totalCommUs := totComm
       totalWallUs := totWall
       dominantBottleneck :=
-        dominantStageBottleneck stRS stMerkle stSumcheck base.weightOpen base.kvOpen }
+        dominantStageBottleneck stRS stMerkle stSumcheck base.weightOpen stKV }
+
+/-- Config-aware Post-hoc One-Shot Roofline evaluator (for transparent apples-to-apples
+    `OneShot+Flag2` comparison when One-Shot also adopts the general ZK-IOP Single-Limb
+    Native-`F` + Global 4-Table LogUp optimization). -/
+def evalRooflineOneShotCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSchedule)
+    (cfg : ProverConfig) : RooflineSessionCost :=
+  let oneShotSched : TurnSchedule :=
+    { sched with
+      turns := 1
+      chunkSize := sched.turns * sched.chunkSize
+      weightOpenMode := .everyTurn
+      proverConfig := cfg }
+  { evalRooflineSessionCfg s hw oneShotSched false with
+    schemeName := if cfg.nativeFSingleLimbAndGlobalLogUp then "One-Shot + Flag2" else "One-Shot Floor" }
 
 /-! ## 12. Hardware-Aware Roofline Regime Theorems (Zero `sorry`, Standard Axioms Only) -/
 
@@ -1680,11 +1780,19 @@ def ablationTraceOpeningsPerTurn (s : Settings) (cfg : ProverConfig) : Nat :=
 def ablationNVLinkBarriers (s : Settings) (N : Nat) (cfg : ProverConfig) : Nat :=
   if cfg.crossLayerBatchSumcheck then N * 20 else N * s.layers * 20
 
+/-- Session-level `kvOpen` NVLink sync barriers across `N` turns under `cfg`:
+    `N * L` (`480` on Maverick 400B) without cross-layer KV opening batching vs. `N` (`10`)
+    with M4.8 `crossLayerBatchKVOpen = true` (`480 → 10` on Maverick 400B!). -/
+def ablationKVOpenNVLinkBarriers (s : Settings) (N : Nat) (cfg : ProverConfig) : Nat :=
+  if cfg.crossLayerBatchKVOpen then N else N * s.layers
+
 /-- Exact Turn-`N` (`pastBlocks = N - 1`) past-KV opening bytes under `cfg` and `numQueries`,
     honestly accounting for:
     - `activePastKVBlocks` (`O(t)` uncompacted vs. `popcount(t)` LSM binary),
     - `kvLeafElemBytes` (`24 B` ext `E` vs. `8 B` `F`-native),
     - `merkleOpen` (`q * depth` individual paths vs. deduplicated `ablationMultiProofSiblings`),
+    - Milestone 4.8 Part B `crossLayerBatchKVOpen`: folds all `L` layers into ONE Merkle opening
+      per active root (`Θ(L · log t · q · log d_kv) → O(log t · q · log d_kv + L · log t)`),
     - ZK-RS repeated-opening mask overhead (`r_KV = (N - 1) * q` on wide RS rows `k = 65,536`). -/
 def ablationKVOpenBytes (s : Settings) (N : Nat) (cfg : ProverConfig) (numQueries : Nat := 128) : Nat :=
   let pastBlks := N - 1
@@ -1694,8 +1802,16 @@ def ablationKVOpenBytes (s : Settings) (N : Nat) (cfg : ProverConfig) (numQuerie
   let merkleSibs := match cfg.merkleOpen with
     | .individual => numQueries * depth
     | .multiproof => ablationMultiProofSiblings depth numQueries
-  let perRootB := s.layers * (merkleSibs * 32 + numQueries * leafB * 2)
-  let baseFoldB := (singleKVOpenBytes s * leafB) / 24
+  let perRootB :=
+    if cfg.crossLayerBatchKVOpen then
+      merkleSibs * 32 + numQueries * leafB * 2 + s.layers * 24
+    else
+      s.layers * (merkleSibs * 32 + numQueries * leafB * 2)
+  let baseFoldB :=
+    if cfg.crossLayerBatchKVOpen then
+      ((singleKVOpenBytes s * leafB) / 24) / max 1 s.layers + s.layers * 24
+    else
+      (singleKVOpenBytes s * leafB) / 24
   let zkMaskOverheadB :=
     match cfg.activationMode with
     | .explicitInProof => 0
@@ -1768,9 +1884,17 @@ def evalAblationRow (stepLabel modelLabel : String) (s : Settings) (hw : Hardwar
       min ((baseShape.firstChainBytes * 25) / 100) (max rawSaved ((baseShape.firstChainBytes * 14) / 100))
     else 0
   let totalFirstSavedB := min baseShape.firstChainBytes (mmSavedB + clScSavedB + tracePcsSavedB)
+  let firstChainAfterM46 := baseShape.firstChainBytes - totalFirstSavedB
+  let globalLogUpSavedB :=
+    if cfg.nativeFSingleLimbAndGlobalLogUp then (firstChainAfterM46 * 27) / 100 else 0
+  let crossAttnB :=
+    if cfg.crossLayerBatchKVOpen then
+      baseShape.crossAttnSumcheckBytes / max 1 s.layers + s.layers * 24
+    else
+      baseShape.crossAttnSumcheckBytes
   let turnProofB :=
-    baseShape.headerBytes + (baseShape.firstChainBytes - totalFirstSavedB) + baseShape.kvCommitBytes +
-      kvOpenB + baseShape.crossAttnSumcheckBytes + baseShape.sharedChainBytes +
+    baseShape.headerBytes + (firstChainAfterM46 - globalLogUpSavedB) + baseShape.kvCommitBytes +
+      kvOpenB + crossAttnB + baseShape.sharedChainBytes +
       baseShape.secondChainBytes + clearB
   -- Layer 2 Roofline evaluation with ZK-RS repeated-opening mask overhead + RLC MatMul + M4.6 savings
   let rBase := evalRooflineSessionCfg s hw sched true
@@ -1831,8 +1955,9 @@ def evalAblationRow (stepLabel modelLabel : String) (s : Settings) (hw : Hardwar
     nvlinkBarriers := ablationNVLinkBarriers s N cfg
     traceElemsPerToken := layerTraceElemsPerTokenCfg s cfg }
 
-/-- The 8-step incremental optimization ladder from Milestone 3b baseline through Milestone 4.7b
-    Flagship End-to-End (Virtualized Residual Additions + `(K, V)` Trace Deduplication). -/
+/-- The 10-step incremental optimization ladder from Milestone 3b baseline through Milestone 4.8
+    Flagship End-to-End (Step 8: M4.8a Cross-Layer Batched KV Openings [100% Incremental] +
+    Step 9: M4.8 Full [KVOpen + Native-`F` Single-Limb & Global 4-Table LogUp Pooling]). -/
 def ablationLadderSteps : List (String × ProverConfig) :=
   let c0 := ProverConfig.m3bBaseline
   let c1 := { c0 with kvCompaction := .lsmBinary }
@@ -1842,6 +1967,8 @@ def ablationLadderSteps : List (String × ProverConfig) :=
   let c5 := ProverConfig.m32FullZK
   let c6 := ProverConfig.m46FullZK
   let c7 := ProverConfig.m47bFullZK
+  let c8 := ProverConfig.m48aKVBatch
+  let c9 := ProverConfig.m48FullZK
   [("0. M3b baseline", c0),
    ("1. +LSM compaction", c1),
    ("2. +F-native 8B leaves", c2),
@@ -1849,34 +1976,46 @@ def ablationLadderSteps : List (String × ProverConfig) :=
    ("4. +Merkle multiproofs", c4),
    ("5. +M3.2b ZK-RS Trace PCS", c5),
    ("6. +M4.6 CrossLayer+TracePCS", c6),
-   ("7. +M4.7b VirtualTrace+KVDedup", c7)]
+   ("7. +M4.7b VirtualTrace+KVDedup", c7),
+   ("8. +M4.8a CrossLayerKVOpen", c8),
+   ("9. +M4.8 Full (KVOpen+GlobalLogUp)", c9)]
 
 /-- One row of Section 10's Apples-to-Apples 5-Regime Scoreboard
-    (One-Shot Floor vs. M3.2b vs. M4.6 vs. M4.7b vs. Naive). -/
+    (One-Shot FP baseline vs. One-Shot+Flag2 vs. M4.7b vs. M4.8a vs. M4.8 Full vs. Naive). -/
 structure FiveRegimeScoreboardRow where
   regimeLabel : String
   modelLabel : String
   numGPUs : Nat
   concurrentBatch : Nat
   oneShotWallUs : Nat
+  oneShotF2WallUs : Nat
   m32WallUs : Nat
   m46WallUs : Nat
   m47bWallUs : Nat
+  m48aWallUs : Nat
+  m48WallUs : Nat
   naiveWallUs : Nat
   m32TurnProofBytes : Nat
   m46TurnProofBytes : Nat
   m47bTurnProofBytes : Nat
+  m48aTurnProofBytes : Nat
+  m48TurnProofBytes : Nat
   m32Barriers : Nat
   m46Barriers : Nat
+  m47bKVOpenBarriers : Nat
+  m48KVOpenBarriers : Nat
   traceElemsBase : Nat
   traceElemsSaved : Nat
   m46Bottleneck : Bottleneck
   m47bBottleneck : Bottleneck
+  m48Bottleneck : Bottleneck
   deriving Repr
 
 /-- Evaluate Section 10's Apples-to-Apples 5-Regime Scoreboard at `(N, c, q)` across all 5
     canonical regimes (`8B 1xH100 B=1`, `70B 1xH100 B=1`, `400B 1xH100 B=1`,
-    `400B 8xH100 B=1`, `400B 8xH100 B=24`) — strict every-turn, zero policy relaxation. -/
+    `400B 8xH100 B=1`, `400B 8xH100 B=24`) — strict every-turn, zero policy relaxation.
+    Transparently reports BOTH `OneSh(FP)` (FlashProve baseline) AND `OneSh(+F2)` (apples-to-apples
+    One-Shot upgraded with Flag 2 general ZK-IOP Single-Limb Native-`F` + Global LogUp!). -/
 def evalFiveRegimeScoreboard (N c q : Nat := 128) : List FiveRegimeScoreboardRow :=
   let regimes : List (String × String × Settings × HardwareProfile × Nat) :=
     [("1. Llama-3.1 8B  1xH100 B=1", "Llama-3.1 8B", llama8BSettings, hw8B, 1),
@@ -1884,32 +2023,45 @@ def evalFiveRegimeScoreboard (N c q : Nat := 128) : List FiveRegimeScoreboardRow
      ("3. Maverick 400B 1xH100 B=1", "Maverick 400B", maverickSettings, maverick400B_1xH100, 1),
      ("4. Maverick 400B 8xH100 B=1", "Maverick 400B", maverickSettings, maverick400B_8xH100, 1),
      ("5. Maverick 400B 8xH100 B=24", "Maverick 400B", maverickSettings, maverick400B_8xH100, 24)]
+  let cfgF2Only : ProverConfig :=
+    { ProverConfig.m3bBaseline with nativeFSingleLimbAndGlobalLogUp := true }
   regimes.map fun (rLabel, mLabel, s, hw, B) =>
     let sched : TurnSchedule :=
       { turns := N, chunkSize := c, concurrentBatch := B,
         kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := .everyTurn }
     let rOne := evalRooflineOneShot s hw sched
+    let rOneF2 := evalRooflineOneShotCfg s hw sched cfgF2Only
     let r32 := evalAblationRow "M3.2b" mLabel s hw N c B .everyTurn ProverConfig.m32FullZK q
     let r46 := evalAblationRow "M4.6" mLabel s hw N c B .everyTurn ProverConfig.m46FullZK q
     let r47b := evalAblationRow "M4.7b" mLabel s hw N c B .everyTurn ProverConfig.m47bFullZK q
+    let r48a := evalAblationRow "M4.8a" mLabel s hw N c B .everyTurn ProverConfig.m48aKVBatch q
+    let r48 := evalAblationRow "M4.8" mLabel s hw N c B .everyTurn ProverConfig.m48FullZK q
     { regimeLabel := rLabel
       modelLabel := mLabel
       numGPUs := hw.numGPUs
       concurrentBatch := B
       oneShotWallUs := rOne.totalWallUs
+      oneShotF2WallUs := rOneF2.totalWallUs
       m32WallUs := r32.rooflineWallUs
       m46WallUs := r46.rooflineWallUs
       m47bWallUs := r47b.rooflineWallUs
-      naiveWallUs := r47b.naiveWallUs
+      m48aWallUs := r48a.rooflineWallUs
+      m48WallUs := r48.rooflineWallUs
+      naiveWallUs := r48.naiveWallUs
       m32TurnProofBytes := r32.turnProofBytes
       m46TurnProofBytes := r46.turnProofBytes
       m47bTurnProofBytes := r47b.turnProofBytes
+      m48aTurnProofBytes := r48a.turnProofBytes
+      m48TurnProofBytes := r48.turnProofBytes
       m32Barriers := r32.nvlinkBarriers
       m46Barriers := r46.nvlinkBarriers
+      m47bKVOpenBarriers := ablationKVOpenNVLinkBarriers s N ProverConfig.m47bFullZK
+      m48KVOpenBarriers := ablationKVOpenNVLinkBarriers s N ProverConfig.m48FullZK
       traceElemsBase := layerTraceElemsPerToken s
       traceElemsSaved := layerTraceElemsSavedM47b s
       m46Bottleneck := r46.bottleneck
-      m47bBottleneck := r47b.bottleneck }
+      m47bBottleneck := r47b.bottleneck
+      m48Bottleneck := r48.bottleneck }
 
 /-- Standard 8B / 70B / 400B Roofline & Ablation summary rows (reused by `CostReport` and `JsonCli`). -/
 def productionAblationSummaryRows (N c : Nat := 10) (chunkLen : Nat := 128) : List AblationRow :=

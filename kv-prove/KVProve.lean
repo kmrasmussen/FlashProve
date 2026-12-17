@@ -28,6 +28,7 @@ import KVProve.CrossLayerBatch
 import KVProve.M46CostProofs
 import KVProve.M47aCostProofs
 import KVProve.M47bCostProofs
+import KVProve.M48CostProofs
 import KVProve.LSMReblind
 import KVProve.BarrierBatch
 import KVProve.CoDesignModel

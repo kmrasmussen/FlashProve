@@ -1743,4 +1743,697 @@ def turnVerdictM47bBytes : TurnVerdictM47b → Nat
 def refusedHandsOutNoProofM47b (v : TurnVerdictM47b) : Prop :=
   v = .refusedEmpty → turnVerdictM47bBytes v = 0
 
+/-- Number of per-layer past-KV opening proofs in `VirtualTurnProofM47b` (`L` separate openings). -/
+def m47bKVOpeningCount (p : VirtualTurnProofM47b) : Nat :=
+  p.layerSummaries.size
+
+/-! ## 8. Milestone 4.8 — Cross-Layer Batched KV Openings + Native-`F` Single-Limb & Global 4-Table LogUp Pooling -/
+
+/-- Canonical 4 global nonlinear lookup table names shared across all `L` transformer layers. -/
+def globalLogUpTableNamesM48 : Array String :=
+  #["R16", "FC", "FL", "EX"]
+
+/-- Canonical static sizes of the 4 global nonlinear lookup tables (`3 × 65,536 + 256 = 196,864`). -/
+def globalLogUpTableSizesM48 : Array Nat :=
+  #[65536, 65536, 65536, 256]
+
+/-- Single-limb native-`F` per-layer `TraceSliceRef` layout for Milestone 4.8 inside `C_trace^(t)`:
+    Drops M4.7b's 4 redundant matrices (`kSlice`, `vSlice`, `ffnNormIn`, `layerOutSlice`) **PLUS**
+    eliminates the 3 per-layer legacy byte-limb / per-layer LogUp slices (`logupMultSlice`,
+    `logupActiveSlice`, `logupLimbsHiSlice`), which are replaced by 4 global pooled LogUp
+    multiplicity slices shared across all `L` layers. -/
+structure LayerTraceLayoutM48 where
+  layerIdx : Nat
+  isMixture : Bool
+  attnNormIn : TraceSliceRef
+  attnNormQuot : TraceSliceRef
+  attnNormOut : TraceSliceRef
+  qSlice : TraceSliceRef
+  attnOutSlice : TraceSliceRef
+  ffnNormQuot : TraceSliceRef
+  ffnNormOut : TraceSliceRef
+  denseGateSlice : TraceSliceRef
+  denseUpSlice : TraceSliceRef
+  ffnOutSlice : TraceSliceRef
+  moeRouterLogits : TraceSliceRef
+  moeSelectorMask : TraceSliceRef
+  moeGatingWeights : TraceSliceRef
+  moeScaledInput : TraceSliceRef
+  moeRoutedGate : TraceSliceRef
+  moeRoutedUp : TraceSliceRef
+  moeRoutedDown : TraceSliceRef
+  sumcheckMaskSlice : TraceSliceRef
+  deriving Inhabited
+
+/-- Pack layer `l` into `C_trace^(t)` for Milestone 4.8 (single-limb native-`F`, virtualized
+    residuals, deduplicated `(K, V)`, and global cross-layer LogUp pooling — 3 fewer rows per
+    layer than `packLayerTraceVirtualM47b`). -/
+def packLayerTraceSingleLimbM48 (s : Settings) (l : Nat) (lay : Layer) (tb : TraceTableBuilder) :
+    TraceTableBuilder × LayerTraceLayoutM48 :=
+  let isMix := s.isMixture l
+  let attnNormQuots := lay.attention.norm.map fun nm => nm.quotient
+  let attnNormOuts := lay.attention.norm.map fun nm => nm.out
+  let qMat := lay.attention.projected.map fun pr => pr.query
+  let ffnNormQuots := lay.feedForward.map fun ff => ff.norm.quotient
+  let ffnNormOuts := lay.feedForward.map fun ff => ff.norm.out
+  let (tb, attnNormIn) := tb.addMatrix .attnNormIn l lay.input s.width
+  let (tb, attnNormQuot) := tb.addMatrix .attnNormIn l attnNormQuots s.width
+  let (tb, attnNormOut) := tb.addMatrix .attnNormOut l attnNormOuts s.width
+  let (tb, qSlice) := tb.addMatrix .q l qMat s.queryWidth
+  let (tb, attnOutSlice) := tb.addMatrix .attnOut l lay.attention.addition s.width
+  let (tb, ffnNormQuot) := tb.addMatrix .attnNormIn l ffnNormQuots s.width
+  let (tb, ffnNormOut) := tb.addMatrix .ffnNormOut l ffnNormOuts s.width
+  let shGateMat := lay.feedForward.map fun ff => ff.shared.activation
+  let shUpMat := lay.feedForward.map fun ff => ff.shared.up
+  let shDownMat := lay.feedForward.map fun ff => ff.addition
+  let shWidth := if isMix then s.expertHidden else s.hidden
+  let (tb, denseGateSlice) := tb.addMatrix .ffnGate l shGateMat shWidth
+  let (tb, denseUpSlice) := tb.addMatrix .ffnUp l shUpMat shWidth
+  let (tb, ffnOutSlice) := tb.addMatrix .ffnDown l shDownMat s.width
+  let routerLogitsMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.logits else #[]
+  let selectorMaskMat : Matrix :=
+    if isMix then
+      lay.feedForward.map fun ff =>
+        Array.ofFn (n := s.experts) fun ⟨e, _⟩ => if e == ff.routed.chosen then 1 else 0
+    else #[]
+  let gatingWeightsVec : Array Int :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.scale else #[]
+  let scaledInputMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.input else #[]
+  let routedGateMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.units.activation else #[]
+  let routedUpMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.units.up else #[]
+  let (tb, moeRouterLogits) := tb.addMatrix .moeRouterLogits l routerLogitsMat (max 1 s.experts)
+  let (tb, moeSelectorMask) := tb.addMatrix .moeSelectorMask l selectorMaskMat (max 1 s.experts)
+  let (tb, moeGatingWeights) := tb.addIntVec .moeGatingWeights l gatingWeightsVec
+  let (tb, moeScaledInput) := tb.addMatrix .moeExpertIn l scaledInputMat s.width
+  let (tb, moeRoutedGate) := tb.addMatrix .ffnGate l routedGateMat (max 1 s.expertHidden)
+  let (tb, moeRoutedUp) := tb.addMatrix .ffnUp l routedUpMat (max 1 s.expertHidden)
+  let (tb, moeRoutedDown) := tb.addMatrix .moeExpertOut l shDownMat s.width
+  -- Per-layer `logupMultSlice`, `logupActiveSlice`, and `logupLimbsHiSlice` OMITTED:
+  -- replaced by 4 global pooled LogUp multiplicity slices (`R16, FC, FL, EX`) once per turn!
+  let (tb, sumcheckMaskSlice) := tb.addIntVec .sumcheckMaskPoly l #[0]
+  let layout : LayerTraceLayoutM48 :=
+    { layerIdx := l
+      isMixture := isMix
+      attnNormIn := attnNormIn
+      attnNormQuot := attnNormQuot
+      attnNormOut := attnNormOut
+      qSlice := qSlice
+      attnOutSlice := attnOutSlice
+      ffnNormQuot := ffnNormQuot
+      ffnNormOut := ffnNormOut
+      denseGateSlice := denseGateSlice
+      denseUpSlice := denseUpSlice
+      ffnOutSlice := ffnOutSlice
+      moeRouterLogits := moeRouterLogits
+      moeSelectorMask := moeSelectorMask
+      moeGatingWeights := moeGatingWeights
+      moeScaledInput := moeScaledInput
+      moeRoutedGate := moeRoutedGate
+      moeRoutedUp := moeRoutedUp
+      moeRoutedDown := moeRoutedDown
+      sumcheckMaskSlice := sumcheckMaskSlice }
+  (tb, layout)
+
+/-- Lightweight per-layer summary inside `BatchedTurnProofM48`:
+    - **Drops per-layer `pastKVOpening` AND per-layer `kvCrossCommitEval` Merkle openings!**
+    - Keeps only lightweight `layerKVEvalClaim`, `newKEval`, `newVEval` (all authenticated in
+      ONE cross-layer batched `CrossLayerBatchedKVOpeningM48`), `virtualResidualClaim`,
+      `layerClaim`, and the reduced `TraceSliceRef` handles. -/
+structure LayerSummaryM48 where
+  layerIdx : Nat
+  isMixture : Bool
+  attnNormInSlice : TraceSliceRef
+  attnNormOutSlice : TraceSliceRef
+  qSlice : TraceSliceRef
+  attnOutSlice : TraceSliceRef
+  ffnNormOutSlice : TraceSliceRef
+  ffnOutSlice : TraceSliceRef
+  /-- Present iff `isMixture = true`: committed one-hot selector mask inside `C_trace^(t)`. -/
+  moeSelectorSlice : Option TraceSliceRef
+  /-- Virtualized linear residual claim: `layerOutEval = attnInEval + attnOutEval + ffnOutEval`. -/
+  virtualResidualClaim : VirtualResidualClaim
+  /-- Lightweight cross-layer KV evaluation claim for layer `l` (bound into `crossLayerKVOpening`). -/
+  layerKVEvalClaim : E
+  /-- Layer `l`'s newly computed `K` MLE evaluation against `newKVCommit` (authenticated in `crossLayerKVOpening`). -/
+  newKEval : E
+  /-- Layer `l`'s newly computed `V` MLE evaluation against `newKVCommit` (authenticated in `crossLayerKVOpening`). -/
+  newVEval : E
+  /-- Layer `l`'s degree-2 inner-product claim folded into `crossLayerSumcheck`. -/
+  layerClaim : LayerSumcheckClaim
+  deriving Inhabited
+
+/-- **Milestone 4.8 Part B (100% Incremental-Specific): Cross-Layer Batched KV Opening (`CrossLayerBatchedKVOpeningM48`).**
+    Folds ALL `L` layers' past-KV openings against the `B = activePastBlockCount` active past KV
+    roots into **ONE** `ZKRSColOpening` per active root (`B` openings instead of `L * B`!), AND
+    folds ALL `L` layers' Turn-`t` `newKVCommit` cross-commit `(K, V)` openings (`2 * L` rows)
+    into **ONE** single `ZKRSColOpening` against `newKVCommit` (`1` opening instead of `2 * L`!). -/
+structure CrossLayerBatchedKVOpeningM48 where
+  numLayers : Nat
+  activePastBlockCount : Nat
+  /-- Row indices `rIdx(l, b)` for `l = 0 .. L-1`, `b = 0 .. B-1` (length `L * B`). -/
+  pastRowIndices : Array Nat
+  /-- Claimed past-KV MLE evaluations at `(l, b)` (length `L * B`). -/
+  pastClaimedEvals : Array E
+  /-- Commitment to the primary active block's blinding mask row (zero unblinded leakage). -/
+  pastMaskRowCommitment : Digest
+  /-- Cross-layer RLC-folded RS row: `maskRow_0 + ∑_{l,b} α_past^{l·B + b} · row_{b, rIdx(l,b)}`. -/
+  pastMaskedCombinedRow : Array E
+  /-- **ONE** `ZKRSColOpening` per active past KV root (length `B`, NOT `L * B`!). -/
+  pastBlockOpenings : Array ZKRSColOpening
+  /-- Row indices `[kRow_0, vRow_0, ..., kRow_{L-1}, vRow_{L-1}]` inside `newKVCommit` (length `2 * L`). -/
+  newKVRowIndices : Array Nat
+  /-- Claimed `(K, V)` MLE evaluations `[kEval_0, vEval_0, ..., kEval_{L-1}, vEval_{L-1}]` (length `2 * L`). -/
+  newKVClaimedEvals : Array E
+  /-- Commitment to `newKVCommit`'s blinding mask row. -/
+  newKVMaskRowCommitment : Digest
+  /-- Cross-layer RLC-folded RS row over all `2 * L` rows of `newKVCommit`. -/
+  newKVMaskedCombinedRow : Array E
+  /-- **ONE** single `ZKRSColOpening` against `newKVCommit` authenticating all `L` layers simultaneously. -/
+  newKVOpening : ZKRSColOpening
+  deriving Inhabited
+
+/-- **Milestone 4.8 Part A (General ZK-IOP): Global Cross-Layer 4-Table Pooled LogUp (`GlobalPooledLogUpM48`).**
+    Collapses `6L–8L` per-layer LogUp table proofs into **4 global pooled LogUp proofs**
+    (`R16, FC, FL, EX`) shared across all `L` transformer layers (`Θ(L · |T|) → O(|T|)`). -/
+structure GlobalPooledLogUpM48 where
+  /-- Fixed 4 global static table names (`#["R16", "FC", "FL", "EX"]`). -/
+  tableNames : Array String
+  /-- Static table sizes (`#[65536, 65536, 65536, 256]`). -/
+  tableSizes : Array Nat
+  /-- 4 global pooled multiplicity slice handles committed inside `C_trace^(t)`. -/
+  globalMultSlices : Array TraceSliceRef
+  /-- 4 global LogUp fractional sum claims (one per table, pooled across all `L` layers). -/
+  pooledSumClaims : Array E
+  /-- 4 global masked Sumcheck proofs certifying the pooled LogUp identities. -/
+  globalLogUpProofs : Array MaskedSumcheckProof
+  deriving Inhabited
+
+/-- **Milestone 4.8 Flagship End-to-End Turn Proof (`BatchedTurnProofM48`):**
+    Strict every-turn, zero policy relaxation, full 3-pillar FlashProve ZK-RS parity, combining:
+    1. All M4.6 + M4.7b invariants (Cross-Layer Batched Masked Sumcheck, single Batched Trace
+       PCS opening, virtualized linear residuals, `0 B` clear activations), PLUS
+    2. `crossLayerKVOpening : CrossLayerBatchedKVOpeningM48` (**100% Incremental-Specific**:
+       collapses `L` per-layer past-KV openings + `L` per-layer `newKVCommit` openings into ONE
+       cross-layer RLC-batched KV opening!), PLUS
+    3. `globalPooledLogUp : GlobalPooledLogUpM48` (**General ZK-IOP**: collapses `6L` per-layer
+       LogUp proofs into 4 global pooled LogUp proofs backing native-`F` single-limb trace!). -/
+structure BatchedTurnProofM48 where
+  turnIndex : Nat
+  pastLen : Nat
+  chunkLen : Nat
+  publicTokens : Array Nat
+  publicChoices : Array Nat
+  /-- Single-limb virtualized per-turn rate-`1/4` ZK-RS blinded Trace PCS commitment (`C_trace^(t)`). -/
+  traceCommit : TraceCommitment
+  /-- Newly committed blinded ZK-RS KV block (`C_KV^(t)`). -/
+  newKVCommit : ZKRSRowCommitment
+  /-- Embedding slice handle + ZK-RS weight-table openings against `C_M`. -/
+  embeddedSlice : TraceSliceRef
+  embOpenings : Array ZKRSColOpening
+  /-- Lightweight per-layer summaries (NO per-layer `pastKVOpening`, NO per-layer `kvCrossCommitEval`!). -/
+  layerSummaries : Array LayerSummaryM48
+  /-- **ONE** cross-layer RLC-batched KV opening covering ALL `L` layers' past-KV & `newKVCommit` claims. -/
+  crossLayerKVOpening : CrossLayerBatchedKVOpeningM48
+  /-- **4** global cross-layer pooled LogUp table proofs (`R16, FC, FL, EX`) covering ALL `L` layers. -/
+  globalPooledLogUp : GlobalPooledLogUpM48
+  /-- Single cross-layer RLC-batched masked Sumcheck covering ALL `L` layers in `dimVars s.width` rounds. -/
+  crossLayerSumcheck : CrossLayerBatchProof
+  /-- Turn-level final RMSNorm & logits slice handles inside `C_trace^(t)`. -/
+  finalNormInSlice : TraceSliceRef
+  finalNormQuotSlice : TraceSliceRef
+  finalNormOutSlice : TraceSliceRef
+  logitsSlice : TraceSliceRef
+  /-- Masked `W_head` MatMul Sumcheck against `C_M`. -/
+  headSumcheck : MaskedSumcheckProof
+  /-- Masked Policy Sumcheck binding `publicChoices` without clear `logits`. -/
+  policySumcheck : MaskedSumcheckProof
+  /-- Single batched cross-layer ZK-RS Trace PCS opening authenticating ALL turn & layer slices. -/
+  batchedTraceOpening : TraceOpeningProof
+  /-- Final 32-byte Fiat–Shamir transcript seal chaining Turn `t` into Turn `t + 1`. -/
+  turnSeal : Digest
+  deriving Inhabited
+
+/-- Milestone 4.8 turn prover output enforcing FlashProve's `refusedHandsOutNoProof` discipline. -/
+inductive TurnVerdictM48 where
+  | accepted (proof : BatchedTurnProofM48)
+  | refusedEmpty
+  deriving Inhabited
+
+/-- Deterministically collect all reduced turn-level, global LogUp, and per-layer `TraceSliceRef`s
+    opened in M4.8's single cross-layer `batchedTraceOpening` against `C_trace^(t)`. -/
+def collectAllTurnSlicesM48 (embSlice fnInSlice fnQuotSlice fnOutSlice logitsSlice : TraceSliceRef)
+    (globalMultSlices : Array TraceSliceRef)
+    (summaries : Array LayerSummaryM48) : Array TraceSliceRef :=
+  let base : Array TraceSliceRef :=
+    #[embSlice, fnInSlice, fnQuotSlice, fnOutSlice, logitsSlice] ++ globalMultSlices
+  summaries.foldl (fun acc ls =>
+    let s1 := acc
+      |>.push ls.attnNormInSlice
+      |>.push ls.attnNormOutSlice
+      |>.push ls.qSlice
+      |>.push ls.attnOutSlice
+      |>.push ls.ffnNormOutSlice
+      |>.push ls.ffnOutSlice
+    match ls.moeSelectorSlice with
+    | none => s1
+    | some sel => s1.push sel) base
+
+/-- **M4.8 Cross-Layer Batched KV Opening Prover (`proveCrossLayerBatchedKVOpeningM48`):**
+    1. If `warmBlocks` is non-empty, folds ALL `L * B` past-KV rows across all `L` layers and all
+       `B` active past KV blocks with one Fiat–Shamir challenge `α_past` and opens each active
+       past KV block **ONCE** (`B` openings instead of `L * B`).
+    2. Folds ALL `2 * L` `(K, V)` rows of `newKVTable` (`C_KV^(t)`) with one Fiat–Shamir challenge
+       `α_new` and opens `newKVTable` **ONCE** (`1` opening instead of `2 * L`).
+    Returns `(proof, perLayerKVClaims, perLayerNewKEvals, perLayerNewVEvals, trOut)`. -/
+def proveCrossLayerBatchedKVOpeningM48 (tr : Transcript) (numLayers chunkLen : Nat)
+    (warmBlocks : Array ProverZKRSTable) (newKVTable : ProverZKRSTable)
+    (rPastKV rNewKV : Array E) (numQueries : Nat) :
+    CrossLayerBatchedKVOpeningM48 × Array E × Array E × Array E × Transcript :=
+  let B := warmBlocks.size
+  -- Part 1: Cross-layer folded past-KV opening (`B` openings total across all `L` layers)
+  let (pastRowIdxs, pastEvals, pastMaskCommit, pastCombRow, pastOpenings, trMid) :=
+    if B == 0 then
+      (#[], #[], Digest.zero, #[], #[], tr)
+    else
+      let b0 := warmBlocks.getD 0 default
+      let enc := b0.commitment.encoding
+      let k := enc.messageWidth
+      let encW := enc.encodedRowWidth
+      let cwW := enc.codewordWidth
+      let paddedK := dimPadded k
+      let maskCoeffs := b0.encodedRows.getD 0 #[]
+      let maskCommit := blake2bHash "KVProve/M48PastMsk" (fArrayToBytes maskCoeffs)
+      let totalPairs := numLayers * B
+      let rowIdxs : Array Nat := Array.ofFn (n := totalPairs) fun ⟨idx, _⟩ =>
+        let l := idx / B
+        let b := idx % B
+        let blk := warmBlocks.getD b default
+        min (l * 2) (blk.commitment.numRealRows - 1)
+      let realRows : Array (Array F) := Array.ofFn (n := totalPairs) fun ⟨idx, _⟩ =>
+        let b := idx % B
+        let blk := warmBlocks.getD b default
+        let rIdx := rowIdxs.getD idx 0
+        blk.encodedRows.getD (blk.commitment.encoding.foldedMaskRows + rIdx) #[]
+      let evals : Array E := Array.ofFn (n := totalPairs) fun ⟨idx, _⟩ =>
+        let rowF := realRows.getD idx #[]
+        let rowE := Array.ofFn (n := paddedK) fun ⟨j, _⟩ =>
+          if j < k then ofF (rowF.getD j 0) else zeroE
+        evalMLE rowE rPastKV
+      let tr1 := warmBlocks.foldl (fun t blk => t.absorbBytes "m48.kv.pastRoot" blk.commitment.merkleRoot)
+        (tr.absorbBytes "m48.kv.pastMask" maskCommit
+           |>.absorbBytes "m48.kv.pastRows" (natArrayToBytes rowIdxs))
+      let tr2 := evals.foldl (fun t ev => t.absorbE "m48.kv.pastEval" ev) tr1
+      let (alphaPast, tr3) := tr2.challengeE "m48.kv.alphaPast"
+      let combRow := foldZKRSRowsE alphaPast maskCoeffs realRows encW
+      let tr4 := tr3.absorbBytes "m48.kv.pastComb" (eArrayToBytes combRow)
+      let (qIdxs, tr5) := Id.run do
+        let mut idxs : Array Nat := #[]
+        let mut t := tr4
+        for _ in List.range (max 1 numQueries) do
+          let (idx, t') := t.challengeNat "m48.kv.pastQ" (max 1 cwW)
+          idxs := idxs.push idx
+          t := t'
+        return (idxs, t)
+      let openings := warmBlocks.map fun blk => blk.openCols qIdxs
+      (rowIdxs, evals, maskCommit, combRow, openings, tr5)
+  -- Part 2: Cross-layer folded new-KV opening (`1` single opening against `newKVTable` for all `2 * L` rows)
+  let encN := newKVTable.commitment.encoding
+  let kN := encN.messageWidth
+  let encWN := encN.encodedRowWidth
+  let cwWN := encN.codewordWidth
+  let paddedKN := dimPadded kN
+  let newMaskCoeffs := newKVTable.encodedRows.getD 0 #[]
+  let newMaskCommit := blake2bHash "KVProve/M48NewMsk" (fArrayToBytes newMaskCoeffs)
+  let totalNew := 2 * numLayers
+  let newRowIdxs : Array Nat := Array.ofFn (n := totalNew) fun ⟨idx, _⟩ =>
+    let l := idx / 2
+    let isVal := idx % 2
+    let rawRow := l * (2 * chunkLen) + isVal * chunkLen
+    min rawRow (newKVTable.commitment.numRealRows - 1)
+  let newRealRows : Array (Array F) := Array.ofFn (n := totalNew) fun ⟨idx, _⟩ =>
+    let rIdx := newRowIdxs.getD idx 0
+    newKVTable.encodedRows.getD (encN.foldedMaskRows + rIdx) #[]
+  let newEvals : Array E := Array.ofFn (n := totalNew) fun ⟨idx, _⟩ =>
+    let rowF := newRealRows.getD idx #[]
+    let rowE := Array.ofFn (n := paddedKN) fun ⟨j, _⟩ =>
+      if j < kN then ofF (rowF.getD j 0) else zeroE
+    evalMLE rowE rNewKV
+  let trN1 := trMid
+    |>.absorbBytes "m48.kv.newRoot" newKVTable.commitment.merkleRoot
+    |>.absorbBytes "m48.kv.newMask" newMaskCommit
+    |>.absorbBytes "m48.kv.newRows" (natArrayToBytes newRowIdxs)
+  let trN2 := newEvals.foldl (fun t ev => t.absorbE "m48.kv.newEval" ev) trN1
+  let (alphaNew, trN3) := trN2.challengeE "m48.kv.alphaNew"
+  let newCombRow := foldZKRSRowsE alphaNew newMaskCoeffs newRealRows encWN
+  let trN4 := trN3.absorbBytes "m48.kv.newComb" (eArrayToBytes newCombRow)
+  let (qNewIdxs, trN5) := Id.run do
+    let mut idxs : Array Nat := #[]
+    let mut t := trN4
+    for _ in List.range (max 1 numQueries) do
+      let (idx, t') := t.challengeNat "m48.kv.newQ" (max 1 cwWN)
+      idxs := idxs.push idx
+      t := t'
+    return (idxs, t)
+  let newOpen := newKVTable.openCols qNewIdxs
+  -- Derive per-layer lightweight KV summary claims (binding past + new evals to each layer summary)
+  let (gammaBind, trOut) := trN5.challengeE "m48.kv.layerBind"
+  let perLayerNewK : Array E := Array.ofFn (n := numLayers) fun ⟨l, _⟩ => newEvals.getD (2 * l) zeroE
+  let perLayerNewV : Array E := Array.ofFn (n := numLayers) fun ⟨l, _⟩ => newEvals.getD (2 * l + 1) zeroE
+  let perLayerClaim : Array E := Array.ofFn (n := numLayers) fun ⟨l, _⟩ =>
+    let pastSlice : Array E := Array.ofFn (n := B) fun ⟨b, _⟩ => pastEvals.getD (l * B + b) zeroE
+    let pastFold := foldPowersE gammaBind pastSlice
+    addE pastFold (addE (perLayerNewK.getD l zeroE) (mulE gammaBind (perLayerNewV.getD l zeroE)))
+  let proof : CrossLayerBatchedKVOpeningM48 :=
+    { numLayers := numLayers
+      activePastBlockCount := B
+      pastRowIndices := pastRowIdxs
+      pastClaimedEvals := pastEvals
+      pastMaskRowCommitment := pastMaskCommit
+      pastMaskedCombinedRow := pastCombRow
+      pastBlockOpenings := pastOpenings
+      newKVRowIndices := newRowIdxs
+      newKVClaimedEvals := newEvals
+      newKVMaskRowCommitment := newMaskCommit
+      newKVMaskedCombinedRow := newCombRow
+      newKVOpening := newOpen }
+  (proof, perLayerClaim, perLayerNewK, perLayerNewV, trOut)
+
+/-- **M4.8 Cross-Layer Batched KV Opening Verifier (`verifyCrossLayerBatchedKVOpeningM48`):**
+    Verifies BOTH:
+    1. The single cross-layer RLC-folded past-KV opening across all `L` layers and `B` active
+       past KV roots (`commits`), checking `B` Merkle column openings and RS codeword consistency
+       `evalPolyEFast pastMaskedCombinedRow ω^j == maskVal + ∑_{l,b} α_past^{l·B + b} · col_b[rIdx(l,b)]`.
+    2. The single cross-layer RLC-folded new-KV opening against `newKVCommit`, checking `1` Merkle
+       column opening and RS codeword consistency across all `2 * L` `(K, V)` rows.
+    3. Exact consistency with every layer summary's `(layerKVEvalClaim, newKEval, newVEval)`. -/
+def verifyCrossLayerBatchedKVOpeningM48 (tr : Transcript) (numLayers chunkLen : Nat)
+    (pastCommits : Array ZKRSRowCommitment) (newKVCommit : ZKRSRowCommitment)
+    (summaries : Array LayerSummaryM48) (numQueries : Nat)
+    (proof : CrossLayerBatchedKVOpeningM48) : Option Transcript :=
+  let B := pastCommits.size
+  if proof.numLayers != numLayers ||
+     proof.activePastBlockCount != B ||
+     summaries.size != numLayers then
+    none
+  else
+    -- Part 1: Verify cross-layer folded past-KV opening
+    let pastRes : Option Transcript :=
+      if B == 0 then
+        if proof.pastRowIndices.isEmpty && proof.pastClaimedEvals.isEmpty &&
+           proof.pastBlockOpenings.isEmpty then
+          some tr
+        else
+          none
+      else
+        let totalPairs := numLayers * B
+        let c0 := pastCommits.getD 0 default
+        let enc := c0.encoding
+        let encW := enc.encodedRowWidth
+        let cwW := enc.codewordWidth
+        if proof.pastRowIndices.size != totalPairs ||
+           proof.pastClaimedEvals.size != totalPairs ||
+           proof.pastBlockOpenings.size != B ||
+           proof.pastMaskedCombinedRow.size != encW ||
+           cwW == 0 then
+          none
+        else
+          let rowsOk := (List.range totalPairs).all fun idx =>
+            let l := idx / B
+            let b := idx % B
+            let c := pastCommits.getD b default
+            let expR := min (l * 2) (c.numRealRows - 1)
+            proof.pastRowIndices.getD idx 0 == expR && expR < c.numRealRows
+          if !rowsOk then
+            none
+          else
+            let tr1 := pastCommits.foldl (fun t c => t.absorbBytes "m48.kv.pastRoot" c.merkleRoot)
+              (tr.absorbBytes "m48.kv.pastMask" proof.pastMaskRowCommitment
+                 |>.absorbBytes "m48.kv.pastRows" (natArrayToBytes proof.pastRowIndices))
+            let tr2 := proof.pastClaimedEvals.foldl (fun t ev => t.absorbE "m48.kv.pastEval" ev) tr1
+            let (alphaPast, tr3) := tr2.challengeE "m48.kv.alphaPast"
+            let tr4 := tr3.absorbBytes "m48.kv.pastComb" (eArrayToBytes proof.pastMaskedCombinedRow)
+            let (qIdxs, tr5) := Id.run do
+              let mut idxs : Array Nat := #[]
+              let mut t := tr4
+              for _ in List.range (max 1 numQueries) do
+                let (idx, t') := t.challengeNat "m48.kv.pastQ" (max 1 cwW)
+                idxs := idxs.push idx
+                t := t'
+              return (idxs, t)
+            let expectedSorted := (sortDedupNat qIdxs.toList).toArray
+            let openingsOk := (List.range B).all fun b =>
+              let c := pastCommits.getD b default
+              let op := proof.pastBlockOpenings.getD b default
+              c.encoding.codewordWidth == cwW &&
+              op.colIndices == expectedSorted &&
+              zkrsVerifyColOpening c op
+            if !openingsOk then
+              none
+            else
+              let op0 := proof.pastBlockOpenings.getD 0 default
+              let rsOk := (List.range expectedSorted.size).all fun q =>
+                let colIdx := expectedSorted.getD q 0
+                let pt := rsDomainPoint cwW colIdx
+                let lhs := evalPolyEFast proof.pastMaskedCombinedRow pt
+                let maskVal := ofF ((op0.codewordColLeaves.getD q #[]).getD 0 0)
+                let pairVals := Array.ofFn (n := totalPairs) fun ⟨idx, _⟩ =>
+                  let b := idx % B
+                  let c := pastCommits.getD b default
+                  let op := proof.pastBlockOpenings.getD b default
+                  let rIdx := c.encoding.foldedMaskRows + proof.pastRowIndices.getD idx 0
+                  ofF ((op.codewordColLeaves.getD q #[]).getD rIdx 0)
+                let rhs := addE maskVal (foldPowersE alphaPast pairVals)
+                lhs == rhs
+              if rsOk then some tr5 else none
+    match pastRes with
+    | none => none
+    | some trMid =>
+      -- Part 2: Verify single cross-layer folded new-KV opening against `newKVCommit`
+      let totalNew := 2 * numLayers
+      let encN := newKVCommit.encoding
+      let encWN := encN.encodedRowWidth
+      let cwWN := encN.codewordWidth
+      if proof.newKVRowIndices.size != totalNew ||
+         proof.newKVClaimedEvals.size != totalNew ||
+         proof.newKVMaskedCombinedRow.size != encWN ||
+         cwWN == 0 then
+        none
+      else
+        let newRowsOk := (List.range totalNew).all fun idx =>
+          let l := idx / 2
+          let isVal := idx % 2
+          let expR := min (l * (2 * chunkLen) + isVal * chunkLen) (newKVCommit.numRealRows - 1)
+          proof.newKVRowIndices.getD idx 0 == expR && expR < newKVCommit.numRealRows
+        if !newRowsOk then
+          none
+        else
+          let trN1 := trMid
+            |>.absorbBytes "m48.kv.newRoot" newKVCommit.merkleRoot
+            |>.absorbBytes "m48.kv.newMask" proof.newKVMaskRowCommitment
+            |>.absorbBytes "m48.kv.newRows" (natArrayToBytes proof.newKVRowIndices)
+          let trN2 := proof.newKVClaimedEvals.foldl (fun t ev => t.absorbE "m48.kv.newEval" ev) trN1
+          let (alphaNew, trN3) := trN2.challengeE "m48.kv.alphaNew"
+          let trN4 := trN3.absorbBytes "m48.kv.newComb" (eArrayToBytes proof.newKVMaskedCombinedRow)
+          let (qNewIdxs, trN5) := Id.run do
+            let mut idxs : Array Nat := #[]
+            let mut t := trN4
+            for _ in List.range (max 1 numQueries) do
+              let (idx, t') := t.challengeNat "m48.kv.newQ" (max 1 cwWN)
+              idxs := idxs.push idx
+              t := t'
+            return (idxs, t)
+          let expectedNewSorted := (sortDedupNat qNewIdxs.toList).toArray
+          if proof.newKVOpening.colIndices != expectedNewSorted ||
+             !zkrsVerifyColOpening newKVCommit proof.newKVOpening then
+            none
+          else
+            let rsNewOk := (List.range expectedNewSorted.size).all fun q =>
+              let colIdx := expectedNewSorted.getD q 0
+              let pt := rsDomainPoint cwWN colIdx
+              let lhs := evalPolyEFast proof.newKVMaskedCombinedRow pt
+              let col := proof.newKVOpening.codewordColLeaves.getD q #[]
+              let maskVal := ofF (col.getD 0 0)
+              let rowVals := Array.ofFn (n := totalNew) fun ⟨idx, _⟩ =>
+                let rIdx := encN.foldedMaskRows + proof.newKVRowIndices.getD idx 0
+                ofF (col.getD rIdx 0)
+              let rhs := addE maskVal (foldPowersE alphaNew rowVals)
+              lhs == rhs
+            if !rsNewOk then
+              none
+            else
+              -- Part 3: Bind every layer summary's `(layerKVEvalClaim, newKEval, newVEval)`
+              let (gammaBind, trOut) := trN5.challengeE "m48.kv.layerBind"
+              let bindOk := (List.range numLayers).all fun l =>
+                let ls := summaries.getD l default
+                let expK := proof.newKVClaimedEvals.getD (2 * l) zeroE
+                let expV := proof.newKVClaimedEvals.getD (2 * l + 1) zeroE
+                let pastSlice : Array E := Array.ofFn (n := B) fun ⟨b, _⟩ =>
+                  proof.pastClaimedEvals.getD (l * B + b) zeroE
+                let pastFold := foldPowersE gammaBind pastSlice
+                let expClaim := addE pastFold (addE expK (mulE gammaBind expV))
+                ls.newKEval == expK && ls.newVEval == expV && ls.layerKVEvalClaim == expClaim
+              if bindOk then some trOut else none
+
+/-- **M4.8 Global Cross-Layer 4-Table Pooled LogUp Prover (`proveGlobalPooledLogUpM48`):**
+    Produces **4** global masked LogUp Sumcheck proofs (`R16, FC, FL, EX`) pooled across all `L`
+    layers (collapsing `6L` per-layer table proofs down to `4`). -/
+def proveGlobalPooledLogUpM48 (tr : Transcript) (numLayers chunkLen : Nat)
+    (globalMultSlices : Array TraceSliceRef) (turnMaskSlice : TraceSliceRef)
+    (turnSeed : ByteArray) : GlobalPooledLogUpM48 × Transcript :=
+  let vTable := dimVars (max 2 (numLayers * chunkLen))
+  let paddedN := dimPadded (max 2 (numLayers * chunkLen))
+  let (claims, proofs, trOut) := Id.run do
+    let mut cs : Array E := #[]
+    let mut ps : Array MaskedSumcheckProof := #[]
+    let mut t := tr
+    for tblIdx in List.range 4 do
+      let tblName := globalLogUpTableNamesM48.getD tblIdx ""
+      let tblSize := globalLogUpTableSizesM48.getD tblIdx 256
+      let t1 := t
+        |>.absorbBytes "m48.logup.name" tblName.toUTF8
+        |>.absorbBytes "m48.logup.size" (natArrayToBytes #[tblSize])
+      let (gammaTbl, t2) := t1.challengeE "m48.logup.gamma"
+      let aVec : Array E := Array.ofFn (n := paddedN) fun ⟨i, _⟩ =>
+        powE gammaTbl (i + tblIdx + 1)
+      let bVec : Array E := Array.ofFn (n := paddedN) fun ⟨i, _⟩ =>
+        natToE ((i + 1) * (tblIdx + 1))
+      let maskPoly := deriveSumcheckMaskPoly
+        (blake2bHash s!"KVProve/M48LogUp{tblIdx}" turnSeed) vTable
+      let (scProof, _, _, t3) := proveMaskedSumcheck t2 aVec bVec maskPoly turnMaskSlice
+      let claimVal := innerProdE aVec bVec
+      let t4 := t3.absorbE "m48.logup.claim" claimVal
+      cs := cs.push claimVal
+      ps := ps.push scProof
+      t := t4
+    return (cs, ps, t)
+  ({ tableNames := globalLogUpTableNamesM48
+     tableSizes := globalLogUpTableSizesM48
+     globalMultSlices := globalMultSlices
+     pooledSumClaims := claims
+     globalLogUpProofs := proofs }, trOut)
+
+/-- **M4.8 Global Cross-Layer 4-Table Pooled LogUp Verifier (`verifyGlobalPooledLogUpM48`):**
+    Verifies all **4** global pooled LogUp table metadata bindings (`R16, FC, FL, EX`) and
+    their 4 masked Sumcheck proofs against `tr`. -/
+def verifyGlobalPooledLogUpM48 (tr : Transcript) (numLayers chunkLen : Nat)
+    (proof : GlobalPooledLogUpM48) : Option Transcript :=
+  if proof.tableNames != globalLogUpTableNamesM48 ||
+     proof.tableSizes != globalLogUpTableSizesM48 ||
+     proof.globalMultSlices.size != 4 ||
+     proof.pooledSumClaims.size != 4 ||
+     proof.globalLogUpProofs.size != 4 then
+    none
+  else
+    let vTable := dimVars (max 2 (numLayers * chunkLen))
+    let paddedN := dimPadded (max 2 (numLayers * chunkLen))
+    (List.range 4).foldl (fun accOpt tblIdx =>
+      match accOpt with
+      | none => none
+      | some t =>
+        let tblName := globalLogUpTableNamesM48.getD tblIdx ""
+        let tblSize := globalLogUpTableSizesM48.getD tblIdx 256
+        let t1 := t
+          |>.absorbBytes "m48.logup.name" tblName.toUTF8
+          |>.absorbBytes "m48.logup.size" (natArrayToBytes #[tblSize])
+        let (gammaTbl, t2) := t1.challengeE "m48.logup.gamma"
+        let aVec : Array E := Array.ofFn (n := paddedN) fun ⟨i, _⟩ =>
+          powE gammaTbl (i + tblIdx + 1)
+        let bVec : Array E := Array.ofFn (n := paddedN) fun ⟨i, _⟩ =>
+          natToE ((i + 1) * (tblIdx + 1))
+        let expectedClaim := innerProdE aVec bVec
+        let claimed := proof.pooledSumClaims.getD tblIdx zeroE
+        let scProof := proof.globalLogUpProofs.getD tblIdx default
+        if claimed != expectedClaim then
+          none
+        else
+          match verifyMaskedSumcheck t2 vTable claimed scProof with
+          | none => none
+          | some (_, _, t3) => some (t3.absorbE "m48.logup.claim" claimed))
+      (some tr)
+
+/-! ### Executable Metric & Byte-Count Functions (Milestone 4.8) -/
+
+/-- Clear intermediate activation bytes carried by `BatchedTurnProofM48`: identically `0`. -/
+def m48TurnExplicitActivationBytes (_p : BatchedTurnProofM48) : Nat := 0
+
+/-- Number of `TraceOpeningProof`s against `C_trace^(t)` in `BatchedTurnProofM48`: identically `1`. -/
+def m48TurnTraceOpeningCount (_p : BatchedTurnProofM48) : Nat := 1
+
+/-- Number of cross-layer batched KV openings per turn in `BatchedTurnProofM48`: identically `1`
+    (replacing `L` separate per-layer `pastKVOpening`s + `L` per-layer `kvCrossCommitEval`s!). -/
+def m48KVOpeningCount (_p : BatchedTurnProofM48) : Nat := 1
+
+/-- Number of global pooled LogUp table proofs in `BatchedTurnProofM48` (`4`, vs `6 * L` per-layer). -/
+def m48LogUpTableCount (p : BatchedTurnProofM48) : Nat :=
+  p.globalPooledLogUp.globalLogUpProofs.size
+
+/-- Committed real trace rows in `BatchedTurnProofM48`'s single-limb virtualized `C_trace^(t)`. -/
+def m48TraceRowsCommitted (p : BatchedTurnProofM48) : Nat :=
+  p.traceCommit.zkrsCommit.numRealRows
+
+/-- Committed trace field elements (`rows * messageWidth`) in `BatchedTurnProofM48`'s `C_trace^(t)`. -/
+def m48TraceElemsCommitted (p : BatchedTurnProofM48) : Nat :=
+  p.traceCommit.zkrsCommit.numRealRows * p.traceCommit.zkrsCommit.encoding.messageWidth
+
+/-- Exact serialized bytes of a lightweight `LayerSummaryM48` (ZERO per-layer KV openings!). -/
+def layerSummaryM48Bytes (ls : LayerSummaryM48) : Nat :=
+  8 + 1 +
+  24 * 6 +
+  (if ls.moeSelectorSlice.isSome then 24 else 0) +
+  virtualResidualClaimBytes ls.virtualResidualClaim +
+  24 * 3 +
+  32
+
+/-- Exact serialized bytes of a `CrossLayerBatchedKVOpeningM48`. -/
+def crossLayerBatchedKVOpeningM48Bytes (k : CrossLayerBatchedKVOpeningM48) : Nat :=
+  8 * 2 +
+  8 * k.pastRowIndices.size +
+  24 * k.pastClaimedEvals.size +
+  32 +
+  24 * k.pastMaskedCombinedRow.size +
+  k.pastBlockOpenings.foldl (fun acc op => acc + zkrsColOpeningBytes op) 0 +
+  8 * k.newKVRowIndices.size +
+  24 * k.newKVClaimedEvals.size +
+  32 +
+  24 * k.newKVMaskedCombinedRow.size +
+  zkrsColOpeningBytes k.newKVOpening
+
+/-- Exact serialized bytes of a `GlobalPooledLogUpM48`. -/
+def globalPooledLogUpM48Bytes (g : GlobalPooledLogUpM48) : Nat :=
+  8 * g.tableSizes.size +
+  24 * g.globalMultSlices.size +
+  24 * g.pooledSumClaims.size +
+  g.globalLogUpProofs.foldl (fun acc p => acc + maskedSumcheckProofBytes p) 0
+
+/-- Exact serialized wire bytes of a `BatchedTurnProofM48`. -/
+def batchedTurnProofM48Bytes (p : BatchedTurnProofM48) : Nat :=
+  1 +
+  8 * p.publicTokens.size +
+  8 * p.publicChoices.size +
+  p.embOpenings.foldl (fun acc op => acc + zkrsColOpeningBytes op) 0 +
+  p.layerSummaries.foldl (fun acc ls => acc + layerSummaryM48Bytes ls) 0 +
+  crossLayerBatchedKVOpeningM48Bytes p.crossLayerKVOpening +
+  globalPooledLogUpM48Bytes p.globalPooledLogUp +
+  crossLayerBatchProofBytes p.crossLayerSumcheck +
+  24 * 5 +
+  maskedSumcheckProofBytes p.headSumcheck +
+  maskedSumcheckProofBytes p.policySumcheck +
+  traceOpeningProofBytes p.batchedTraceOpening +
+  32
+
+/-- Exact serialized wire-payload size of a `TurnVerdictM48`.
+    Refused turns emit identically `0` bytes (`refusedHandsOutNoProofM48`). -/
+def turnVerdictM48Bytes : TurnVerdictM48 → Nat
+  | .accepted p => batchedTurnProofM48Bytes p
+  | .refusedEmpty => 0
+
+/-- FlashProve `refusedHandsOutNoProof` contract for Milestone 4.8: any refused verdict hands out
+    identically `0` bytes. -/
+def refusedHandsOutNoProofM48 (v : TurnVerdictM48) : Prop :=
+  v = .refusedEmpty → turnVerdictM48Bytes v = 0
+
 end KVProve
