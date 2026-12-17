@@ -1,6 +1,9 @@
 import KVProve.CostModel
 import KVProve.M31Spec
 import KVProve.M32Spec
+import KVProve.CostProofs
+import KVProve.M31CostProofs
+import KVProve.M32CostProofs
 
 /-!
 # Milestone 4.4 — Formal Asymptotic Optimality, Lower-Bound Gaps & Constant-vs-Asymptotic Classification
@@ -709,5 +712,146 @@ theorem catalog_covers_all_four_buckets :
     countCatalogKind .openNonOptimalGap = 2 ∧
     countCatalogKind .constantFactor = 6 := by
   decide
+
+/-! ## Section 5 — Direct Extrinsic Composition Theorems (Executable Provers ↔ Asymptotics)
+
+These theorems directly compose our Bucket 1–3 asymptotic bounds with the proved extrinsic
+theorems on our **real executable Lean provers** (`proveTurn`, `compactKVStateStep`,
+`proveFLeafFoldedKVOpening`, `proveTurnM32`, `commitTrace`) from `CostProofs.lean`,
+`M31CostProofs.lean`, and `M32CostProofs.lean` (zero `sorry`, standard axioms only). -/
+
+open OnBytes in
+/-- **Extrinsic Composition 5.1 (`exec_compactKVState_roots_log_and_strict_lt`):**
+    Composing `compactKVState_blocks_eq_popcount` + `lsm_perTurn_roots_le_log2` + `popcount_lt_self`:
+    any well-formed executable `CompactedKVState` after `t ≥ 2` turns maintains at most
+    `Nat.log2 t + 1` active KV roots (`O(log t)`) and strictly fewer than `t` uncompacted roots. -/
+theorem exec_compactKVState_roots_log_and_strict_lt (st : CompactedKVState)
+    (hRep : LSMBinaryRep st.totalTurns 0 st.blocks.toList.reverse)
+    (hTurns : 2 ≤ st.totalTurns) :
+    st.blocks.size ≤ Nat.log2 st.totalTurns + 1 ∧
+    st.blocks.size < st.totalTurns := by
+  have hEq : st.blocks.size = popcount st.totalTurns :=
+    compactKVState_blocks_eq_popcount st hRep
+  rw [hEq]
+  exact ⟨lsm_perTurn_roots_le_log2 st.totalTurns (by omega),
+         popcount_lt_self st.totalTurns hTurns⟩
+
+open OnBytes in
+/-- **Extrinsic Composition 5.2 (`exec_compactKVState_strict_lt_proveTurn_uncompacted`):**
+    Direct executable-to-executable separation composing `compactKVState_blocks_eq_popcount` with
+    `CostProofs.proveTurn_activePastKVBlocks_eq_costModel`: after `t ≥ 2` past turns
+    (`ps.warmBlocks.size = st.totalTurns`), the real executable LSM compacted state holds strictly
+    fewer active KV roots (and at most `Nat.log2 (...) + 1`) than the real executable Milestone 3b
+    `proveTurn` prover (`(measureTurnProof proof).activePastKVBlocks`). -/
+theorem exec_compactKVState_strict_lt_proveTurn_uncompacted
+    (s : Settings) (t : Tables) (w : Weights) (pw : ProverWeights)
+    (ps : ProverState) (turn : Turn) (spans : Array PolicySpan)
+    (receipt? : Option InputReceipt) (macKey : ByteArray)
+    (blindingRows numQueries : Nat)
+    (proof : TurnProof) (nextPS : ProverState) (counters : ExactCounters)
+    (st : CompactedKVState)
+    (hLayers : 0 < s.layers)
+    (hPW : ProverWeightsWF pw s)
+    (hPadded : ∀ b, (hb : b < ps.warmBlocks.size) →
+      (ps.warmBlocks[b]'hb).paddedWidth = 2 ^ log2Ceil s.keyValueWidth)
+    (hDepth : ∀ b, (hb : b < ps.warmBlocks.size) →
+      ∀ colIdx, ((ps.warmBlocks[b]'hb).tree.openCol colIdx).siblings.size = log2Ceil s.keyValueWidth)
+    (hTok : ∀ b, (hb : b < ps.warmBlocks.size) →
+      (ps.warmBlocks[b]'hb).commitment.tokenCount = turn.tokens.size)
+    (hProve : proveTurn s t w pw ps turn spans receipt? macKey blindingRows numQueries =
+      some (proof, nextPS, counters))
+    (hRep : LSMBinaryRep st.totalTurns 0 st.blocks.toList.reverse)
+    (hSameTurns : ps.warmBlocks.size = st.totalTurns)
+    (hTurns : 2 ≤ st.totalTurns) :
+    st.blocks.size ≤ Nat.log2 (measureTurnProof proof).activePastKVBlocks + 1 ∧
+    st.blocks.size < (measureTurnProof proof).activePastKVBlocks := by
+  have hM3b : (measureTurnProof proof).activePastKVBlocks = ps.warmBlocks.size := by
+    have h1 := proveTurn_activePastKVBlocks_eq_costModel s t w pw ps turn spans receipt? macKey
+      blindingRows numQueries proof nextPS counters hLayers hPW hPadded hDepth hTok hProve
+    rw [m3bBaseline_activePastKVBlocks_eq_pastBlocks] at h1
+    exact h1
+  rw [hM3b, hSameTurns]
+  exact exec_compactKVState_roots_log_and_strict_lt st hRep hTurns
+
+open OnBytes in
+/-- **Extrinsic Composition 5.3 (`exec_fLeafFoldedKVOpening_strict_lt_m3b_and_log_roots`):**
+    Composing `M31CostProofs.fLeafFoldedKVOpening_bytes_strict_lt_m3b` + `lsm_perTurn_roots_le_log2`:
+    for `pastTurns ≥ 2`, the real executable Milestone 3.1b `proveFLeafFoldedKVOpening` prover
+    simultaneously opens `O(log t)` active roots (`≤ Nat.log2 pastTurns + 1`) and emits **strictly
+    fewer bytes** than Milestone 3b's `Θ(t)` uncompacted opening `m3bPastKVOpeningBytes`. -/
+theorem exec_fLeafFoldedKVOpening_strict_lt_m3b_and_log_roots
+    (tr : Transcript) (activeBlocks : Array ProverFLeafKVBlock)
+    (rowIndices : Array Nat) (r : Array E)
+    (pastTurns numRows numQueries treeDepth : Nat)
+    (hTurns : 2 ≤ pastTurns) (hRows : 1 ≤ numRows) (hQueries : 1 ≤ numQueries)
+    (hDepth : 1 ≤ treeDepth)
+    (hCount : activeBlocks.size = popcount pastTurns)
+    (hRowsIdx : rowIndices.size = activeBlocks.size)
+    (hUnif : ∀ blk ∈ activeBlocks.toList, blk.uniformAtDepth treeDepth)
+    (hTotalRows :
+      activeBlocks.foldl (fun acc blk => acc + blk.lsmBlock.commitment.committedRows) 0 ≤
+        pastTurns * numRows) :
+    activeBlocks.size ≤ Nat.log2 pastTurns + 1 ∧
+    fLeafFoldedKVOpeningBytes
+        (proveFLeafFoldedKVOpening tr activeBlocks rowIndices r numQueries).1 <
+      m3bPastKVOpeningBytes pastTurns numRows numQueries treeDepth :=
+  ⟨hCount ▸ lsm_perTurn_roots_le_log2 pastTurns (by omega),
+   fLeafFoldedKVOpening_bytes_strict_lt_m3b tr activeBlocks rowIndices r
+     pastTurns numRows numQueries treeDepth hTurns hRows hQueries hDepth
+     hCount hRowsIdx hUnif hTotalRows⟩
+
+open OnBytes in
+/-- **Extrinsic Composition 5.4 (`exec_proveTurnM32_succinct_and_zk_hiding`):**
+    Composing `M32CostProofs.proveTurnM32_zero_clear_activations` + `commitTrace_hides_queries` +
+    `commitTrace_soundness_distance_ge_two` + `tracePCS_log_upper_bound` +
+    `tracePCS_succinct_beats_explicit_symbolic`: links the real executable Milestone 3.2b prover
+    (`proveTurnM32` + `commitTrace`) directly to:
+    1. `0` bytes of clear intermediate activations across the turn, final norm, and every layer,
+    2. ZK-RS column hiding (`hidesQueries numQueries`) and MDS distance `≥ 2`,
+    3. the `O((L + q) log(L c d))` Trace PCS upper bound, and
+    4. strict succinctness over Milestone 3b's explicit `Θ(L c d)` activations. -/
+theorem exec_proveTurnM32_succinct_and_zk_hiding
+    (s : Settings) (t : Tables) (w : Weights) (pw : ProverZKRSWeights)
+    (ps : ProverStateM32) (turn : Turn) (spans : Array PolicySpan)
+    (receipt? : Option InputReceipt) (macKey : ByteArray)
+    (turnIndex c numQueries : Nat) (tb : TraceTableBuilder) (traceSeed : ByteArray)
+    (p : SuccinctTurnProof)
+    (hAcc : (proveTurnM32 s t w pw ps turn spans receipt? macKey numQueries).1 = .accepted p)
+    (hLayers : 1 ≤ s.layers)
+    (hScale : 16384 ≤ c * s.width)
+    (hQueries : numQueries ≤ 256)
+    (hDepth : m32TraceTreeDepth s c ≤ 64) :
+    (succinctTurnExplicitActivationBytes p = 0 ∧
+     succinctRMSNormExplicitActivationBytes p.finalNorm = 0 ∧
+     (∀ lp ∈ p.layerProofs.toList, succinctLayerExplicitActivationBytes lp = 0)) ∧
+    (commitTrace turnIndex c numQueries tb traceSeed).1.zkrsCommit.encoding.hidesQueries numQueries ∧
+    2 ≤ (commitTrace turnIndex c numQueries tb traceSeed).1.zkrsCommit.encoding.minDistance ∧
+    m32TracePCSOverheadBytes s c numQueries ≤
+      240 + (numQueries + (14 * s.layers + 4)) * (152 + 72 * m32TraceTreeDepth s c) ∧
+    m32TracePCSOverheadBytes s c numQueries < m3bExplicitActivationBytes s c :=
+  ⟨proveTurnM32_zero_clear_activations s t w pw ps turn spans receipt? macKey numQueries p hAcc,
+   commitTrace_hides_queries turnIndex c numQueries tb traceSeed,
+   commitTrace_soundness_distance_ge_two turnIndex c numQueries tb traceSeed,
+   tracePCS_log_upper_bound s c numQueries,
+   tracePCS_succinct_beats_explicit_symbolic s c numQueries hLayers hScale hQueries hDepth⟩
+
+open OnBytes in
+/-- **Extrinsic Composition 5.5 (`exec_proveTurnM32_refusal_and_live_byte_gap`):**
+    Composing `M32CostProofs.proveTurnM32_refusedHandsOutNoProof` +
+    `liveTotalProofBytes_ge_linear_in_N`: the real executable Milestone 3.2b prover emits `0` bytes
+    on every refused turn, while any `N`-turn live session whose accepted turns each emit at least
+    `Bmin` bytes necessarily incurs `≥ N * Bmin` total bytes (`Ω(N)` honest gap vs. One-Shot). -/
+theorem exec_proveTurnM32_refusal_and_live_byte_gap
+    (s : Settings) (t : Tables) (w : Weights) (pw : ProverZKRSWeights)
+    (ps : ProverStateM32) (turn : Turn) (spans : Array PolicySpan)
+    (receipt? : Option InputReceipt) (macKey : ByteArray) (numQueries : Nat)
+    (N Bmin : Nat) (verdicts : Nat → TurnVerdict)
+    (hAcceptedBytes : ∀ i, i < N → Bmin ≤ turnVerdictBytes (verdicts i)) :
+    refusedHandsOutNoProof
+      (proveTurnM32 s t w pw ps turn spans receipt? macKey numQueries).1 ∧
+    N * Bmin ≤ (List.range N).foldl (fun acc i => acc + turnVerdictBytes (verdicts i)) 0 :=
+  ⟨proveTurnM32_refusedHandsOutNoProof s t w pw ps turn spans receipt? macKey numQueries,
+   liveTotalProofBytes_ge_linear_in_N N Bmin (fun i => turnVerdictBytes (verdicts i))
+     hAcceptedBytes⟩
 
 end KVProve
