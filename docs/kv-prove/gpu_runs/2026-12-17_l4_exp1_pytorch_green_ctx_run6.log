@@ -1,0 +1,75 @@
+[exp1-green-ctx-bench df40ad96] fix: create Green Context streams in C++ helper for exact CUDA ABI alignment
+ 1 file changed, 70 insertions(+), 82 deletions(-)
+Enumerating objects: 9, done.
+Counting objects:  11% (1/9)Counting objects:  22% (2/9)Counting objects:  33% (3/9)Counting objects:  44% (4/9)Counting objects:  55% (5/9)Counting objects:  66% (6/9)Counting objects:  77% (7/9)Counting objects:  88% (8/9)Counting objects: 100% (9/9)Counting objects: 100% (9/9), done.
+Delta compression using up to 16 threads
+Compressing objects:  20% (1/5)Compressing objects:  40% (2/5)Compressing objects:  60% (3/5)Compressing objects:  80% (4/5)Compressing objects: 100% (5/5)Compressing objects: 100% (5/5), done.
+Writing objects:  20% (1/5)Writing objects:  40% (2/5)Writing objects:  60% (3/5)Writing objects:  80% (4/5)Writing objects: 100% (5/5)Writing objects: 100% (5/5), 1.49 KiB | 1.49 MiB/s, done.
+Total 5 (delta 4), reused 0 (delta 0), pack-reused 0 (from 0)
+remote: Resolving deltas:   0% (0/4)        remote: Resolving deltas:  25% (1/4)        remote: Resolving deltas:  50% (2/4)        remote: Resolving deltas:  75% (3/4)        remote: Resolving deltas: 100% (4/4)        remote: Resolving deltas: 100% (4/4), completed with 4 local objects.        
+To https://github.com/kmrasmussen/FlashProve.git
+   af9f2b84..df40ad96  exp1-green-ctx-bench -> exp1-green-ctx-bench
+cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+python3 prover/tests/bench_pytorch_green_ctx.py
+exit
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+python3 prover/tests/bench_pytorch_green_ctx.py
+exit
+
+-- RUNPOD.IO --
+Enjoy your Pod #3lor7td6zfyzvb ^_^
+
+cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+python3 prover/tests/bench_pytorch_green_ctx.py
+exit
+^@cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+python3 prover/tests/bench_pytorch_green_ctx.py
+exit
+^@groups: cannot find name for group ID 109
+ _____                             _ 
+|  __ \                           | |
+| |__) |   _ _ __  _ __   ___   __| |
+|  _  / | | | '_ \| '_ \ / _ \ / _` |
+| | \ \ |_| | | | | |_) | (_) | (_| |
+|_|  \_\__,_|_| |_| .__/ \___/ \__,_|
+                  | |                
+                  |_|                
+For detailed documentation and guides, please visit:
+https://docs.runpod.io/
+and https://blog.runpod.io
+
+root@0efcdcd0f9fb:/# cd /workspace/FlashProve
+root@0efcdcd0f9fb:/workspace/FlashProve# git fetch origin exp1-green-ctx-bench
+remote: Enumerating objects: 9, done.
+remote: Counting objects:  11% (1/9)remote: Counting objects:  22% (2/9)remote: Counting objects:  33% (3/9)remote: Counting objects:  44% (4/9)remote: Counting objects:  55% (5/9)remote: Counting objects:  66% (6/9)remote: Counting objects:  77% (7/9)remote: Counting objects:  88% (8/9)remote: Counting objects: 100% (9/9)remote: Counting objects: 100% (9/9), done.
+remote: Compressing objects: 100% (1/1)remote: Compressing objects: 100% (1/1), done.
+remote: Total 5 (delta 4), reused 5 (delta 4), pack-reused 0 (from 0)
+Unpacking objects:  20% (1/5)Unpacking objects:  40% (2/5)Unpacking objects:  60% (3/5)Unpacking objects:  80% (4/5)Unpacking objects: 100% (5/5)Unpacking objects: 100% (5/5), 1.47 KiB | 753.00 KiB/s, done.
+From https://github.com/kmrasmussen/FlashProve
+ * branch              exp1-green-ctx-bench -> FETCH_HEAD
+root@0efcdcd0f9fb:/workspace/FlashProve# git checkout -B exp1-green-ctx-bench FETTCH_HEAD
+Reset branch 'exp1-green-ctx-bench'
+root@0efcdcd0f9fb:/workspace/FlashProve# python3 prover/tests/bench_pytorch_greenn_ctx.py
+=== Run #6: Zero-Rewrite PyTorch 2.8.0+cu129 + FlashProve BLAKE2b Green Contexts ===
+GPU: NVIDIA L4
+--- PyTorch ExternalStream GreenCtx: Decode=12 SMs / Prover=46 SMs ---
+  B= 1 | PyTorch Full=21.66ms | BLAKE2b Full=4.01ms | GreenCtx: dec=30.55ms (a=1.410x), prv=4.79ms (e=0.837x) | Eff=1.546x
+  B=16 | PyTorch Full=22.99ms | BLAKE2b Full=3.98ms | GreenCtx: dec=27.61ms (a=1.201x), prv=5.79ms (e=0.687x) | Eff=1.520x
+--- PyTorch ExternalStream GreenCtx: Decode=16 SMs / Prover=42 SMs ---
+  B= 1 | PyTorch Full=21.71ms | BLAKE2b Full=4.43ms | GreenCtx: dec=27.90ms (a=1.286x), prv=6.61ms (e=0.671x) | Eff=1.448x
+  B=16 | PyTorch Full=23.01ms | BLAKE2b Full=4.03ms | GreenCtx: dec=26.05ms (a=1.132x), prv=6.91ms (e=0.583x) | Eff=1.466x
+PYTORCH_GREEN_CTX_RUN6_DONE
+root@0efcdcd0f9fb:/workspace/FlashProve# exit
+exit
+Connection to ssh.runpod.io closed.
