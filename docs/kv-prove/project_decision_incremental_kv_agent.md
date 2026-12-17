@@ -132,6 +132,7 @@ Consider $N$ turns, each adding $c$ new tokens (total context length $T = N c$):
 15. **Milestone 4b — 3-Pillar Proof Implementation (`kasper-thinkpad-2`, §10B):** Freeze all audited Milestone 4a theorem statements (Soundness + Completeness + Zero-Knowledge/Hiding), discharge every `sorry`, and verify `#print axioms` depends only on `[propext, Classical.choice, Quot.sound]`.
 16. **Milestone 4c — End-to-End Byte-Level Wire-Format & `Rom.OComp` Compiled Verifier Soundness & ZK (`kasper-thinkpad-2`, §10C):** Lower Milestone 4b's structured-verifier guarantees all the way down to raw `ByteArray` wire streams and FlashProve's `Rom.OComp` Random Oracle Model compiler (`OnBytes` + `Iop.Ser` + `cmsRA_binding_at` + `CompilerTheorems.lean`) end-to-end across the full Milestone 3.2b verifier.
 17. **Milestone 5 — Technical Report & Claim Card:** Write up the protocol, incremental-specific optimizations, **formal ablation table** (step-by-step Layer 1 attribution + Layer 2 Roofline interactions across `ProverConfig`, `WeightOpenMode`, and `HardwareProfile`), span-adaptive policy analysis, 3-pillar security parity audit, and an `Inference Proofs`-style Claim Card.
+18. **Milestone 6 — Real H100 CUDA Incremental Prover Prototype & Empirical Roofline Validation (§11, \$100 GPU Budget):** Extend FlashProve's open-source CUDA prover (`prover/prover/cp_prove.cu`, reusing 100% of its existing Goldilocks/RS/BLAKE2b/Sumcheck kernels via host/orchestration plumbing) to run real head-to-head **Naive Repeated FlashProve vs. Incremental KV-Cache** benchmarks on Llama-3.1 8B & 70B on rented H100s, empirically validating our Layer 2 Roofline `CostModel.lean` on real silicon.
 
 ---
 
@@ -527,3 +528,23 @@ Built in two sequential engineering steps (both required for completion):
 ##### Acceptance Criteria for Milestone 4c
 - `lake build` succeeds on `kasper-thinkpad-2` with **zero `sorry`** and standard axioms `[propext, Classical.choice, Quot.sound]` only.
 - End-to-end raw `ByteArray` roundtrip + `Rom.OComp` multi-turn soundness theorem compiles cleanly for the full `SuccinctTurnProof` verifier (no partial/omitted layers).
+
+---
+
+## 11. Milestone 6 — Real H100 CUDA Incremental Prover Prototype & Empirical Roofline Validation (\$100 GPU Budget)
+
+### 11.1 Purpose & Reuse Strategy
+Anthropic's FlashProve repo ships the full open-source CUDA prover in `prover/` (`prover/prover/cp_prove.cu`, `prover/hash_commitment/hf_commit.cu`, `hf_keeper.cu`, `prover/tests/attention_sumchecks_test.cu`, `blocks/frame/cp_frame.cpp`). Rather than writing new low-level CUDA math kernels from scratch, Milestone 6 reuses **100% of FlashProve's existing Goldilocks, RS-encoding, BLAKE2b Merkle, Sumcheck, and LogUp CUDA kernels** — modifying only the host/orchestration layer to feed committed past KV blocks from Turn $t - 1$ into Turn $t$'s attention-sumcheck and folded-opening passes.
+
+### 11.2 Zero-Waste 3-Phase Execution Plan (\$100 Budget)
+1. **Phase 6a — Offline Design on Local CPU (\$0):**
+   - Audit `prover/prover/cp_prove.cu`, `prover/hash_commitment/hf_commit.cu`, and `blocks/frame/cp_frame.cpp` locally to design the exact minimal host/orchestration diff before renting any GPU time.
+2. **Phase 6b — Bring-Up & Debugging on Budget GPU (~\$15–\$25 on 1× 4090 / L40S):**
+   - Compile `cp_prove.cu`, verify FlashProve's existing CUDA tests (`base_kernels_test.cu`, `attention_sumchecks_test.cu`), and debug the incremental KV-cache diff on Llama-3.1 8B (5 GB VRAM, fits comfortably on a 24 GB GPU).
+3. **Phase 6c — Real H100 Head-to-Head Benchmarks (~\$35–\$50 on 1× H100 80GB + ~\$25–\$40 reserve / optional 1 hr 8× H100):**
+   - Run head-to-head **Naive Repeated FlashProve vs. Incremental KV-Cache** multi-turn benchmarks (`N = 1, 2, 5, 10, 20`, `c = 128`) on **Llama-3.1 8B** and **Llama-3.1 70B** (plus optional 1-hour validation on Maverick 400B `8× H100`).
+   - Compare real measured H100 wall-clock seconds, proof bytes, and VRAM/PCIe timings directly against our Layer 2 Roofline `CostModel.lean` predictions, folding the empirical table into Milestone 5's Technical Report and Claim Card.
+
+### 11.3 Acceptance Criteria for Milestone 6
+- Incremental `cp_prove.cu` passes FlashProve's verifier on real multi-turn Llama-3.1 8B (and 70B) sessions.
+- Empirical H100 speedup curve (`N = 1..20`) is recorded alongside our Layer 2 Roofline `CostModel.lean` predictions (quantifying exact prediction error on real silicon).
