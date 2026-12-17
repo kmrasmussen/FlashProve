@@ -1700,8 +1700,12 @@ def ablationKVOpenBytes (s : Settings) (N : Nat) (cfg : ProverConfig) (numQuerie
     match cfg.activationMode with
     | .explicitInProof => 0
     | .traceCommitted =>
-      let rKV := pastBlks * numQueries
-      (baseFoldB * rKV) / 65536 + activeRoots * 64
+      if cfg.explicitLSMReblind then
+        -- Constant O(1) per-block mask ratio `q / 65536` + tiny `O(log N)` merge-link bytes
+        (baseFoldB * numQueries) / 65536 + activeRoots * 64 + (Nat.log2 (max 1 N) + 1) * 512
+      else
+        let rKV := pastBlks * numQueries
+        (baseFoldB * rKV) / 65536 + activeRoots * 64
   baseFoldB + activeRoots * perRootB + zkMaskOverheadB
 
 /-- One row of the Milestone 3.3 Formal Ablation Table (Layer 1 attribution + Layer 2 Roofline). -/
@@ -1772,21 +1776,33 @@ def evalAblationRow (stepLabel modelLabel : String) (s : Settings) (hw : Hardwar
   let rBase := evalRooflineSessionCfg s hw sched true
   let rNaive := evalRooflineNaive s hw sched
   let rKV := pastBlks * numQueries
-  -- Wide-row packed (`k = 65,536`) ZK-RS mask overhead in basis points of KV (`~1.8%` at N=10, q=128)
+  -- Wide-row packed (`k = 65,536`) ZK-RS mask overhead in basis points of KV:
+  -- Static (`explicitLSMReblind = false`): `((N - 1) * q * 10_000) / 65536` (`1.8%` at N=10,
+  --   `12.5%` at N=65, `49.8%` at N=256, `99.8%` at N=512).
+  -- Explicit LSM Re-Blinding (`explicitLSMReblind = true`): constant `(q * 10_000) / 65536`
+  --   (`0.2%`, independent of `N → ∞`!).
   let zkMaskBps :=
     match cfg.activationMode with
     | .explicitInProof => 0
-    | .traceCommitted => (rKV * 10_000) / 65536
+    | .traceCommitted =>
+      if cfg.explicitLSMReblind then (numQueries * 10_000) / 65536
+      else (rKV * 10_000) / 65536
   -- RLC MatMul fusion reduces Sumcheck compute/bytes by ~18% (MatMul portion of layer Sumchecks)
   let scAdjUs :=
     if mmPerLayer < 7 then (rBase.sumcheck.totalUs * 82) / 100 else rBase.sumcheck.totalUs
-  -- ZK-RS wide-row KV mask overhead adds `< 0.2%` to total prover time (applied to `rsEncode` + `kvOpen`)
+  -- ZK-RS wide-row KV mask overhead applied to `rsEncode` + `kvOpen`
+  -- (plus tiny `O(log N)` merge-link overhead when `explicitLSMReblind = true`).
   let zkExtraUs :=
     match cfg.activationMode with
     | .explicitInProof => 0
     | .traceCommitted =>
-      ((rBase.rsEncode.totalUs + rBase.kvOpen.totalUs) * zkMaskBps) / 100_000 +
-        (rBase.sumcheck.totalUs * 5) / 1000
+      if cfg.explicitLSMReblind then
+        ((rBase.rsEncode.totalUs + rBase.kvOpen.totalUs) * zkMaskBps) / 100_000 +
+          (rBase.sumcheck.totalUs * 5) / 1000 +
+          (rBase.kvOpen.totalUs * (Nat.log2 (max 1 N) + 1)) / 10_000
+      else
+        ((rBase.rsEncode.totalUs + rBase.kvOpen.totalUs) * zkMaskBps) / 100_000 +
+          (rBase.sumcheck.totalUs * 5) / 1000
   let adjWallUs :=
     rBase.rsEncode.totalUs + rBase.merkleHash.totalUs + scAdjUs +
       rBase.weightOpen.totalUs + rBase.kvOpen.totalUs + zkExtraUs
@@ -1917,5 +1933,54 @@ theorem m32FullZK_matmulsPerLayer_lt_baseline :
     matmulsPerLayer ProverConfig.m32FullZK.matmulBatch <
       matmulsPerLayer ProverConfig.m3bBaseline.matmulBatch := by
   decide
+
+/-! ## 14. Milestone 4.7a — Long-Horizon Unbounded Streaming Scaling (`Section 11`) -/
+
+/-- Exact total KV mask symbols written across an `N`-turn session under static lifetime masking:
+    `N * (N - 1) * q` (`Θ(N² · q)`). -/
+def costModelStaticKVMaskSymbols (N q : Nat) : Nat :=
+  N * ((N - 1) * q)
+
+/-- Exact total KV mask symbols written across an `N`-turn session under explicit binary-LSM
+    re-blinding: `∑_{ℓ=0}^{⌊log2 N⌋} (N / 2^ℓ) * (2^ℓ * q)` (`O(N · q · log N)`). -/
+def costModelReblindedKVMaskSymbols (N q : Nat) : Nat :=
+  (List.range (Nat.log2 N + 1)).foldl (fun acc ℓ => acc + (N / 2 ^ ℓ) * ((2 ^ ℓ) * q)) 0
+
+/-- One row of Section 11: Long-Horizon Unbounded Streaming Scaling (Before Static M4.6 vs.
+    After Explicit LSM Re-Blinding M4.7a). -/
+structure LongHorizonReblindRow where
+  modelLabel : String
+  turns : Nat
+  staticMaskBps : Nat
+  reblindMaskBps : Nat
+  staticKVMaskSymbols : Nat
+  reblindKVMaskSymbols : Nat
+  staticWallUs : Nat
+  reblindWallUs : Nat
+  kvBlowupSavedBps : Nat
+  deriving Repr
+
+/-- Evaluate Section 11's Long-Horizon Unbounded Streaming Scaling table across
+    `8B (1xH100 B=1)`, `70B (1xH100 B=1)`, and `400B (8xH100 B=24)` for `N ∈ {10, 65, 256, 512}`,
+    `c = 128, q = 128` (strict every-turn, zero policy relaxation). -/
+def evalLongHorizonReblindTable (c q : Nat := 128) : List LongHorizonReblindRow :=
+  let configs : List (String × Settings × HardwareProfile × Nat) :=
+    [("Llama-3.1 8B  1xH100 B=1", llama8BSettings, hw8B, 1),
+     ("Llama-3.1 70B 1xH100 B=1", llama70BSettings, hw70B, 1),
+     ("Maverick 400B 8xH100 B=24", maverickSettings, maverick400B_8xH100, 24)]
+  let turnGrid : List Nat := [10, 65, 256, 512]
+  configs.flatMap fun (mLabel, s, hw, B) =>
+    turnGrid.map fun N =>
+      let rStat := evalAblationRow "M4.6 Static" mLabel s hw N c B .everyTurn ProverConfig.m46FullZK q
+      let rReb := evalAblationRow "M4.7a ReBlind" mLabel s hw N c B .everyTurn ProverConfig.m47aFullZK q
+      { modelLabel := mLabel
+        turns := N
+        staticMaskBps := rStat.zkMaskOverheadBps
+        reblindMaskBps := rReb.zkMaskOverheadBps
+        staticKVMaskSymbols := costModelStaticKVMaskSymbols N q
+        reblindKVMaskSymbols := costModelReblindedKVMaskSymbols N q
+        staticWallUs := rStat.rooflineWallUs
+        reblindWallUs := rReb.rooflineWallUs
+        kvBlowupSavedBps := rStat.zkMaskOverheadBps - rReb.zkMaskOverheadBps }
 
 end KVProve

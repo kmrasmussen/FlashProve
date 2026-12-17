@@ -5,6 +5,7 @@ import KVProve.CostProofs
 import KVProve.M31CostProofs
 import KVProve.M32CostProofs
 import KVProve.M46CostProofs
+import KVProve.M47aCostProofs
 import KVProve.M47bCostProofs
 
 /-!
@@ -982,7 +983,92 @@ theorem exec_proveTurnM46_asymptotic_composition
    (m46_nvlinkBarriers_asymptotic_depth_L s N hN hL).2,
    (m46_batchedTracePCS_depth_asymptotic s c numQueries).2.1⟩
 
-/-! ## Section 7 — Milestone 4.7b Formal Asymptotic Classification (Honest Pure Constant-Factor Win)
+/-! ## Section 7a — Milestone 4.7a Unbounded-Horizon Explicit LSM Re-Blinding Asymptotics
+
+Machine-checked asymptotic separation in session horizon `N → ∞` for Milestone 4.7a's Explicit
+LSM Re-Blinding optimization (zero `sorry`, standard axioms only):
+1. **Static Lifetime Masking (`m47a_static_kvMask_quadratic`):**
+   Total KV mask symbols grow quadratically as `Θ(N² · q)`:
+   `staticTotalMaskSymbols N q = N * (N - 1) * q`, with exact two-sided `Θ(N² · q)` bounds
+   `N * N * q ≤ 2 * staticTotalMaskSymbols N q` and `staticTotalMaskSymbols N q ≤ N * N * q` for `N ≥ 2`.
+2. **Explicit LSM Re-Blinding (`m47a_reblinded_kvMask_nlogn`):**
+   Total KV mask symbols drop to `O(N · q · log N)` (`≤ N * (Nat.log2 N + 1) * q`), strictly
+   beating static `Θ(N² · q)` for every `N ≥ 5, q ≥ 1`.
+3. **Constant `O(1)` Mask-to-Data Ratio (`m47a_reblinded_maskRatio_O1`):**
+   At every level `ℓ` and for unbounded horizon `N → ∞`, `r_ℓ / payloadElems_ℓ = q / D0` (`O(1)`).
+4. **Direct Executable Composition (`exec_proveTurnM47a_asymptotic_composition`):**
+   Composes the live executable `proveTurnM47a` prover directly with all M4.7a 3-pillar security,
+   unbounded-horizon `O(1)` mask-ratio, and `O(N q log N) < Θ(N² q)` theorems. -/
+
+/-- **Asymptotic Theorem 7a.1 (`m47a_static_kvMask_quadratic`):**
+    Under static lifetime masking, total KV mask symbols written across an `N`-turn session scale
+    as exact `Θ(N² · q)`: for every `N ≥ 2` and `q`,
+    `staticTotalMaskSymbols N q = N * (N - 1) * q`, `staticTotalMaskSymbols N q ≤ N * N * q`, and
+    `N * N * q ≤ 2 * staticTotalMaskSymbols N q`. -/
+theorem m47a_static_kvMask_quadratic (N q : Nat) (hN : 2 ≤ N) :
+    staticTotalMaskSymbols N q = N * ((N - 1) * q) ∧
+    staticTotalMaskSymbols N q ≤ N * N * q ∧
+    N * N * q ≤ 2 * staticTotalMaskSymbols N q := by
+  unfold staticTotalMaskSymbols kvRepeatedOpeningMaskBudget
+  refine ⟨rfl, ?_, ?_⟩
+  · have h1 : N - 1 ≤ N := Nat.sub_le N 1
+    have h2 : (N - 1) * q ≤ N * q := Nat.mul_le_mul_right q h1
+    have h3 : N * ((N - 1) * q) ≤ N * (N * q) := Nat.mul_le_mul_left N h2
+    simpa [Nat.mul_assoc] using h3
+  · have h1 : N ≤ 2 * (N - 1) := by omega
+    have h2 : N * (N * q) ≤ (2 * (N - 1)) * (N * q) := Nat.mul_le_mul_right (N * q) h1
+    have hL : N * N * q = N * (N * q) := Nat.mul_assoc N N q
+    have hR : (2 * (N - 1)) * (N * q) = 2 * (N * ((N - 1) * q)) := by
+      simp [Nat.mul_assoc, Nat.mul_left_comm]
+    omega
+
+/-- **Asymptotic Theorem 7a.2 (`m47a_reblinded_kvMask_nlogn`):**
+    Under Milestone 4.7a Explicit LSM Re-Blinding, total KV mask symbols written across an `N`-turn
+    session satisfy the exact `O(N · q · log N)` bound `≤ N * (Nat.log2 N + 1) * q` for ALL `(N, q)`,
+    and strictly beat static `Θ(N² · q)` for every `N ≥ 5, q ≥ 1`. -/
+theorem m47a_reblinded_kvMask_nlogn (N q : Nat) :
+    reblindedLSMTotalMaskSymbols N q ≤ N * (Nat.log2 N + 1) * q ∧
+    (5 ≤ N → 1 ≤ q → reblindedLSMTotalMaskSymbols N q < staticTotalMaskSymbols N q) :=
+  ⟨(reblindedLSM_beats_static_mask_asymptotic N 0 q).2.1,
+   (reblindedLSM_beats_static_mask_asymptotic N 0 q).2.2⟩
+
+/-- **Asymptotic Theorem 7a.3 (`m47a_reblinded_maskRatio_O1`):**
+    For unbounded horizon `N → ∞`, every level-`ℓ` re-blinded LSM block maintains an exact `O(1)`
+    constant mask-to-data ratio `q / D0` independent of both `ℓ` and `N`. -/
+theorem m47a_reblinded_maskRatio_O1 (ℓ q D0 scale : Nat) :
+    lsmLevelMaskBudget ℓ q * D0 = q * lsmLevelPayloadElems ℓ D0 ∧
+    (scale * lsmLevelMaskBudget ℓ q) / lsmLevelPayloadElems ℓ D0 = (scale * q) / D0 :=
+  exec_m47a_maskRatio_const_unbounded ℓ q D0 scale
+
+open OnBytes in
+/-- **Extrinsic Composition 7a.4 (`exec_proveTurnM47a_asymptotic_composition`):**
+    Direct executable composition linking the live Milestone 4.7a prover (`proveTurnM47a`) to:
+    1. `0` bytes of clear intermediate activations (`m47aTurnExplicitActivationBytes p = 0`),
+    2. `refusedHandsOutNoProofM47a` (`0` bytes on refusal),
+    3. `O(1)` constant mask-to-data ratio `q / D0` at every LSM level `ℓ` (unbounded `N → ∞`),
+    4. `O(N q log N)` total amortized KV mask work (`≤ N * (Nat.log2 N + 1) * q`), and
+    5. strict asymptotic dominance `reblindedLSMTotalMaskSymbols N q < staticTotalMaskSymbols N q`
+       over static `Θ(N² q)` for every `N ≥ 8, q ≥ 1`. -/
+theorem exec_proveTurnM47a_asymptotic_composition
+    (s : Settings) (t : Tables) (w : Weights) (pw : ProverZKRSWeights)
+    (ps : ProverStateM47a) (turn : Turn) (spans : Array PolicySpan)
+    (receipt? : Option InputReceipt) (macKey : ByteArray)
+    (N ℓ q D0 scale numQueries : Nat) (p : ReblindedTurnProofM47a)
+    (hAcc : (proveTurnM47a s t w pw ps turn spans receipt? macKey numQueries).1 = .accepted p)
+    (hN : 8 ≤ N) (hq : 1 ≤ q) :
+    m47aTurnExplicitActivationBytes p = 0 ∧
+    refusedHandsOutNoProofM47a
+      (proveTurnM47a s t w pw ps turn spans receipt? macKey numQueries).1 ∧
+    (scale * lsmLevelMaskBudget ℓ q) / lsmLevelPayloadElems ℓ D0 = (scale * q) / D0 ∧
+    reblindedLSMTotalMaskSymbols N q ≤ N * (Nat.log2 N + 1) * q ∧
+    reblindedLSMTotalMaskSymbols N q < staticTotalMaskSymbols N q :=
+  ⟨proveTurnM47a_zero_clear_activations s t w pw ps turn spans receipt? macKey numQueries p hAcc,
+   proveTurnM47a_refusedHandsOutNoProof s t w pw ps turn spans receipt? macKey numQueries,
+   (m47a_reblinded_maskRatio_O1 ℓ q D0 scale).2,
+   (m47a_reblinded_kvMask_nlogn N q).1,
+   (exec_m47a_totalMaskSymbols_strict_lt_static N q hN hq).2.1⟩
+
+/-! ## Section 7b — Milestone 4.7b Formal Asymptotic Classification (Honest Pure Constant-Factor Win)
 
 Milestone 4.7b (Virtualized Residual Additions + `(K, V)` Trace Deduplication in `C_trace^(t)`)
 is honestly classified as `OptimizationKind.constantFactor` in session length `N`:
@@ -1001,13 +1087,13 @@ def m47bVirtualTraceCatalogEntry : ClassifiedEntry :=
     factorOrNote := "Honest constant-factor reduction (-4.1% to -4.9% trace elems: 2*width general virtual residuals + 4*d_kv incremental-only KV dedup)"
     formalWitness := "m47b_traceElems_constant_factor_strict_lt & exec_proveTurnM47b_constant_factor_composition" }
 
-/-- **Theorem 7.1 (`m47b_classification_is_constantFactor`):**
+/-- **Theorem 7b.1 (`m47b_classification_is_constantFactor`):**
     Milestone 4.7b is formally classified as `OptimizationKind.constantFactor` in `N`. -/
 theorem m47b_classification_is_constantFactor :
     m47bVirtualTraceCatalogEntry.kind = OptimizationKind.constantFactor :=
   rfl
 
-/-- **Theorem 7.2 (`m47b_traceElems_constant_factor_strict_lt`):**
+/-- **Theorem 7b.2 (`m47b_traceElems_constant_factor_strict_lt`):**
     For EVERY model `s` with positive width or KV width (`0 < s.width ∨ 0 < s.keyValueWidth`)
     and every session `(N, c)` with `N ≥ 1, c ≥ 1, s.layers ≥ 1`:
     1. Per-token per-layer committed trace elements strictly decrease by the exact constant
@@ -1046,7 +1132,7 @@ theorem m47b_traceElems_constant_factor_strict_lt
   exact ⟨hEq, hLt, Nat.mul_lt_mul_of_pos_left hLt hMulPos⟩
 
 open OnBytes in
-/-- **Extrinsic Composition 7.3 (`exec_proveTurnM47b_constant_factor_composition`):**
+/-- **Extrinsic Composition 7b.3 (`exec_proveTurnM47b_constant_factor_composition`):**
     Direct executable composition linking the live Milestone 4.7b prover (`proveTurnM47b`) to:
     1. `0` bytes of clear intermediate activations (`m47bTurnExplicitActivationBytes p = 0`),
     2. `refusedHandsOutNoProofM47b` (`0` bytes on refusal),

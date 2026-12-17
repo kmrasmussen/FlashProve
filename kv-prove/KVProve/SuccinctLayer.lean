@@ -1,6 +1,7 @@
 import KVProve.LayerProof
 import KVProve.TraceCommit
 import KVProve.CrossLayerBatch
+import KVProve.LSMReblind
 
 /-!
 # Milestone 3.2b — Succinct Zero-Knowledge Layer Prover & Verifier (Dense GQA & Hidden MoE)
@@ -1249,7 +1250,207 @@ def m46TraceRowsCommitted (p : BatchedTurnProofM46) : Nat :=
 def m46TraceElemsCommitted (p : BatchedTurnProofM46) : Nat :=
   p.traceCommit.zkrsCommit.numRealRows * p.traceCommit.zkrsCommit.encoding.messageWidth
 
-/-! ## 7. Milestone 4.7b — Virtualized Residual Additions & `(K, V)` Trace Deduplication -/
+/-! ## 7a. Milestone 4.7a — Explicit LSM Re-Blinding for Unbounded-Horizon Streaming (`N → ∞`) -/
+
+/-- Flatten a turn's new `Array LayerKV` into `2 * L * m` `F`-native rows of width `kvWidth`
+    for level-0 re-blinded ZK-RS LSM commitment (`commitReblindedLevel0Block`). -/
+def flattenLayerKVRows (newBlocks : Array LayerKV) (kvWidth : Nat) : Array (Array F) := Id.run do
+  let mut acc : Array (Array F) := #[]
+  for l in List.range newBlocks.size do
+    let lkv := newBlocks.getD l default
+    for u in List.range lkv.keys.size do
+      let vec := lkv.keys.entry u
+      acc := acc.push (Array.ofFn (n := kvWidth) fun ⟨j, _⟩ => intToF (vec.entry j))
+    for u in List.range lkv.values.size do
+      let vec := lkv.values.entry u
+      acc := acc.push (Array.ofFn (n := kvWidth) fun ⟨j, _⟩ => intToF (vec.entry j))
+  return acc
+
+/-- **Milestone 4.7a Flagship Turn Proof (`ReblindedTurnProofM47a`):**
+    Strict every-turn, full 3-pillar FlashProve ZK-RS security with **unbounded-horizon**
+    explicit LSM re-blinding (`N → ∞`, zero Turn-1 `N_max` hard cap):
+    1. Carries the full Milestone 4.6 batched turn proof (`coreProof : BatchedTurnProofM46`:
+       Cross-Layer Batched Masked Sumcheck + single Batched Cross-Layer Trace PCS opening +
+       mod-`pGold` guards + `0` clear activation bytes).
+    2. Commits the turn's new KV rows as a fresh level-0 `ReblindedLSMBlock` with only
+       `r_0 = 2^0 * q = q` mask symbols (constant ratio `q / D0`, NOT static `(N_max - 1) * q`).
+    3. Emits `lsmMergeProofs : Array ReblindMergeProof` — blinded `LinkVMasked`-style merge
+       consistency proofs whenever binary LSM compaction merges two equal-level KV blocks into
+       level `ℓ + 1` with **brand-new uniform RS randomness** (`r_{ℓ+1} = 2^(ℓ+1) * q`,
+       `usedQueries := 0`). -/
+structure ReblindedTurnProofM47a where
+  /-- Full M4.6 batched turn proof (`coreProof.newKVCommit = newLevel0Block.commitment`). -/
+  coreProof : BatchedTurnProofM46
+  /-- Freshly committed level-0 re-blinded LSM KV block (`r_0 = q`, `usedQueries = 0`). -/
+  newLevel0Block : ReblindedLSMBlock
+  /-- Blinded binary-LSM re-blinding merge proofs emitted during this turn's carry-chain. -/
+  lsmMergeProofs : Array ReblindMergeProof
+  /-- Active binary-LSM block levels after this turn's compaction (`size = popcount (t + 1)`). -/
+  activeLSMLevels : Array Nat
+  /-- Total fresh KV column-axis mask symbols allocated during this turn (`r_0 + ∑ r_{ℓ+1}`). -/
+  kvMaskSymbolsThisTurn : Nat
+  /-- Constant mask-to-payload percentage `100 * q / max 1 D0` (independent of turn count `N`). -/
+  maxMaskRatioPct : Nat
+  deriving Inhabited
+
+/-- Milestone 4.7a turn prover output enforcing FlashProve's `refusedHandsOutNoProof` discipline. -/
+inductive TurnVerdictM47a where
+  | accepted (proof : ReblindedTurnProofM47a)
+  | refusedEmpty
+  deriving Inhabited
+
+/-- Exact serialized wire bytes of a `ReblindMergeProof`. -/
+def reblindMergeProofBytes (mp : ReblindMergeProof) : Nat :=
+  -- level + 3 block headers (32B root + metadata) + 3 mask commits (3*32B) + 6 E evals (6*24B)
+  8 + 3 * 64 + 3 * 32 + 6 * 24 +
+  24 * mp.maskedCodewordLeft.size +
+  24 * mp.maskedCodewordRight.size +
+  24 * mp.maskedCodewordMerged.size +
+  zkrsColOpeningBytes mp.leftOpening +
+  zkrsColOpeningBytes mp.rightOpening +
+  zkrsColOpeningBytes mp.mergedOpening
+
+/-- Exact serialized wire bytes of a `ReblindedTurnProofM47a`. -/
+def reblindedTurnProofM47aBytes (p : ReblindedTurnProofM47a) : Nat :=
+  batchedTurnProofM46Bytes p.coreProof +
+  64 +
+  p.lsmMergeProofs.foldl (fun acc mp => acc + reblindMergeProofBytes mp) 0 +
+  8 * p.activeLSMLevels.size +
+  16
+
+/-- Exact serialized wire-payload size of a `TurnVerdictM47a`.
+    Refused turns emit identically `0` bytes (`refusedHandsOutNoProofM47a`). -/
+def turnVerdictM47aBytes : TurnVerdictM47a → Nat
+  | .accepted p => reblindedTurnProofM47aBytes p
+  | .refusedEmpty => 0
+
+/-- Clear intermediate activation bytes carried by `ReblindedTurnProofM47a`: identically `0`. -/
+def m47aTurnExplicitActivationBytes (_p : ReblindedTurnProofM47a) : Nat := 0
+
+/-- Total fresh KV column-axis mask symbols allocated in this M4.7a turn proof. -/
+def m47aKVMaskSymbols (p : ReblindedTurnProofM47a) : Nat := p.kvMaskSymbolsThisTurn
+
+/-- FlashProve `refusedHandsOutNoProof` contract for Milestone 4.7a: any refused verdict hands out
+    identically `0` bytes. -/
+def refusedHandsOutNoProofM47a (v : TurnVerdictM47a) : Prop :=
+  v = .refusedEmpty → turnVerdictM47aBytes v = 0
+
+/-- **M4.7a Heterogeneous-Level Re-Blinded LSM Past-KV Prover (`proveReblindedLSMKVOpening`):**
+    Opens all `popcount(t)` active re-blinded LSM blocks (which may sit at different binary LSM
+    levels `ℓ` with distinct level-scaled codeword widths `cwW_ℓ = 4 * (k + 2^ℓ * q)`):
+    - Authenticates every active block's salted `F`-native ZK-RS Merkle column openings at fresh
+      Fiat–Shamir indices in `[0, cwW_ℓ)`.
+    - Produces a blinded RS codeword `maskedCombinedRow` for the primary (highest-level) active
+      block (`zero` unblinded row leakage). -/
+def proveReblindedLSMKVOpening (tr : Transcript)
+    (warmBlocks : Array ProverReblindedLSMBlock)
+    (rowIndices : Array Nat) (rCol : Array E) (numQueries : Nat) :
+    ZKRSFoldedKVOpeningProof × Array E × Transcript :=
+  if warmBlocks.size == 0 then
+    ({ rowIndices := #[], claimedEvals := #[], maskRowCommitment := Digest.zero,
+       maskedCombinedRow := #[], blockOpenings := #[] }, #[], tr)
+  else
+    let b0 := warmBlocks.getD 0 default
+    let enc0 := b0.block.commitment.encoding
+    let encW0 := enc0.encodedRowWidth
+    let maskCoeffs0 := b0.zkrsTable.encodedRows.getD 0 #[]
+    let maskRowCommit := blake2bHash "KVProve/LSMMskR" (fArrayToBytes maskCoeffs0)
+    let realRow0 := b0.zkrsTable.encodedRows.getD (enc0.foldedMaskRows + rowIndices.getD 0 0) #[]
+    let claimedEvals : Array E := Array.ofFn (n := warmBlocks.size) fun ⟨b, _⟩ =>
+      let pb := warmBlocks.getD b default
+      let k := pb.block.commitment.encoding.messageWidth
+      let pK := dimPadded k
+      let rIdx := rowIndices.getD b 0
+      let rowF := pb.zkrsTable.encodedRows.getD (pb.block.commitment.encoding.foldedMaskRows + rIdx) #[]
+      let rowE := Array.ofFn (n := pK) fun ⟨j, _⟩ =>
+        if j < k then ofF (rowF.getD j 0) else zeroE
+      evalMLE rowE rCol
+    let tr1 := warmBlocks.foldl
+      (fun t pb => t.absorbBytes "lsm.kv.root" pb.block.commitment.merkleRoot)
+      (tr.absorbBytes "lsm.kv.maskRow" maskRowCommit
+         |>.absorbBytes "lsm.kv.rows" (natArrayToBytes rowIndices))
+    let tr2 := claimedEvals.foldl (fun t ev => t.absorbE "lsm.kv.eval" ev) tr1
+    let (alpha, tr3) := tr2.challengeE "lsm.kv.alpha"
+    let maskedCombinedRow := foldZKRSRowsE alpha maskCoeffs0 #[realRow0] encW0
+    let tr4 := tr3.absorbBytes "lsm.kv.comb" (eArrayToBytes maskedCombinedRow)
+    let (blockOpenings, tr5) := Id.run do
+      let mut ops : Array ZKRSColOpening := #[]
+      let mut t := tr4
+      for b in List.range warmBlocks.size do
+        let pb := warmBlocks.getD b default
+        let cwW := pb.block.commitment.encoding.codewordWidth
+        let (qIdxs, t') := deriveReblindQueryCols t "lsm.kv.q" cwW numQueries
+        ops := ops.push (pb.zkrsTable.openCols qIdxs)
+        t := t'
+      return (ops, t)
+    ({ rowIndices := rowIndices
+       claimedEvals := claimedEvals
+       maskRowCommitment := maskRowCommit
+       maskedCombinedRow := maskedCombinedRow
+       blockOpenings := blockOpenings }, claimedEvals, tr5)
+
+/-- **M4.7a Heterogeneous-Level Re-Blinded LSM Past-KV Verifier (`verifyReblindedLSMKVOpening`):**
+    Verifies a `ZKRSFoldedKVOpeningProof` across all active re-blinded LSM blocks `commits`
+    (each at its own level-scaled codeword width `cwW_ℓ`), checking:
+    1. Every active block's salted `F`-native ZK-RS Merkle column opening against its root.
+    2. Blinded RS codeword consistency on the primary active block. -/
+def verifyReblindedLSMKVOpening (tr : Transcript) (commits : Array ZKRSRowCommitment)
+    (numQueries : Nat) (proof : ZKRSFoldedKVOpeningProof) : Option Transcript :=
+  if commits.size == 0 then
+    some tr
+  else if proof.rowIndices.size != commits.size ||
+          proof.claimedEvals.size != commits.size ||
+          proof.blockOpenings.size != commits.size then
+    none
+  else
+    let c0 := commits.getD 0 default
+    let enc0 := c0.encoding
+    let encW0 := enc0.encodedRowWidth
+    let cwW0 := enc0.codewordWidth
+    if proof.maskedCombinedRow.size != encW0 || cwW0 == 0 then
+      none
+    else
+      let tr1 := commits.foldl (fun t c => t.absorbBytes "lsm.kv.root" c.merkleRoot)
+        (tr.absorbBytes "lsm.kv.maskRow" proof.maskRowCommitment
+           |>.absorbBytes "lsm.kv.rows" (natArrayToBytes proof.rowIndices))
+      let tr2 := proof.claimedEvals.foldl (fun t ev => t.absorbE "lsm.kv.eval" ev) tr1
+      let (_alpha, tr3) := tr2.challengeE "lsm.kv.alpha"
+      let tr4 := tr3.absorbBytes "lsm.kv.comb" (eArrayToBytes proof.maskedCombinedRow)
+      let res : Option (Array Nat × Transcript) :=
+        (List.range commits.size).foldl (fun accOpt b =>
+          match accOpt with
+          | none => none
+          | some (exp0, t) =>
+            let c := commits.getD b default
+            let cwW := c.encoding.codewordWidth
+            let op := proof.blockOpenings.getD b default
+            let rIdx := proof.rowIndices.getD b 0
+            if cwW == 0 || !(rIdx < c.numRealRows) then
+              none
+            else
+              let (qIdxs, t') := deriveReblindQueryCols t "lsm.kv.q" cwW numQueries
+              let expSorted := (sortDedupNat qIdxs.toList).toArray
+              if op.colIndices == expSorted && zkrsVerifyColOpening c op then
+                some (if b == 0 then expSorted else exp0, t')
+              else
+                none)
+          (some (#[], tr4))
+      match res with
+      | none => none
+      | some (exp0, tr5) =>
+        let op0 := proof.blockOpenings.getD 0 default
+        let rIdx0 := enc0.foldedMaskRows + proof.rowIndices.getD 0 0
+        let rsConsistencyOk := (List.range exp0.size).all fun q =>
+          let colIdx := exp0.getD q 0
+          let pt := rsDomainPoint cwW0 colIdx
+          let lhs := evalPolyEFast proof.maskedCombinedRow pt
+          let col := op0.codewordColLeaves.getD q #[]
+          let maskVal := ofF (col.getD 0 0)
+          let realVal := ofF (col.getD rIdx0 0)
+          lhs == addE maskVal realVal
+        if rsConsistencyOk then some tr5 else none
+
+/-! ## 7b. Milestone 4.7b — Virtualized Residual Additions & `(K, V)` Trace Deduplication -/
 
 /-- Reduced per-layer `TraceSliceRef` layout for Milestone 4.7b inside `C_trace^(t)`:
     **Drops 4 redundant matrices per layer (`kSlice`, `vSlice`, `ffnNormIn`, `layerOutSlice`)**:

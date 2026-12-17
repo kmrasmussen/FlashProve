@@ -132,6 +132,10 @@ structure ProverConfig where
   /-- Milestone 4.6: collapse per-layer Trace PCS openings (`14L + 4`) into ONE cross-layer
       RLC-folded `TraceOpeningProof` against `C_trace^(t)` (`O(L log(Lcd)) → O(log(Lcd) + L)`). -/
   batchedCrossLayerTracePCS : Bool := false
+  /-- Milestone 4.7a: explicit binary-LSM re-blinding on merges (`r_ℓ = 2^ℓ · q`, constant
+      `O(1)` mask-to-data ratio `q / D0` for unbounded horizon `N → ∞`, eliminating static
+      `(N_max - 1) · q` Turn-1 KV mask blowup). -/
+  explicitLSMReblind : Bool := false
   /-- Milestone 4.7b: virtualize linear residual additions (`attnRes = x + attnAdd`,
       `layerOut = attnRes + ffnAdd`) and deduplicate `(K, V)` from `C_trace^(t)` by binding
       directly against `C_KV^(t)` (`newKVCommit`), saving `2 * width + 4 * keyValueWidth`
@@ -158,11 +162,25 @@ def ProverConfig.m46FullZK : ProverConfig :=
     crossLayerBatchSumcheck := true
     batchedCrossLayerTracePCS := true }
 
+/-- Full Milestone 4.7a Flagship Unbounded-Horizon configuration: M4.6 Full ZK +
+    Explicit Binary-LSM Re-Blinding (`explicitLSMReblind = true`, `O(1)` mask ratio `q / D0`,
+    `O(N q log N)` total mask work vs. static `Θ(N² q)`, unbounded `N → ∞`). -/
+def ProverConfig.m47aFullZK : ProverConfig :=
+  { ProverConfig.m46FullZK with
+    explicitLSMReblind := true }
+
 /-- Full Milestone 4.7b Flagship End-to-End configuration: M4.6 Full 3-Pillar ZK +
     Virtualized Residual Additions & `(K, V)` Trace Deduplication in `C_trace^(t)`
     (strict every-turn, zero policy relaxation). -/
 def ProverConfig.m47bFullZK : ProverConfig :=
   { ProverConfig.m46FullZK with
+    virtualizeResidualsAndDedupKV := true }
+
+/-- Unified Milestone 4.7 Flagship End-to-End configuration: M4.6 Full 3-Pillar ZK +
+    Explicit Binary-LSM Re-Blinding (`M4.7a`) + Virtualized Residuals & `(K, V)` Trace
+    Deduplication (`M4.7b`). -/
+def ProverConfig.m47FullZK : ProverConfig :=
+  { ProverConfig.m47aFullZK with
     virtualizeResidualsAndDedupKV := true }
 
 /-- Tracks both FlashProve's Leaf-Table query budget (`batches-per-leaf-table = 688,127` in
