@@ -39,6 +39,20 @@ open KVProve
 #print axioms KVProve.m3bBaseline_merkleHashes_mono_in_pastBlocks
 #print axioms KVProve.m3bBaseline_pastKVOpeningBytes_mono_in_pastBlocks
 #print axioms KVProve.prodUncompacted_kvOpeningBytes_mono_in_t
+#print axioms KVProve.zkrs_verifyOpening_complete
+#print axioms KVProve.traceCommit_verifyOpening_complete
+#print axioms KVProve.maskedSumcheckCore_complete
+#print axioms KVProve.maskedSumcheck_complete
+#print axioms KVProve.proveTurnM32_refusedHandsOutNoProof
+#print axioms KVProve.proveTurnM32_refused_when_budget_exhausted
+#print axioms KVProve.verifyTurnM32_rejects_refusedEmpty
+#print axioms KVProve.verifyTurnM32_rejects_exhausted_budget
+#print axioms KVProve.proveTurnM32_zero_clear_activations
+#print axioms KVProve.commitTrace_hides_queries
+#print axioms KVProve.commitTrace_blowup_four
+#print axioms KVProve.commitTrace_soundness_distance_ge_two
+#print axioms KVProve.commitZKRSKVBlock_hides_session
+#print axioms KVProve.commitZKRSKVBlock_soundness_distance_ge_two
 
 namespace KVProveVerifyTest
 
@@ -536,10 +550,277 @@ def runVerifyTests : IO UInt32 := do
   IO.println s!"  Attack 8 (Tampered KV entry in LSM merge)  : accept={ok8} (badLeaf={ok8a}, badEval={ok8b}), stateUnchanged={unchanged8} -> {if !ok8 && unchanged8 then "REJECTED (PASS)" else "FAIL"}"
   if ok8 || !unchanged8 then return 1
 
-  IO.println "\nALL MILESTONE 3b + 3.1b TESTS PASSED (Honest 3-Turn & 9-Turn Sessions + 8/8 Adversarial Rejections)!"
+  return 0
+
+/-! ## 3. Milestone 3.2b Full 3-Pillar Security-Parity Test Suite -/
+
+def runM32Tests : IO UInt32 := do
+  let s := mkSettings
+  let tables := mkTables 16 4
+  let weights := mkWeights s
+  let macKey : ByteArray := blake2bHash "KVProve/TestKey" "tool-mac-secret-key-m3b".toUTF8
+  let extInputs : Array (Array Nat) := #[#[1, 2], #[3, 4], #[5, 6]]
+  let mut genKV := KVCache.empty s.layers
+  let mut honestTurns : Array Turn := #[]
+  for idx in List.range extInputs.size do
+    match generateGreedyTurn s tables weights genKV extInputs[idx]! 2 with
+    | none =>
+      IO.println s!"FAIL: generateGreedyTurn failed on turn {idx + 1}"
+      return 1
+    | some (turn, nextKV) =>
+      honestTurns := honestTurns.push turn
+      genKV := nextKV
+
+  -- ============================================================================
+  -- [5] Milestone 3.2b: Full 3-Pillar FlashProve Security-Parity Suite
+  --     (ZK-RS Encoding, Blinded Trace PCS, Masked Sumcheck/LogUp, Hidden MoE,
+  --      Refusal/Budget Discipline & Attacks 9-10 -> 10/10 Adversarial Rejections)
+  -- ============================================================================
+  IO.println "\n================================================================================"
+  IO.println "MILESTONE 3.2b: FULL 3-PILLAR ZK-RS TRACE PCS, HIDDEN MoE & REFUSAL SUITE"
+  IO.println "================================================================================"
+
+  -- [5a] Honest 3-Turn Dense GQA (`experts = 0`) under `proveTurnM32` / `verifyTurnM32`
+  IO.println "\n[5a] Honest 3-Turn Dense GQA (experts = 0) — ZK-RS Trace PCS & Masked Sumcheck/LogUp"
+  let (wc32D, pw32D) := commitZKRSWeights s weights 24
+  let mut ps32D := ProverStateM32.init s wc32D 4 4
+  let mut st32D := SessionStateM32.init wc32D.root 4 4
+  let mut savedDenseProof : SuccinctTurnProof := default
+  let mut savedDenseStBefore : SessionStateM32 := st32D
+  let mut savedDenseTurn : Turn := default
+  let mut savedDenseSpans : Array PolicySpan := #[]
+  for idx in List.range honestTurns.size do
+    let turn := honestTurns[idx]!
+    let spans : Array PolicySpan := (PolicySpan.allExact turn.modelOutput.size).toArray
+    let (verdict, psNext) := proveTurnM32 s tables weights pw32D ps32D turn spans none macKey 4
+    match verdict with
+    | .refusedEmpty =>
+      IO.println s!"FAIL: proveTurnM32 (Dense) unexpectedly refused Turn {idx + 1}"
+      return 1
+    | .accepted p =>
+      let (ok, stNext) := verifyTurnM32 s wc32D st32D turn spans none macKey 4 verdict
+      if !ok then
+        IO.println s!"FAIL: verifyTurnM32 (Dense) rejected honest Turn {idx + 1}"
+        return 1
+      if succinctTurnExplicitActivationBytes p != 0 then
+        IO.println "FAIL: Dense SuccinctTurnProof had non-zero clear activations"
+        return 1
+      if idx == 1 then
+        savedDenseProof := p
+        savedDenseStBefore := st32D
+        savedDenseTurn := turn
+        savedDenseSpans := spans
+      IO.println s!"  Dense T{idx + 1}: accept={ok}, clearActBytes={succinctTurnExplicitActivationBytes p}, rsBlowup={p.traceCommit.zkrsCommit.encoding.rsBlowup}, kvUsedQ={stNext.budget.kvBlockUsedQueries}/{stNext.budget.kvBlockMaskBudget}, verdictBytes={turnVerdictBytes verdict} -> PASS"
+      ps32D := psNext
+      st32D := stNext
+
+  -- [5b] Honest 3-Turn MoE (`experts = 2`, `isMixture 1 = true`) under `proveTurnM32` / `verifyTurnM32`
+  IO.println "\n[5b] Honest 3-Turn MoE (experts = 2, isMixture 1 = true) — Hidden MoE Router & Expert FFN"
+  let sMoE : Settings := { s with experts := 2, expertHidden := 8 }
+  let mkMoELw (l seed : Nat) : LayerWeights :=
+    let isMix := sMoE.isMixture l
+    let shH := if isMix then sMoE.expertHidden else sMoE.hidden
+    { query := mkMatrix sMoE.width sMoE.queryWidth (seed + 10)
+      key := mkMatrix sMoE.width sMoE.keyValueWidth (seed + 20)
+      value := mkMatrix sMoE.width sMoE.keyValueWidth (seed + 30)
+      output := mkMatrix sMoE.queryWidth sMoE.width (seed + 40)
+      shared := mkGatedWeights sMoE.width shH (seed + 50)
+      router := if isMix then mkMatrix sMoE.width sMoE.experts (seed + 60) else #[]
+      routed := if isMix then
+          tabulate sMoE.experts fun e =>
+            mkGatedWeights sMoE.width sMoE.expertHidden (seed + 70 + e * 10)
+        else #[] }
+  let weightsMoE : Weights :=
+    { embedding := mkMatrix sMoE.vocabulary sMoE.width 1
+      perLayer := tabulate sMoE.layers fun l => mkMoELw l (100 * (l + 1))
+      head := mkMatrix sMoE.width sMoE.vocabulary 999 }
+  if !wellFormed sMoE tables weightsMoE then
+    IO.println "FAIL: MoE fixture is not wellFormed"
+    return 1
+  let mut genKVMoE := KVCache.empty sMoE.layers
+  let mut moeTurns : Array Turn := #[]
+  for idx in List.range extInputs.size do
+    match generateGreedyTurn sMoE tables weightsMoE genKVMoE extInputs[idx]! 2 with
+    | none =>
+      IO.println s!"FAIL: generateGreedyTurn (MoE) failed on turn {idx + 1}"
+      return 1
+    | some (turn, nextKV) =>
+      moeTurns := moeTurns.push turn
+      genKVMoE := nextKV
+  let (wc32M, pw32M) := commitZKRSWeights sMoE weightsMoE 24
+  let mut ps32M := ProverStateM32.init sMoE wc32M 4 4
+  let mut st32M := SessionStateM32.init wc32M.root 4 4
+  let mut savedMoEProof : SuccinctTurnProof := default
+  let mut savedMoEStBefore : SessionStateM32 := st32M
+  let mut savedMoETurn : Turn := default
+  let mut savedMoESpans : Array PolicySpan := #[]
+  for idx in List.range moeTurns.size do
+    let turn := moeTurns[idx]!
+    let spans : Array PolicySpan := (PolicySpan.allExact turn.modelOutput.size).toArray
+    let (verdict, psNext) := proveTurnM32 sMoE tables weightsMoE pw32M ps32M turn spans none macKey 4
+    match verdict with
+    | .refusedEmpty =>
+      IO.println s!"FAIL: proveTurnM32 (MoE) unexpectedly refused Turn {idx + 1}"
+      return 1
+    | .accepted p =>
+      let (ok, stNext) := verifyTurnM32 sMoE wc32M st32M turn spans none macKey 4 verdict
+      if !ok then
+        IO.println s!"FAIL: verifyTurnM32 (MoE) rejected honest Turn {idx + 1}"
+        return 1
+      let lp1 := p.layerProofs.getD 1 default
+      if !lp1.isMixture || lp1.moeRouter.isNone || lp1.moeExpertFFN.isNone then
+        IO.println "FAIL: MoE layer 1 did not emit HiddenMoERouterProof + HiddenMoEExpertFFNProof"
+        return 1
+      if idx == 1 then
+        savedMoEProof := p
+        savedMoEStBefore := st32M
+        savedMoETurn := turn
+        savedMoESpans := spans
+      IO.println s!"  MoE   T{idx + 1}: accept={ok}, layer1.isMixture={lp1.isMixture}, clearActBytes={succinctTurnExplicitActivationBytes p}, verdictBytes={turnVerdictBytes verdict} -> PASS"
+      ps32M := psNext
+      st32M := stNext
+
+  -- [5c] Refusal Discipline Test (`refusedHandsOutNoProof` + Exhausted `BudgetState`)
+  IO.println "\n[5c] Refusal Discipline & Enforced Budget Gate (`refusedHandsOutNoProof`)"
+  let exhaustedBudget : BudgetState :=
+    { st32D.budget with kvBlockUsedQueries := st32D.budget.kvBlockMaskBudget }
+  let psExhausted : ProverStateM32 :=
+    { ps32D with session := { ps32D.session with budget := exhaustedBudget } }
+  let stExhausted : SessionStateM32 := { st32D with budget := exhaustedBudget }
+  let (refVerdict1, _) :=
+    proveTurnM32 s tables weights pw32D psExhausted savedDenseTurn savedDenseSpans none macKey 4
+  let (verRef1, _) :=
+    verifyTurnM32 s wc32D stExhausted savedDenseTurn savedDenseSpans none macKey 4 refVerdict1
+  let (verExhaustedAccepted, _) :=
+    verifyTurnM32 s wc32D stExhausted savedDenseTurn savedDenseSpans none macKey 4
+      (.accepted savedDenseProof)
+  -- Refusal on policy mismatch / forged token
+  let badTurnRef : Turn :=
+    { savedDenseTurn with
+      modelOutput := savedDenseTurn.modelOutput.set! 0
+        ((savedDenseTurn.modelOutput[0]! + 1) % s.vocabulary) }
+  let (refVerdict2, _) :=
+    proveTurnM32 s tables weights pw32D ps32D badTurnRef savedDenseSpans none macKey 4
+  let refOk :=
+    turnVerdictBytes refVerdict1 == 0 &&
+    turnVerdictBytes refVerdict2 == 0 &&
+    !verRef1 && !verExhaustedAccepted
+  IO.println s!"  Budget exhausted refusal : bytes={turnVerdictBytes refVerdict1}, verifyRefused={verRef1}, verifyAcceptedOnExhausted={verExhaustedAccepted}"
+  IO.println s!"  Policy mismatch refusal  : bytes={turnVerdictBytes refVerdict2} -> {if refOk then "PASS (0 bytes handed out)" else "FAIL"}"
+  if !refOk then return 1
+
+  -- [5d] Attack 9: Hidden Activation Tampering Inside `C_trace^(t)` / RS Codeword Forgery
+  IO.println "\n[5d] Attacks 9 & 10 (Completing 10/10 Adversarial Rejection Suite)"
+  let lp0 := savedDenseProof.layerProofs[0]!
+  -- Attack 9a: Tamper with `maskedCombinedRow[0]` in `layerTraceOpening`
+  let badComb9a := lp0.layerTraceOpening.maskedCombinedRow.set! 0
+    (addE (lp0.layerTraceOpening.maskedCombinedRow[0]!) oneE)
+  let badOpen9a : TraceOpeningProof := { lp0.layerTraceOpening with maskedCombinedRow := badComb9a }
+  let badLp9a : SuccinctLayerTurnProof := { lp0 with layerTraceOpening := badOpen9a }
+  let badProof9a : SuccinctTurnProof :=
+    { savedDenseProof with layerProofs := savedDenseProof.layerProofs.set! 0 badLp9a }
+  let (ok9a, st9a) :=
+    verifyTurnM32 s wc32D savedDenseStBefore savedDenseTurn savedDenseSpans none macKey 4
+      (.accepted badProof9a)
+  -- Attack 9b: Tamper with an RS codeword column leaf in `layerTraceOpening.colOpening`
+  let leaf0 := lp0.layerTraceOpening.colOpening.codewordColLeaves[0]!
+  let badLeaf0 := leaf0.set! 0 (addF (leaf0[0]!) 1)
+  let badColOp9b : ZKRSColOpening :=
+    { lp0.layerTraceOpening.colOpening with
+      codewordColLeaves := lp0.layerTraceOpening.colOpening.codewordColLeaves.set! 0 badLeaf0 }
+  let badOpen9b : TraceOpeningProof := { lp0.layerTraceOpening with colOpening := badColOp9b }
+  let badLp9b : SuccinctLayerTurnProof := { lp0 with layerTraceOpening := badOpen9b }
+  let badProof9b : SuccinctTurnProof :=
+    { savedDenseProof with layerProofs := savedDenseProof.layerProofs.set! 0 badLp9b }
+  let (ok9b, st9b) :=
+    verifyTurnM32 s wc32D savedDenseStBefore savedDenseTurn savedDenseSpans none macKey 4
+      (.accepted badProof9b)
+  let ok9 := ok9a || ok9b
+  let unchanged9 :=
+    st9a.turnsVerified == savedDenseStBefore.turnsVerified &&
+    st9b.turnsVerified == savedDenseStBefore.turnsVerified
+  IO.println s!"  Attack 9 (Hidden trace / RS codeword forgery): accept={ok9} (badComb={ok9a}, badLeaf={ok9b}), stateUnchanged={unchanged9} -> {if !ok9 && unchanged9 then "REJECTED (PASS)" else "FAIL"}"
+  if ok9 || !unchanged9 then return 1
+
+  -- Attack 10: MoE Router / Expert Substitution Tampering
+  let mlp1 := savedMoEProof.layerProofs[1]!
+  -- Attack 10a: Tamper with `moeRouter.topKSelectionSumcheck.maskedClaim` (router forgery)
+  let rtr := mlp1.moeRouter.get!
+  let badTopK : MaskedSumcheckProof :=
+    { rtr.topKSelectionSumcheck with maskedClaim := addE rtr.topKSelectionSumcheck.maskedClaim oneE }
+  let badRtr : HiddenMoERouterProof := { rtr with topKSelectionSumcheck := badTopK }
+  let badMlp10a : SuccinctLayerTurnProof := { mlp1 with moeRouter := some badRtr }
+  let badProof10a : SuccinctTurnProof :=
+    { savedMoEProof with layerProofs := savedMoEProof.layerProofs.set! 1 badMlp10a }
+  let (ok10a, st10a) :=
+    verifyTurnM32 sMoE wc32M savedMoEStBefore savedMoETurn savedMoESpans none macKey 4
+      (.accepted badProof10a)
+  -- Attack 10b: Tamper with `moeExpertFFN.activeExperts[0].gateUpSumcheck` (expert substitution)
+  let mffn := mlp1.moeExpertFFN.get!
+  let exp0 := mffn.activeExperts[0]!
+  let badGUSC : MaskedSumcheckProof :=
+    { exp0.gateUpSumcheck with finalMaskedEvalA := addE exp0.gateUpSumcheck.finalMaskedEvalA oneE }
+  let badExp0 : HiddenSingleExpertFFNProof := { exp0 with gateUpSumcheck := badGUSC }
+  let badMffn : HiddenMoEExpertFFNProof :=
+    { mffn with activeExperts := mffn.activeExperts.set! 0 badExp0 }
+  let badMlp10b : SuccinctLayerTurnProof := { mlp1 with moeExpertFFN := some badMffn }
+  let badProof10b : SuccinctTurnProof :=
+    { savedMoEProof with layerProofs := savedMoEProof.layerProofs.set! 1 badMlp10b }
+  let (ok10b, st10b) :=
+    verifyTurnM32 sMoE wc32M savedMoEStBefore savedMoETurn savedMoESpans none macKey 4
+      (.accepted badProof10b)
+  let ok10 := ok10a || ok10b
+  let unchanged10 :=
+    st10a.turnsVerified == savedMoEStBefore.turnsVerified &&
+    st10b.turnsVerified == savedMoEStBefore.turnsVerified
+  IO.println s!"  Attack 10 (MoE router / expert substitution) : accept={ok10} (badRouter={ok10a}, badExpert={ok10b}), stateUnchanged={unchanged10} -> {if !ok10 && unchanged10 then "REJECTED (PASS)" else "FAIL"}"
+  if ok10 || !unchanged10 then return 1
+
+  -- Attack 11: Mod-pGold Logit Wraparound Forgery (caught by Milestone 4b Lean proofs!)
+  -- 11a: M3b `verifyTurn` — add `goldilocksP` to `proof.logits[predPos][fakeTok]` (leaves `matrixToE`
+  --      identical mod `goldilocksP`!) and forge `turn.modelOutput[0] := fakeTok`
+  let (wcM3b, pwM3b) := commitWeights s weights
+  let psM3b0 := ProverState.init s wcM3b
+  let stM3b0 := SessionState.init wcM3b.root
+  let t0 := honestTurns[0]!
+  let sp0 : Array PolicySpan := (PolicySpan.allExact t0.modelOutput.size).toArray
+  let ok11a : Bool :=
+    match proveTurn s tables weights pwM3b psM3b0 t0 sp0 none macKey with
+    | none => true
+    | some (p0, _, _) =>
+      let predPos := t0.externalInput.size - 1
+      let realTok := t0.modelOutput[0]!
+      let fakeTok := (realTok + 1) % s.vocabulary
+      let row := p0.logits[predPos]!
+      let wrappedRow := row.set! fakeTok (row[fakeTok]! + Int.ofNat goldilocksP)
+      let badLogits := p0.logits.set! predPos wrappedRow
+      let badProof11a : TurnProof := { p0 with logits := badLogits }
+      let badTurn11a : Turn := { t0 with modelOutput := t0.modelOutput.set! 0 fakeTok }
+      (verifyTurn s tables wcM3b stM3b0 badTurn11a sp0 none macKey badProof11a).1
+  -- 11b: M3.2b `verifyTurnM32` — forge `publicChoices[predPos] := fakeTok` & `modelOutput[0] := fakeTok`
+  --      while keeping `headSumcheck` / `logitsSlice` unchanged mod `goldilocksP`
+  let predPos11b := savedDenseTurn.externalInput.size - 1
+  let realTok11b := savedDenseTurn.modelOutput[0]!
+  let fakeTok11b := (realTok11b + 1) % s.vocabulary
+  let badTurn11b : Turn :=
+    { savedDenseTurn with modelOutput := savedDenseTurn.modelOutput.set! 0 fakeTok11b }
+  let badProof11b : SuccinctTurnProof :=
+    { savedDenseProof with
+      publicChoices := savedDenseProof.publicChoices.set! predPos11b fakeTok11b }
+  let (ok11b, st11b) :=
+    verifyTurnM32 s wc32D savedDenseStBefore badTurn11b savedDenseSpans none macKey 4
+      (.accepted badProof11b)
+  let ok11 := ok11a || ok11b
+  let unchanged11 := st11b.turnsVerified == savedDenseStBefore.turnsVerified
+  IO.println s!"  Attack 11 (Mod-pGold logit wraparound)       : accept={ok11} (m3bWrap={ok11a}, m32Wrap={ok11b}), stateUnchanged={unchanged11} -> {if !ok11 && unchanged11 then "REJECTED (PASS)" else "FAIL"}"
+  if ok11 || !unchanged11 then return 1
+
+  IO.println "\nALL MILESTONE 3b + 3.1b + 3.2b TESTS PASSED (Dense GQA + Hidden MoE + Refusal Discipline + 11/11 Adversarial Rejections)!"
   return 0
 
 end KVProveVerifyTest
 
-def main : IO UInt32 :=
-  KVProveVerifyTest.runVerifyTests
+def main : IO UInt32 := do
+  let rc1 ← KVProveVerifyTest.runVerifyTests
+  if rc1 != 0 then return rc1
+  KVProveVerifyTest.runM32Tests

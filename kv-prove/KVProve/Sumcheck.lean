@@ -869,4 +869,243 @@ theorem sumcheck_complete (tr : Transcript) (v : Nat) (a b : Array E)
   rw [hVerify, hFinal]
   exact ⟨rfl, rfl⟩
 
+/-! ## 5. Milestone 3.2b — Zero-Knowledge Masked Sumcheck Core & Completeness Theorem -/
+
+/-- Recursive prefix sum `∑_{i=0}^{k-1} xs[i]` in `OnBytes.E`. -/
+def sumArrayPrefixE (xs : Array E) : Nat → E
+  | 0 => zeroE
+  | k + 1 => addE (sumArrayPrefixE xs k) (xs.getD k zeroE)
+
+/-- Total sum `∑_i xs[i]` over `OnBytes.E`. -/
+def sumArrayE (xs : Array E) : E :=
+  sumArrayPrefixE xs xs.size
+
+/-- Single-pair linear mask polynomial `ρ · (m0 + (m1 - m0) · X)` over `OnBytes.E`. -/
+def maskPairPoly (rho m0 m1 : E) : RoundPoly :=
+  { c0 := mulE rho m0
+    c1 := mulE rho (subE m1 m0)
+    c2 := zeroE }
+
+/-- Sum `maskPairPoly` over `j = 0 .. k - 1`. -/
+def sumMaskPairPolys (rho : E) (mask : Array E) : Nat → RoundPoly
+  | 0 => RoundPoly.zero
+  | k + 1 =>
+    RoundPoly.add (sumMaskPairPolys rho mask k)
+      (maskPairPoly rho (mask.getD (2 * k) zeroE) (mask.getD (2 * k + 1) zeroE))
+
+/-- Masked round polynomial `g_masked(X) = ∑_j (A_j(X) · B_j(X) + ρ · H_j(X))`. -/
+def maskedSumcheckRoundPoly (rho : E) (a b mask : Array E) : RoundPoly :=
+  RoundPoly.add (sumcheckRoundPoly a b) (sumMaskPairPolys rho mask (a.size / 2))
+
+/-- Prover inner loop for Masked Sumcheck (returns round polys, challenges, final `A(r), B(r), H(r)`,
+    and final transcript). -/
+def proveMaskedSumcheckRec : Nat → Transcript → E → Array E → Array E → Array E →
+    (List RoundPoly × List E × E × E × E × Transcript)
+  | 0, tr, _rho, a, b, mask =>
+    ([], [], a.getD 0 zeroE, b.getD 0 zeroE, mask.getD 0 zeroE, tr)
+  | v + 1, tr, rho, a, b, mask =>
+    let poly := maskedSumcheckRoundPoly rho a b mask
+    let (r, tr') := sumcheckRoundChallenge tr poly
+    let a' := foldLayerE a r
+    let b' := foldLayerE b r
+    let m' := foldLayerE mask r
+    let (restPolys, restRs, fA, fB, fM, trFinal) := proveMaskedSumcheckRec v tr' rho a' b' m'
+    (poly :: restPolys, r :: restRs, fA, fB, fM, trFinal)
+
+/-- Core Masked Sumcheck prover (matching FlashProve's `Blocks/SumCheckBlock.lean`):
+    absorbs `maskCommit` and `claimedSum = innerProdE a b`, draws masking challenge `ρ`,
+    and proves `∑ (A(x)·B(x) + ρ·H(x)) = claimedSum + ρ·∑ H(x)` with blinded round polynomials.
+    Returns `(maskedClaim, rounds, r, finalA, finalB, finalMask, tr')`. -/
+def proveMaskedSumcheckCore (tr : Transcript) (a b mask : Array E) (maskCommit : Digest) :
+    E × Array RoundPoly × Array E × E × E × E × Transcript :=
+  let claimedSum := innerProdE a b
+  let tr1 := tr.absorbBytes "msc.maskCommit" maskCommit |>.absorbE "msc.claim" claimedSum
+  let (rho, tr2) := tr1.challengeE "msc.rho"
+  let maskedClaim := addE claimedSum (mulE rho (sumArrayE mask))
+  let tr3 := tr2.absorbE "msc.maskedClaim" maskedClaim
+  let numVars := Nat.log2 a.size
+  let (polys, rs, fA, fB, fM, tr4) := proveMaskedSumcheckRec numVars tr3 rho a b mask
+  (maskedClaim, polys.toArray, rs.toArray, fA, fB, fM, tr4)
+
+/-- Core Masked Sumcheck verifier: checks all `numVars` masked round polynomials against
+    `maskedClaim` and verifies `finalClaim == finalA * finalB + ρ * finalMask`. -/
+def verifyMaskedSumcheckCore (tr : Transcript) (numVars : Nat) (claimedSum : E)
+    (maskCommit : Digest) (maskedClaim : E) (rounds : Array RoundPoly)
+    (finalA finalB finalMask : E) : Option (Array E × E × Transcript) :=
+  let tr1 := tr.absorbBytes "msc.maskCommit" maskCommit |>.absorbE "msc.claim" claimedSum
+  let (rho, tr2) := tr1.challengeE "msc.rho"
+  let tr3 := tr2.absorbE "msc.maskedClaim" maskedClaim
+  if rounds.size != numVars then
+    none
+  else
+    match verifySumcheckLoop tr3 maskedClaim rounds.toList #[] with
+    | none => none
+    | some (r, finalClaim, tr4) =>
+      let expectedFinal := addE (mulE finalA finalB) (mulE rho finalMask)
+      if finalClaim == expectedFinal then
+        some (r, finalClaim, tr4)
+      else
+        none
+
+private theorem maskPairPoly_eval (rho m0 m1 r : E) :
+    (maskPairPoly rho m0 m1).eval r = mulE rho (foldPairE m0 m1 r) := by
+  unfold maskPairPoly RoundPoly.eval
+  dsimp only
+  rw [mulE_zero_right, addE_zero_right, normE_mulE]
+  rw [foldPairE_eq, mulE_addE_left]
+  have h : mulE r (mulE rho (subE m1 m0)) = mulE rho (mulE r (subE m1 m0)) := by
+    rw [mulE_comm r (mulE rho (subE m1 m0)), mulE_assoc, mulE_comm (subE m1 m0) r]
+  rw [h]
+
+private theorem maskPairPoly_sum (rho m0 m1 : E) :
+    addE ((maskPairPoly rho m0 m1).eval zeroE) ((maskPairPoly rho m0 m1).eval oneE) =
+      mulE rho (addE m0 m1) := by
+  have h0 : (maskPairPoly rho m0 m1).eval zeroE = mulE rho m0 := by
+    unfold maskPairPoly RoundPoly.eval
+    dsimp only
+    rw [mulE_zero_left, addE_zero_right, normE_mulE]
+  have h1 : (maskPairPoly rho m0 m1).eval oneE = mulE rho m1 := by
+    rw [maskPairPoly_eval, foldPairE_oneE, mulE_normE_right]
+  rw [h0, h1, ← mulE_addE_left]
+
+private theorem sumMaskPairPolys_sum (rho : E) (mask : Array E) (k : Nat) :
+    addE ((sumMaskPairPolys rho mask k).eval zeroE) ((sumMaskPairPolys rho mask k).eval oneE) =
+      mulE rho (sumArrayPrefixE mask (2 * k)) := by
+  induction k with
+  | zero =>
+    simp only [sumMaskPairPolys, roundPoly_eval_zero, sumArrayPrefixE, mulE_zero_right]
+    rw [addE_zero_left, normE_zeroE]
+  | succ k ih =>
+    simp only [sumMaskPairPolys, roundPoly_eval_add]
+    rw [addE_four, ih, maskPairPoly_sum, ← mulE_addE_left]
+    have h2 : 2 * (k + 1) = (2 * k + 1) + 1 := by omega
+    rw [h2]
+    simp only [sumArrayPrefixE, addE_assoc]
+
+private theorem sumMaskPairPolys_eval (rho : E) (mask : Array E) (r : E) (k : Nat)
+    (hkm : k ≤ mask.size / 2) :
+    (sumMaskPairPolys rho mask k).eval r = mulE rho (sumArrayPrefixE (foldLayerE mask r) k) := by
+  induction k with
+  | zero =>
+    simp only [sumMaskPairPolys, roundPoly_eval_zero, sumArrayPrefixE, mulE_zero_right]
+  | succ k ih =>
+    have hkm' : k < mask.size / 2 := by omega
+    simp only [sumMaskPairPolys, roundPoly_eval_add, sumArrayPrefixE]
+    rw [ih (by omega), maskPairPoly_eval, ← mulE_addE_left]
+    have hm : (foldLayerE mask r).getD k zeroE =
+        foldPairE (mask.getD (2 * k) zeroE) (mask.getD (2 * k + 1) zeroE) r := by
+      unfold foldLayerE
+      simp [Array.getD, hkm']
+    rw [hm]
+
+private theorem sumArrayPrefixE_one (mask : Array E) :
+    sumArrayPrefixE mask 1 = normE_canon (mask.getD 0 zeroE) := by
+  simp only [sumArrayPrefixE, addE_zero_left]
+
+private theorem proveMaskedSumcheckRec_spec (v : Nat) (tr : Transcript) (rho : E)
+    (a b mask : Array E)
+    (ha : a.size = 2 ^ v) (hb : b.size = 2 ^ v) (hm : mask.size = 2 ^ v)
+    (rsAcc : Array E) :
+    let (polys, rs, fA, fB, fM, tr') := proveMaskedSumcheckRec v tr rho a b mask
+    polys.length = v ∧
+    fA = evalMLEList a rs ∧
+    fB = evalMLEList b rs ∧
+    fM = evalMLEList mask rs ∧
+    verifySumcheckLoop tr
+      (addE (innerProdPrefix a b (2 ^ v)) (mulE rho (sumArrayPrefixE mask (2 ^ v))))
+      polys rsAcc =
+      some (rsAcc ++ rs.toArray, addE (mulE fA fB) (mulE rho fM), tr') := by
+  induction v generalizing tr a b mask rsAcc with
+  | zero =>
+    simp [proveMaskedSumcheckRec, verifySumcheckLoop, evalMLEList,
+      innerProdPrefix_one, sumArrayPrefixE_one, mulE_normE_right]
+  | succ v ih =>
+    dsimp only [proveMaskedSumcheckRec]
+    let poly := maskedSumcheckRoundPoly rho a b mask
+    let rc := sumcheckRoundChallenge tr poly
+    let r := rc.1
+    let tr1 := rc.2
+    let a' := foldLayerE a r
+    let b' := foldLayerE b r
+    let m' := foldLayerE mask r
+    have hPow : 2 ^ (v + 1) = 2 * 2 ^ v := by rw [Nat.pow_succ, Nat.mul_comm]
+    have ha' : a'.size = 2 ^ v := by rw [foldLayerE_size, ha, hPow]; omega
+    have hb' : b'.size = 2 ^ v := by rw [foldLayerE_size, hb, hPow]; omega
+    have hm' : m'.size = 2 ^ v := by rw [foldLayerE_size, hm, hPow]; omega
+    have hHalf : a.size / 2 = 2 ^ v := by rw [ha, hPow]; omega
+    have hHalfB : b.size / 2 = 2 ^ v := by rw [hb, hPow]; omega
+    have hHalfM : mask.size / 2 = 2 ^ v := by rw [hm, hPow]; omega
+    have hSum : addE (poly.eval zeroE) (poly.eval oneE) =
+        addE (innerProdPrefix a b (2 ^ (v + 1))) (mulE rho (sumArrayPrefixE mask (2 ^ (v + 1)))) := by
+      simp only [poly, maskedSumcheckRoundPoly, sumcheckRoundPoly, roundPoly_eval_add]
+      rw [addE_four, hHalf, sumPairPolys_sum, sumMaskPairPolys_sum, hPow]
+    have hEval : poly.eval r =
+        addE (innerProdPrefix a' b' (2 ^ v)) (mulE rho (sumArrayPrefixE m' (2 ^ v))) := by
+      simp only [poly, maskedSumcheckRoundPoly, sumcheckRoundPoly, roundPoly_eval_add, a', b', m']
+      rw [hHalf, sumPairPolys_eval a b r (2 ^ v) (by omega) (by omega),
+          sumMaskPairPolys_eval rho mask r (2 ^ v) (by omega)]
+    have hIH := ih tr1 a' b' m' ha' hb' hm' (rsAcc.push r)
+    rcases hRec : proveMaskedSumcheckRec v tr1 rho a' b' m' with ⟨restPolys, restRs, fA, fB, fM, trFinal⟩
+    rw [hRec] at hIH
+    rcases hIH with ⟨hLen, hfA, hfB, hfM, hVerify⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · simp [hLen]
+    · simpa [evalMLEList, a'] using hfA
+    · simpa [evalMLEList, b'] using hfB
+    · simpa [evalMLEList, m'] using hfM
+    · unfold verifySumcheckLoop
+      rw [hSum, beq_self_eq_true, if_pos rfl]
+      change verifySumcheckLoop tr1 (poly.eval r) restPolys (rsAcc.push r) =
+        some (rsAcc ++ (r :: restRs).toArray, addE (mulE fA fB) (mulE rho fM), trFinal)
+      rw [hEval, hVerify]
+      have hArr : rsAcc.push r ++ restRs.toArray = rsAcc ++ (r :: restRs).toArray := by
+        apply Array.ext'
+        simp [Array.toList_append]
+      rw [hArr]
+
+/-- **Machine-Checked Theorem (`maskedSumcheckCore_complete`):** For any `v : Nat` and arrays
+    `a b mask : Array OnBytes.E` of length `2 ^ v`, `verifyMaskedSumcheckCore` always accepts
+    `proveMaskedSumcheckCore` on `claimedSum = innerProdE a b` and returns the exact masked
+    final evaluation `evalMLE a r * evalMLE b r + ρ * evalMLE mask r` (zero `sorry`, standard
+    axioms only). -/
+theorem maskedSumcheckCore_complete (tr : Transcript) (v : Nat) (a b mask : Array E)
+    (maskCommit : Digest)
+    (ha : a.size = 2 ^ v) (hb : b.size = 2 ^ v) (hm : mask.size = 2 ^ v) :
+    let (maskedClaim, rounds, r, fA, fB, fM, tr') :=
+      proveMaskedSumcheckCore tr a b mask maskCommit
+    verifyMaskedSumcheckCore tr v (innerProdE a b) maskCommit maskedClaim rounds fA fB fM =
+      some (r, addE (mulE (evalMLE a r) (evalMLE b r))
+        (mulE ((tr.absorbBytes "msc.maskCommit" maskCommit
+                |>.absorbE "msc.claim" (innerProdE a b)).challengeE "msc.rho").1
+              (evalMLE mask r)), tr') ∧
+    fA = evalMLE a r ∧ fB = evalMLE b r ∧ fM = evalMLE mask r := by
+  dsimp only [proveMaskedSumcheckCore, verifyMaskedSumcheckCore, innerProdE, sumArrayE, evalMLE]
+  have hLog : Nat.log2 a.size = v := by rw [ha]; exact Nat.log2_two_pow
+  have hMin : min a.size b.size = 2 ^ v := by rw [ha, hb]; omega
+  rw [hLog, hMin, hm]
+  let tr1 := tr.absorbBytes "msc.maskCommit" maskCommit
+    |>.absorbE "msc.claim" (innerProdPrefix a b (2 ^ v))
+  let rho := (tr1.challengeE "msc.rho").1
+  let tr2 := (tr1.challengeE "msc.rho").2
+  let tr3 := tr2.absorbE "msc.maskedClaim"
+    (addE (innerProdPrefix a b (2 ^ v)) (mulE rho (sumArrayPrefixE mask (2 ^ v))))
+  have hSpec := proveMaskedSumcheckRec_spec v tr3 rho a b mask ha hb hm #[]
+  rcases hRec : proveMaskedSumcheckRec v tr3 rho a b mask with ⟨polys, rs, fA, fB, fM, tr4⟩
+  rw [hRec] at hSpec
+  rcases hSpec with ⟨hLen, hfA, hfB, hfM, hVerify⟩
+  simp only [List.size_toArray, hLen, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte,
+    Array.empty_append] at hVerify ⊢
+  change (match verifySumcheckLoop tr3
+      (addE (innerProdPrefix a b (2 ^ v)) (mulE rho (sumArrayPrefixE mask (2 ^ v))))
+      polys #[] with
+    | none => none
+    | some (r, finalClaim, tr4') =>
+      if (finalClaim == addE (mulE fA fB) (mulE rho fM)) = true then some (r, finalClaim, tr4')
+      else none) =
+    some (rs.toArray,
+      addE (mulE (evalMLEList a rs) (evalMLEList b rs)) (mulE rho (evalMLEList mask rs)), tr4) ∧
+    fA = evalMLEList a rs ∧ fB = evalMLEList b rs ∧ fM = evalMLEList mask rs
+  rw [hVerify]
+  simp only [beq_self_eq_true, ↓reduceIte, hfA, hfB, hfM, and_self]
+
 end KVProve

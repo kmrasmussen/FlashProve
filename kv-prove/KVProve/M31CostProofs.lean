@@ -90,7 +90,7 @@ private theorem deriveQueryColumns_go_size (k : Nat) (tr : Transcript) (paddedWi
     omega
 
 /-- Exact query count emitted by `deriveQueryColumns`. -/
-theorem deriveQueryColumns_size (tr : Transcript) (paddedWidth numQueries : Nat) :
+private theorem m31_deriveQueryColumns_size (tr : Transcript) (paddedWidth numQueries : Nat) :
     (deriveQueryColumns tr paddedWidth numQueries).1.size =
       concreteQueryCount paddedWidth numQueries := by
   unfold deriveQueryColumns concreteQueryCount
@@ -192,7 +192,7 @@ private theorem fLeafColOpenings_bytes_le
         popcount pastTurns * (8 + 32 * treeDepth)) := by
   intro qCols
   have hQSize : qCols.size = concreteQueryCount (2 ^ treeDepth) numQueries :=
-    deriveQueryColumns_size tr2 (2 ^ treeDepth) numQueries
+    m31_deriveQueryColumns_size tr2 (2 ^ treeDepth) numQueries
   have hQBound : ∀ colIdx ∈ qCols.toList, colIdx < 2 ^ treeDepth :=
     deriveQueryColumns_mem_lt tr2 (2 ^ treeDepth) numQueries (Nat.two_pow_pos treeDepth)
   let perColTarget : Nat :=

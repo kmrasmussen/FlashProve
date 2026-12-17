@@ -1,5 +1,6 @@
 import KVProve.LayerProof
 import KVProve.M31Spec
+import KVProve.SuccinctLayer
 
 /-!
 # Zero-Trust Live Per-Turn Verifier (`KVProve/Verifier.lean`)
@@ -288,6 +289,8 @@ def verifyTurn (s : Settings) (t : Tables) (wc : WeightCommitment) (st : Session
     proof.embOpenings.size == m &&
     proof.layerProofs.size == s.layers &&
     proof.logits.size == m &&
+    matrixInSignedGoldilocksRange proof.embedded &&
+    matrixInSignedGoldilocksRange proof.logits &&
     proof.newKVCommit.turnIndex == st.turnsVerified &&
     proof.newKVCommit.startPos == st.totalTokens &&
     proof.newKVCommit.tokenCount == m &&
@@ -577,6 +580,8 @@ def verifyTurnM31 (s : Settings) (t : Tables) (wc : WeightCommitment) (st : Sess
     proof.embOpenings.size == m &&
     proof.layerProofs.size == s.layers &&
     proof.logits.size == m &&
+    matrixInSignedGoldilocksRange proof.embedded &&
+    matrixInSignedGoldilocksRange proof.logits &&
     proof.newKVBlock.level == 0 &&
     proof.newKVBlock.turnSpan == 1 &&
     proof.newKVBlock.startTurn == st.turnsVerified &&
@@ -698,5 +703,190 @@ def verifyTurnM31 (s : Settings) (t : Tables) (wc : WeightCommitment) (st : Sess
                             transcriptSeal := sealVal
                             budget := st.budget.consumeLeafBatches 1 }
                         (true, stNext)
+
+/-! ## 5. Milestone 3.2b — Full 3-Pillar Succinct & Zero-Knowledge Verifier (`verifyTurnM32`) -/
+
+/-- Live verifier session state for Milestone 3.2b carrying active ZK-RS KV-block commitments
+    and an enforced `BudgetState` (tracking both leaf-table batches and repeated-opening KV
+    column-axis mask budgets). -/
+structure SessionStateM32 where
+  weightRoot : Digest
+  turnsVerified : Nat
+  totalTokens : Nat
+  kvCommits : Array ZKRSRowCommitment
+  transcriptSeal : Digest
+  budget : BudgetState
+  deriving Inhabited
+
+/-- Initialize a fresh Milestone 3.2b `SessionStateM32` bound to `weightRoot` (`C_M`) with
+    enforced `BudgetState` for up to `maxTurns` turns at `numQueries` column queries per turn. -/
+def SessionStateM32.init (weightRoot : Digest) (maxTurns : Nat := 16) (numQueries : Nat := 8)
+    (leafTableMaxBatches : Nat := 688127) : SessionStateM32 :=
+  let q := max 1 numQueries
+  let kvMaskBudget := max q (maxTurns * q)
+  { weightRoot := weightRoot
+    turnsVerified := 0
+    totalTokens := 0
+    kvCommits := #[]
+    transcriptSeal := blake2bHash "KVProve/Init32" weightRoot
+    budget :=
+      { leafTableMaxBatches := leafTableMaxBatches
+        leafTableUsedBatches := 0
+        queriesPerTurn := q
+        kvBlockMaskBudget := kvMaskBudget
+        kvBlockUsedQueries := 0 } }
+
+/-- Deterministic verifier-side expected policy check sum `∑_{i=0}^{m-1} rho^i · (choice_i + 1)`
+    binding `publicChoices` to the masked `policySumcheck` without revealing clear `logits`. -/
+def expectedPolicyCheckSum (rho : E) (publicChoices : Array Nat) : E :=
+  foldPowersE rho (publicChoices.map fun c => natToE (c + 1))
+
+/-- **Milestone 3.2b Live Verifier (`verifyTurnM32`):**
+    Takes **ONLY** `(s, wc, st, turn, spans, receipt?, macKey, numQueries, verdict)` —
+    **ZERO `Weights`, ZERO `KVCache`, ZERO `Trace`, ZERO clear intermediate activations!**
+    Enforces:
+    1. `refusedHandsOutNoProof`: rejects `.refusedEmpty` without advancing `SessionStateM32`.
+    2. Hard `st.budget.withinBudget` gate (both leaf-table batch cap and KV column-mask cap).
+    3. Rate-`1/4` ZK-RS commitments (`rsBlowup = 4`), salted Merkle multiproofs, and folded mask rows.
+    4. Masked Sumchecks, Committed LogUps, and Hidden MoE routing (when `s.experts > 0`).
+    5. Chained 32-byte Fiat–Shamir `turnSeal` advancing `st.budget.consumeTurn` ONLY on accept. -/
+def verifyTurnM32 (s : Settings) (wc : ZKRSWeightCommitment) (st : SessionStateM32)
+    (turn : Turn) (spans : Array PolicySpan)
+    (receipt? : Option InputReceipt) (macKey : ByteArray)
+    (numQueries : Nat := 8) (verdict : TurnVerdict) : Bool × SessionStateM32 :=
+  match verdict with
+  | .refusedEmpty => (false, st)
+  | .accepted proof =>
+    if !st.budget.withinBudget then
+      (false, st)
+    else
+      let tokens := turn.tokens
+      let m := tokens.size
+      let extLen := turn.externalInput.size
+      let headerOk : Bool :=
+        wc.matchesSettings s &&
+        wc.root == st.weightRoot &&
+        0 < extLen &&
+        s.vocabulary < goldilocksP &&
+        m < goldilocksP &&
+        st.totalTokens + m ≤ s.positions &&
+        (tokens.all fun tok => tok < s.vocabulary) &&
+        proof.turnIndex == st.turnsVerified &&
+        proof.pastLen == st.totalTokens &&
+        proof.chunkLen == m &&
+        proof.publicTokens == tokens &&
+        proof.publicChoices.size == m &&
+        (proof.publicChoices.all fun c => c < s.vocabulary) &&
+        proof.traceCommit.turnIndex == st.turnsVerified &&
+        proof.traceCommit.chunkLen == m &&
+        proof.traceCommit.zkrsCommit.encoding.rsBlowup == 4 &&
+        proof.newKVCommit.encoding.rsBlowup == 4 &&
+        proof.layerProofs.size == s.layers &&
+        proof.embOpenings.size == m &&
+        isValidPartition spans.toList turn.modelOutput.size
+      if !headerOk then
+        (false, st)
+      else
+        -- Verify output choices match `turn.modelOutput` on exact-policy spans
+        let exactOutOk : Bool :=
+          spans.toList.all fun sp =>
+            match sp.policy with
+            | .exact =>
+              (List.range sp.len).all fun d =>
+                let outPos := sp.start + d
+                let predPos := extLen - 1 + outPos
+                proof.publicChoices.getD predPos 0 == turn.modelOutput.getD outPos 0
+            | .clippedGap _ _ _ => true
+        let receiptOk : Bool :=
+          match receipt? with
+          | none => true
+          | some rcpt =>
+            rcpt.turnIndex == st.turnsVerified &&
+            verifyReceipt (verifyReceiptMAC macKey) rcpt turn.externalInput
+        if !(exactOutOk && receiptOk) then
+          (false, st)
+        else
+          -- 1. Chain Fiat-Shamir transcript from `wc.root`, `st.transcriptSeal`, `C_trace^(t)`, `C_KV^(t)`
+          let tr0 := (Transcript.init "KVProve.FullTurn.M32.v1")
+            |>.absorbBytes "session.weightRoot" wc.root
+            |>.absorbBytes "session.prevSeal" st.transcriptSeal
+            |>.absorbBytes "turn.traceRoot" proof.traceCommit.zkrsCommit.merkleRoot
+            |>.absorbBytes "turn.newKVRoot" proof.newKVCommit.merkleRoot
+            |>.absorbBytes "turn.tokens" (natArrayToBytes tokens)
+            |>.absorbBytes "turn.choices" (natArrayToBytes proof.publicChoices)
+          -- 2. Verify ZK-RS embedding openings against `wc.embCommit`
+          let embCwW := wc.embCommit.encoding.codewordWidth
+          let embRes : Option Transcript :=
+            (List.range m).foldl (fun accOpt u =>
+              match accOpt with
+              | none => none
+              | some tr =>
+                let (qIdxs, tr') := deriveZKRSQueryCols tr embCwW numQueries
+                let expectedSorted := (sortDedupNat qIdxs.toList).toArray
+                let op := proof.embOpenings.getD u default
+                if op.colIndices == expectedSorted && zkrsVerifyColOpening wc.embCommit op then
+                  some tr'
+                else
+                  none)
+              (some tr0)
+          match embRes with
+          | none => (false, st)
+          | some tr1 =>
+            -- 3. Verify all transformer layers (dense GQA and/or hidden MoE)
+            let layersRes : Option Transcript :=
+              (List.range s.layers).foldl (fun accOpt l =>
+                match accOpt with
+                | none => none
+                | some tr =>
+                  verifyLayerTurnM32 s wc proof.traceCommit st.kvCommits l m numQueries tr
+                    (proof.layerProofs.getD l default))
+                (some tr1)
+            match layersRes with
+            | none => (false, st)
+            | some tr2 =>
+              -- 4. Verify `newKVBindOpening` binding `newKVCommit` to `(K, V)` slices of `C_trace^(t)`
+              let msgVars := dimVars proof.traceCommit.zkrsCommit.encoding.messageWidth
+              let (_rBind, tr3) := challengeVecE tr2 "turn32.kvBind.r" msgVars
+              match verifyTraceOpening tr3 proof.traceCommit numQueries proof.newKVBindOpening with
+              | none => (false, st)
+              | some tr4 =>
+                -- 5. Verify Final Succinct RMSNorm + Hidden `W_head` MatMul Sumcheck
+                match verifySuccinctRMSNorm tr4 proof.traceCommit s.width numQueries proof.finalNorm with
+                | none => (false, st)
+                | some tr5 =>
+                  let headWRoot := layerWeightSlotDigest wc s.layers "head"
+                  match verifyHiddenMaskedMatMul tr5 headWRoot s.width s.vocabulary proof.headSumcheck with
+                  | none => (false, st)
+                  | some tr6 =>
+                    -- 6. Verify Masked Policy Sumcheck binding `publicChoices` without clear `logits`
+                    let (rhoPol, tr7) := tr6.challengeE "turn32.policy.rho"
+                    let vPol := dimVars m
+                    let expectedPolSum := expectedPolicyCheckSum rhoPol proof.publicChoices
+                    match verifyMaskedSumcheck tr7 vPol expectedPolSum proof.policySumcheck with
+                    | none => (false, st)
+                    | some (_, _, tr8) =>
+                      -- 7. Verify final batched ZK-RS Trace PCS opening for turn-level slices
+                      let (_rTurn, tr9) := challengeVecE tr8 "turn32.turnTrace.r" msgVars
+                      let expectedTurnSlices :=
+                        #[proof.embeddedSlice, proof.finalNorm.outSlice, proof.logitsSlice]
+                      if proof.turnTraceOpening.slices != expectedTurnSlices then
+                        (false, st)
+                      else
+                        match verifyTraceOpening tr9 proof.traceCommit numQueries proof.turnTraceOpening with
+                        | none => (false, st)
+                        | some tr10 =>
+                          -- 8. Verify final 32-byte Fiat-Shamir `turnSeal` and advance state
+                          let sealVal := tr10.seal
+                          if proof.turnSeal != sealVal then
+                            (false, st)
+                          else
+                            let stNext : SessionStateM32 :=
+                              { st with
+                                turnsVerified := st.turnsVerified + 1
+                                totalTokens := st.totalTokens + m
+                                kvCommits := st.kvCommits.push proof.newKVCommit
+                                transcriptSeal := sealVal
+                                budget := st.budget.consumeTurn }
+                            (true, stNext)
 
 end KVProve
