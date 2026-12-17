@@ -1,7 +1,7 @@
 import KVProve.ZKRS
 import KVProve.KVCommit
 import KVProve.Sumcheck
-import KVProve.Asymptotics
+import KVProve.M32Spec
 
 /-!
 # Milestone 4.5-2 — Explicit LSM Re-Blinding on Binary Merges (`KVProve/LSMReblind.lean`)
