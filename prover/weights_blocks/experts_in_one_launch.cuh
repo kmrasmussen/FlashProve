@@ -390,7 +390,12 @@ template <int NL, int NS> static inline void pk_blocks_pick(const pk::Args4<NL> 
 }
 // Whether pk_grouped_blocks() can take the tensor: by its shape alone.
 static inline bool pk_fits(const wb::Blocks &b) {
+#ifdef FP_COMPACT_SMEM_96K
+  (void)b;
+  return false; // fused Q4_K/Q5_K kernel uses >99 KiB Hopper SMEM; fall back to standard exact decode+GEMM
+#else
   return b.rows % pk::BM == 0;
+#endif
 }
 // acc[row][rank] = sum over k of W_e[row][k] x[slot][k] for all experts of the routed tensor b, in one launch on st. x:
 // NL planes of signed bytes, [slot][ldx], 16-byte aligned rows. acc: [b.rows][m.T]. b.gain: null or 16-byte aligned.
@@ -409,7 +414,9 @@ static inline void pk_grouped_blocks(const MoeTables &m, const wb::Blocks &b, co
 // Makes the eight instances for activations of NL bytes ready. For set-up (grouped_blocks_warm_up()), so that no
 // request meets the call that sets a kernel's attribute.
 template <int NL> static inline void pk_grouped_blocks_ready() {
+#ifndef FP_COMPACT_SMEM_96K
   pk_blocks_ready<NL, 16, 0, 0>(), pk_blocks_ready<NL, 16, 0, 1>(), pk_blocks_ready<NL, 16, 1, 0>();
   pk_blocks_ready<NL, 16, 1, 1>(), pk_blocks_ready<NL, 32, 0, 0>(), pk_blocks_ready<NL, 32, 0, 1>();
   pk_blocks_ready<NL, 32, 1, 0>(), pk_blocks_ready<NL, 32, 1, 1>();
+#endif
 }
