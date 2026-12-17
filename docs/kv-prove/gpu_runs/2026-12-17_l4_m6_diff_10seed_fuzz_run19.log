@@ -1,0 +1,17 @@
+=== Run #19 (Milestone 6-Diff): Live 10-Seed Randomized NVIDIA L4 CUDA <-> Lean 4 Differential Fuzzing ===
+Date: 2026-12-17T20:23:01Z (21:23 CET)
+CUDA Binary: prover/tests/cuda_lean_diff_vectors.cu (branch kv-prove-m6-diff @ fba3e2bc, compiled -arch=sm_89 on NVIDIA L4)
+Lean Binary: kv-prove/.lake/build/bin/kv-prove-diff --json <seed.json>
+
+Live L4 Seed         1: PASS (52/52) (rc=0)
+Live L4 Seed         7: PASS (52/52) (rc=0)
+Live L4 Seed        42: PASS (52/52) (rc=0)
+Live L4 Seed      1337: PASS (52/52) (rc=0)
+Live L4 Seed      2026: PASS (52/52) (rc=0)
+Live L4 Seed     99991: PASS (52/52) (rc=0)
+Live L4 Seed    314159: PASS (52/52) (rc=0)
+Live L4 Seed    271828: PASS (52/52) (rc=0)
+Live L4 Seed 123456789: PASS (52/52) (rc=0)
+Live L4 Seed 987654321: PASS (52/52) (rc=0)
+
+TOTAL LIVE L4 MULTI-SEED FUZZING: 10/10 seeds (520/520 bit-for-bit CUDA<->Lean checks PASS, 0 mismatches!)
