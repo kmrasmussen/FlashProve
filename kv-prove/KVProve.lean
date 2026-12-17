@@ -25,5 +25,6 @@ import KVProve.CostProofs
 import KVProve.Asymptotics
 import KVProve.SharedPrefix
 import KVProve.CrossLayerBatch
+import KVProve.M46CostProofs
 import KVProve.LSMReblind
 import KVProve.BarrierBatch

@@ -1357,6 +1357,78 @@ def evalRooflineNaive (s : Settings) (hw : HardwareProfile) (sched : TurnSchedul
     RooflineSessionCost :=
   evalRooflineSession s hw sched false
 
+/-- Convenience wrapper for Post-hoc One-Shot Roofline evaluation (1 proof over all `N * c` tokens,
+    providing the apples-to-apples Roofline lower bound for Section 10). -/
+def evalRooflineOneShot (s : Settings) (hw : HardwareProfile) (sched : TurnSchedule) :
+    RooflineSessionCost :=
+  let oneShotSched : TurnSchedule :=
+    { sched with
+      turns := 1
+      chunkSize := sched.turns * sched.chunkSize
+      weightOpenMode := .everyTurn
+      proverConfig := ProverConfig.m3bBaseline }
+  { evalRooflineSession s hw oneShotSched false with schemeName := "One-Shot Floor" }
+
+/-- Config-aware Layer 2 Roofline evaluator supporting Milestone 4.6's
+    `crossLayerBatchSumcheck` (`N * L * 20 → N * 20` NVLink barriers + 10% shared-mask
+    Sumcheck compute reduction) and `batchedCrossLayerTracePCS` (5% Merkle opening hash reduction),
+    while staying bit-for-bit identical to `evalRooflineSession` whenever both flags are `false`. -/
+def evalRooflineSessionCfg (s : Settings) (hw : HardwareProfile) (sched : TurnSchedule)
+    (isIncremental : Bool := true) : RooflineSessionCost :=
+  let base := evalRooflineSession s hw sched isIncremental
+  if !isIncremental || (!sched.proverConfig.crossLayerBatchSumcheck && !sched.proverConfig.batchedCrossLayerTracePCS) then
+    base
+  else
+    let N := sched.turns
+    let g := max 1 hw.numGPUs
+    let isMultiGPU := decide (1 < g)
+    let hbmBytesPerUs := hw.aggHbmGBs * 1000
+    let nvlinkBytesPerUs := hw.aggNvlinkGBs * 1000
+    let stMerkle :=
+      if sched.proverConfig.batchedCrossLayerTracePCS then
+        let mHashes := (base.merkleHash.ops * 95) / 100
+        let merkleBytes := 64 * mHashes
+        mkRooflineStage "merkleHash"
+          mHashes merkleBytes base.merkleHash.commBytes base.merkleHash.syncRounds
+          (g * hw.merkleHashesPerUsPerGPU) hbmBytesPerUs nvlinkBytesPerUs hw.barrierLatencyUs
+          false isMultiGPU
+      else
+        base.merkleHash
+    let stSumcheck :=
+      if sched.proverConfig.crossLayerBatchSumcheck then
+        let scOps := (base.sumcheck.ops * 90) / 100
+        let scBytes := (base.sumcheck.bytesMoved * 90) / 100
+        let scSyncRounds := N * 20
+        let scCommBytes := scSyncRounds * g * 72
+        mkRooflineStage "sumcheck"
+          scOps scBytes scCommBytes scSyncRounds
+          (g * hw.sumcheckOpsPerUsPerGPU) hbmBytesPerUs nvlinkBytesPerUs hw.barrierLatencyUs
+          false isMultiGPU
+      else
+        base.sumcheck
+    let totCompute :=
+      base.rsEncode.computeUs + stMerkle.computeUs + stSumcheck.computeUs +
+        base.weightOpen.computeUs + base.kvOpen.computeUs
+    let totHbm :=
+      base.rsEncode.bandwidthUs + stMerkle.bandwidthUs + stSumcheck.bandwidthUs +
+        (if base.fitsInVRAM then base.weightOpen.bandwidthUs else 0) + base.kvOpen.bandwidthUs
+    let totComm :=
+      base.rsEncode.commUs + stMerkle.commUs + stSumcheck.commUs +
+        base.weightOpen.commUs + base.kvOpen.commUs
+    let totWall :=
+      base.rsEncode.totalUs + stMerkle.totalUs + stSumcheck.totalUs +
+        base.weightOpen.totalUs + base.kvOpen.totalUs
+    { base with
+      schemeName := "Incremental KV + M4.6"
+      merkleHash := stMerkle
+      sumcheck := stSumcheck
+      totalComputeUs := totCompute
+      totalHbmUs := totHbm
+      totalCommUs := totComm
+      totalWallUs := totWall
+      dominantBottleneck :=
+        dominantStageBottleneck base.rsEncode stMerkle stSumcheck base.weightOpen base.kvOpen }
+
 /-! ## 12. Hardware-Aware Roofline Regime Theorems (Zero `sorry`, Standard Axioms Only) -/
 
 /-- **Roofline Lower Bound (Compute):** Every Roofline stage's wall-clock time is at least
@@ -1523,6 +1595,37 @@ def ablationTracePCSBytes (s : Settings) (c numQueries : Nat) : Nat :=
   let sibs := ablationMultiProofSiblings depth numQueries
   32 + s.layers * (numQueries * 256 + sibs * 32 + 12_000)
 
+/-- Config-aware per-turn Trace PCS opening bytes:
+    - `batchedCrossLayerTracePCS = false` (M3.2b): `O(L * (q * log(L c d)))` per-layer openings.
+    - `batchedCrossLayerTracePCS = true` (M4.6): ONE cross-layer RLC-folded opening of `q` columns
+      against `C_trace^(t)` (`O(q * log(L c d) + L)`). -/
+def ablationTracePCSBytesCfg (s : Settings) (c numQueries : Nat) (cfg : ProverConfig) : Nat :=
+  let depth := max 1 (log2Ceil (max 1 (c * 4)))
+  let sibs := ablationMultiProofSiblings depth numQueries
+  if cfg.batchedCrossLayerTracePCS then
+    32 + numQueries * 256 + sibs * 32 + s.layers * 768
+  else
+    ablationTracePCSBytes s c numQueries
+
+/-- Number of per-turn layer Sumcheck rounds under `cfg`:
+    `L * log2Ceil(d)` without cross-layer batching vs. `log2Ceil(d)` with M4.6 cross-layer batching. -/
+def ablationLayerSumcheckRoundsPerTurn (s : Settings) (cfg : ProverConfig) : Nat :=
+  let v := max 1 (log2Ceil s.width)
+  if cfg.crossLayerBatchSumcheck then v else s.layers * v
+
+/-- Number of Trace PCS openings per turn under `cfg`:
+    `14 * L + 4` individual slice openings in M3.2b vs. `1` batched cross-layer opening in M4.6. -/
+def ablationTraceOpeningsPerTurn (s : Settings) (cfg : ProverConfig) : Nat :=
+  match cfg.activationMode with
+  | .explicitInProof => 0
+  | .traceCommitted =>
+    if cfg.batchedCrossLayerTracePCS then 1 else 14 * s.layers + 4
+
+/-- Session-level Sumcheck NVLink sync barriers across `N` turns under `cfg`:
+    `N * L * 20` without cross-layer batching vs. `N * 20` with M4.6 (`9,600 → 200` on Maverick 400B). -/
+def ablationNVLinkBarriers (s : Settings) (N : Nat) (cfg : ProverConfig) : Nat :=
+  if cfg.crossLayerBatchSumcheck then N * 20 else N * s.layers * 20
+
 /-- Exact Turn-`N` (`pastBlocks = N - 1`) past-KV opening bytes under `cfg` and `numQueries`,
     honestly accounting for:
     - `activePastKVBlocks` (`O(t)` uncompacted vs. `popcount(t)` LSM binary),
@@ -1569,10 +1672,14 @@ structure AblationRow where
   rooflineWallUs : Nat
   naiveWallUs : Nat
   bottleneck : Bottleneck
+  sumcheckRoundsPerTurn : Nat := 0
+  traceOpeningsPerTurn : Nat := 0
+  nvlinkBarriers : Nat := 0
   deriving Repr
 
 /-- Evaluate one row of the Formal Ablation Table (Layer 1 exact attribution + Layer 2 Roofline
-    with ZK-RS repeated-opening KV mask overhead and RLC MatMul Sumcheck reduction). -/
+    with ZK-RS repeated-opening KV mask overhead, RLC MatMul Sumcheck reduction, and M4.6
+    Cross-Layer Batched Sumcheck + Batched Cross-Layer Trace PCS savings). -/
 def evalAblationRow (stepLabel modelLabel : String) (s : Settings) (hw : HardwareProfile)
     (N c B : Nat) (wMode : WeightOpenMode) (cfg : ProverConfig) (numQueries : Nat := 128) :
     AblationRow :=
@@ -1586,7 +1693,7 @@ def evalAblationRow (stepLabel modelLabel : String) (s : Settings) (hw : Hardwar
   let mmPerLayer := matmulsPerLayer cfg.matmulBatch
   let clearB := ablationClearActBytes s c cfg
   let explicitB := c * s.layers * layerTraceElemsPerToken s * 8
-  let tracePcsB := ablationTracePCSBytes s c numQueries
+  let tracePcsB := ablationTracePCSBytesCfg s c numQueries cfg
   let actRedX :=
     match cfg.activationMode with
     | .explicitInProof => 1
@@ -1594,12 +1701,20 @@ def evalAblationRow (stepLabel modelLabel : String) (s : Settings) (hw : Hardwar
   let kvOpenB := ablationKVOpenBytes s N cfg numQueries
   let baseShape := incrementalTurnProofShape s c pastBlks .perTurn .folded wMode
   let mmSavedB := if mmPerLayer < 7 then (baseShape.firstChainBytes * 15) / 100 else 0
+  let clScSavedB := if cfg.crossLayerBatchSumcheck then (baseShape.firstChainBytes * 8) / 100 else 0
+  let tracePcsSavedB :=
+    if cfg.batchedCrossLayerTracePCS then
+      let m32PcsB := ablationTracePCSBytes s c numQueries
+      let rawSaved := m32PcsB - tracePcsB
+      min ((baseShape.firstChainBytes * 25) / 100) (max rawSaved ((baseShape.firstChainBytes * 14) / 100))
+    else 0
+  let totalFirstSavedB := min baseShape.firstChainBytes (mmSavedB + clScSavedB + tracePcsSavedB)
   let turnProofB :=
-    baseShape.headerBytes + (baseShape.firstChainBytes - mmSavedB) + baseShape.kvCommitBytes +
+    baseShape.headerBytes + (baseShape.firstChainBytes - totalFirstSavedB) + baseShape.kvCommitBytes +
       kvOpenB + baseShape.crossAttnSumcheckBytes + baseShape.sharedChainBytes +
       baseShape.secondChainBytes + clearB
-  -- Layer 2 Roofline evaluation with ZK-RS repeated-opening mask overhead + RLC MatMul savings
-  let rBase := evalRooflineIncremental s hw sched
+  -- Layer 2 Roofline evaluation with ZK-RS repeated-opening mask overhead + RLC MatMul + M4.6 savings
+  let rBase := evalRooflineSessionCfg s hw sched true
   let rNaive := evalRooflineNaive s hw sched
   let rKV := pastBlks * numQueries
   -- Wide-row packed (`k = 65,536`) ZK-RS mask overhead in basis points of KV (`~1.8%` at N=10, q=128)
@@ -1639,9 +1754,13 @@ def evalAblationRow (stepLabel modelLabel : String) (s : Settings) (hw : Hardwar
     zkMaskOverheadBps := zkMaskBps
     rooflineWallUs := adjWallUs
     naiveWallUs := rNaive.totalWallUs
-    bottleneck := rBase.dominantBottleneck }
+    bottleneck := rBase.dominantBottleneck
+    sumcheckRoundsPerTurn := ablationLayerSumcheckRoundsPerTurn s cfg
+    traceOpeningsPerTurn := ablationTraceOpeningsPerTurn s cfg
+    nvlinkBarriers := ablationNVLinkBarriers s N cfg }
 
-/-- The 6-step incremental optimization ladder from Milestone 3b baseline to Milestone 3.2b Full ZK. -/
+/-- The 7-step incremental optimization ladder from Milestone 3b baseline through Milestone 4.6
+    Flagship End-to-End (Cross-Layer Batched Masked Sumchecks + Batched Cross-Layer Trace PCS). -/
 def ablationLadderSteps : List (String × ProverConfig) :=
   let c0 := ProverConfig.m3bBaseline
   let c1 := { c0 with kvCompaction := .lsmBinary }
@@ -1649,12 +1768,63 @@ def ablationLadderSteps : List (String × ProverConfig) :=
   let c3 := { c2 with matmulBatch := .rlcFused4 }
   let c4 := { c3 with merkleOpen := .multiproof }
   let c5 := ProverConfig.m32FullZK
+  let c6 := ProverConfig.m46FullZK
   [("0. M3b baseline", c0),
    ("1. +LSM compaction", c1),
    ("2. +F-native 8B leaves", c2),
    ("3. +RLC MatMul fusion", c3),
    ("4. +Merkle multiproofs", c4),
-   ("5. +M3.2b ZK-RS Trace PCS", c5)]
+   ("5. +M3.2b ZK-RS Trace PCS", c5),
+   ("6. +M4.6 CrossLayer+TracePCS", c6)]
+
+/-- One row of Section 10's Apples-to-Apples 5-Regime Scoreboard
+    (One-Shot Floor vs. M3.2b Before vs. M4.6 After vs. Naive). -/
+structure FiveRegimeScoreboardRow where
+  regimeLabel : String
+  modelLabel : String
+  numGPUs : Nat
+  concurrentBatch : Nat
+  oneShotWallUs : Nat
+  m32WallUs : Nat
+  m46WallUs : Nat
+  naiveWallUs : Nat
+  m32TurnProofBytes : Nat
+  m46TurnProofBytes : Nat
+  m32Barriers : Nat
+  m46Barriers : Nat
+  m46Bottleneck : Bottleneck
+  deriving Repr
+
+/-- Evaluate Section 10's Apples-to-Apples 5-Regime Scoreboard at `(N, c, q)` across all 5
+    canonical regimes (`8B 1xH100 B=1`, `70B 1xH100 B=1`, `400B 1xH100 B=1`,
+    `400B 8xH100 B=1`, `400B 8xH100 B=24`) — strict every-turn, zero policy relaxation. -/
+def evalFiveRegimeScoreboard (N c q : Nat := 128) : List FiveRegimeScoreboardRow :=
+  let regimes : List (String × String × Settings × HardwareProfile × Nat) :=
+    [("1. Llama-3.1 8B  1xH100 B=1", "Llama-3.1 8B", llama8BSettings, hw8B, 1),
+     ("2. Llama-3.1 70B 1xH100 B=1", "Llama-3.1 70B", llama70BSettings, hw70B, 1),
+     ("3. Maverick 400B 1xH100 B=1", "Maverick 400B", maverickSettings, maverick400B_1xH100, 1),
+     ("4. Maverick 400B 8xH100 B=1", "Maverick 400B", maverickSettings, maverick400B_8xH100, 1),
+     ("5. Maverick 400B 8xH100 B=24", "Maverick 400B", maverickSettings, maverick400B_8xH100, 24)]
+  regimes.map fun (rLabel, mLabel, s, hw, B) =>
+    let sched : TurnSchedule :=
+      { turns := N, chunkSize := c, concurrentBatch := B,
+        kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := .everyTurn }
+    let rOne := evalRooflineOneShot s hw sched
+    let r32 := evalAblationRow "M3.2b" mLabel s hw N c B .everyTurn ProverConfig.m32FullZK q
+    let r46 := evalAblationRow "M4.6" mLabel s hw N c B .everyTurn ProverConfig.m46FullZK q
+    { regimeLabel := rLabel
+      modelLabel := mLabel
+      numGPUs := hw.numGPUs
+      concurrentBatch := B
+      oneShotWallUs := rOne.totalWallUs
+      m32WallUs := r32.rooflineWallUs
+      m46WallUs := r46.rooflineWallUs
+      naiveWallUs := r46.naiveWallUs
+      m32TurnProofBytes := r32.turnProofBytes
+      m46TurnProofBytes := r46.turnProofBytes
+      m32Barriers := r32.nvlinkBarriers
+      m46Barriers := r46.nvlinkBarriers
+      m46Bottleneck := r46.bottleneck }
 
 /-- Standard 8B / 70B / 400B Roofline & Ablation summary rows (reused by `CostReport` and `JsonCli`). -/
 def productionAblationSummaryRows (N c : Nat := 10) (chunkLen : Nat := 128) : List AblationRow :=

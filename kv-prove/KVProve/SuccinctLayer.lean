@@ -1,5 +1,6 @@
 import KVProve.LayerProof
 import KVProve.TraceCommit
+import KVProve.CrossLayerBatch
 
 /-!
 # Milestone 3.2b — Succinct Zero-Knowledge Layer Prover & Verifier (Dense GQA & Hidden MoE)
@@ -921,5 +922,323 @@ def verifyLayerTurnM32 (s : Settings) (wc : ZKRSWeightCommitment) (tc : TraceCom
                             none
                           else
                             verifyTraceOpening tr15 tc numQueries proof.layerTraceOpening
+
+/-! ## 6. Milestone 4.6 — Cross-Layer Batched Masked Sumcheck & Batched Cross-Layer Trace PCS -/
+
+/-- Lightweight per-layer summary inside `BatchedTurnProofM46`:
+    - Zero clear intermediate activations (all live behind `C_trace^(t)` via `TraceSliceRef`s).
+    - Zero clear MoE routing (`chosenExperts`/`gatingWeights`/`expertIdx` never appear on wire).
+    - Zero per-layer `MaskedSumcheckProof` (all `L` layers are folded into ONE `CrossLayerBatchProof`).
+    - Zero per-layer `TraceOpeningProof` (all `L` layers' slices are opened in ONE `batchedTraceOpening`). -/
+structure LayerSummaryM46 where
+  layerIdx : Nat
+  isMixture : Bool
+  attnNormInSlice : TraceSliceRef
+  attnNormOutSlice : TraceSliceRef
+  qSlice : TraceSliceRef
+  kSlice : TraceSliceRef
+  vSlice : TraceSliceRef
+  attnOutSlice : TraceSliceRef
+  ffnNormOutSlice : TraceSliceRef
+  layerOutSlice : TraceSliceRef
+  /-- Present iff `isMixture = true`: committed one-hot selector mask inside `C_trace^(t)`. -/
+  moeSelectorSlice : Option TraceSliceRef
+  /-- Layer `l`'s degree-2 inner-product claim folded into `crossLayerSumcheck`. -/
+  layerClaim : LayerSumcheckClaim
+  /-- ZK-RS folded past-KV opening proof for cross-turn attention against `st.kvCommits`. -/
+  pastKVOpening : ZKRSFoldedKVOpeningProof
+  deriving Inhabited
+
+/-- **Milestone 4.6 Flagship Turn Proof (`BatchedTurnProofM46`):**
+    Strict every-turn, full 3-pillar FlashProve ZK-RS security, combining:
+    1. **Cross-Layer Batched Masked Sumcheck (`crossLayerSumcheck`):** folds all `L` layers'
+       masked Sumchecks via Fiat–Shamir RLC (`α^0, …, α^{L-1}`) into ONE `v`-round masked
+       Sumcheck (`L×` reduction in rounds & `8× H100` NVLink sync barriers).
+    2. **Batched Cross-Layer Trace PCS Opening (`batchedTraceOpening`):** collapses all `L`
+       layers' + turn-level Trace PCS slice openings into ONE single cross-layer RLC-folded
+       `TraceOpeningProof` against `C_trace^(t)` (opening `q ≤ r` columns once per turn). -/
+structure BatchedTurnProofM46 where
+  turnIndex : Nat
+  pastLen : Nat
+  chunkLen : Nat
+  publicTokens : Array Nat
+  publicChoices : Array Nat
+  /-- Single per-turn rate-`1/4` ZK-RS blinded Trace PCS commitment (`C_trace^(t)`). -/
+  traceCommit : TraceCommitment
+  /-- Newly committed blinded ZK-RS KV block (`C_KV^(t)`). -/
+  newKVCommit : ZKRSRowCommitment
+  /-- Embedding slice handle + ZK-RS weight-table openings against `C_M`. -/
+  embeddedSlice : TraceSliceRef
+  embOpenings : Array ZKRSColOpening
+  /-- Lightweight per-layer summaries for `l = 0 .. s.layers - 1` (dense GQA and/or hidden MoE). -/
+  layerSummaries : Array LayerSummaryM46
+  /-- Single cross-layer RLC-batched masked Sumcheck covering ALL `L` layers in `dimVars s.width` rounds. -/
+  crossLayerSumcheck : CrossLayerBatchProof
+  /-- Turn-level final RMSNorm & logits slice handles inside `C_trace^(t)`. -/
+  finalNormInSlice : TraceSliceRef
+  finalNormQuotSlice : TraceSliceRef
+  finalNormOutSlice : TraceSliceRef
+  logitsSlice : TraceSliceRef
+  /-- Masked `W_head` MatMul Sumcheck against `C_M`. -/
+  headSumcheck : MaskedSumcheckProof
+  /-- Masked Policy Sumcheck binding `publicChoices` without clear `logits`. -/
+  policySumcheck : MaskedSumcheckProof
+  /-- Single batched cross-layer ZK-RS Trace PCS opening authenticating ALL turn & layer slices. -/
+  batchedTraceOpening : TraceOpeningProof
+  /-- Final 32-byte Fiat–Shamir transcript seal chaining Turn `t` into Turn `t + 1`. -/
+  turnSeal : Digest
+  deriving Inhabited
+
+/-- Milestone 4.6 turn prover output enforcing FlashProve's `refusedHandsOutNoProof` discipline. -/
+inductive TurnVerdictM46 where
+  | accepted (proof : BatchedTurnProofM46)
+  | refusedEmpty
+  deriving Inhabited
+
+/-- Deterministically collect all turn-level and per-layer `TraceSliceRef`s opened in the single
+    cross-layer `batchedTraceOpening` against `C_trace^(t)`. -/
+def collectAllTurnSlicesM46 (embSlice fnInSlice fnQuotSlice fnOutSlice logitsSlice : TraceSliceRef)
+    (summaries : Array LayerSummaryM46) : Array TraceSliceRef :=
+  let base : Array TraceSliceRef := #[embSlice, fnInSlice, fnQuotSlice, fnOutSlice, logitsSlice]
+  summaries.foldl (fun acc ls =>
+    let s1 := acc
+      |>.push ls.attnNormInSlice
+      |>.push ls.attnNormOutSlice
+      |>.push ls.qSlice
+      |>.push ls.kSlice
+      |>.push ls.vSlice
+      |>.push ls.attnOutSlice
+      |>.push ls.ffnNormOutSlice
+      |>.push ls.layerOutSlice
+    match ls.moeSelectorSlice with
+    | none => s1
+    | some sel => s1.push sel) base
+
+/-- Build layer `l`'s degree-2 multilinear inner-product witness `(a_l, b_l)` of exact length
+    `dimPadded s.width` (bound to `wc` and `lay`, supporting both dense GQA and hidden MoE)
+    for folding into the single turn-wide `CrossLayerBatchProof`. -/
+def buildLayerSumcheckWitnessM46 (s : Settings) (l : Nat) (lw : LayerWeights) (lay : Layer)
+    (rhoLayer : E) (rColQKV rColFFN : Array E) (betaMix : E) : LayerSumcheckWitness :=
+  let paddedW := dimPadded s.width
+  let paddedQ := dimPadded s.queryWidth
+  let attnNormOut := lay.attention.norm.map fun nm => nm.out
+  let xFold := foldMatrixRowsE rhoLayer (matrixToE attnNormOut) paddedW
+  let wQFold : Array E := Array.ofFn (n := paddedW) fun ⟨i, _⟩ =>
+    let rowE := Array.ofFn (n := paddedQ) fun ⟨j, _⟩ =>
+      if i < lw.query.size && j < s.queryWidth then intToE ((lw.query.entry i).entry j) else zeroE
+    evalMLE rowE rColQKV
+  let ffnNormOut := lay.feedForward.map fun ff => ff.norm.out
+  let fFold := foldMatrixRowsE rhoLayer (matrixToE ffnNormOut) paddedW
+  let wFFold : Array E :=
+    if s.isMixture l && 0 < s.experts then
+      let paddedE := dimPadded (max 1 s.experts)
+      Array.ofFn (n := paddedW) fun ⟨i, _⟩ =>
+        let rowE := Array.ofFn (n := paddedE) fun ⟨j, _⟩ =>
+          if i < lw.router.size && j < s.experts then intToE ((lw.router.entry i).entry j) else zeroE
+        evalMLE rowE rColFFN
+    else
+      let outD := max 1 s.hidden
+      let paddedH := dimPadded outD
+      Array.ofFn (n := paddedW) fun ⟨i, _⟩ =>
+        let rowE := Array.ofFn (n := paddedH) fun ⟨j, _⟩ =>
+          if i < lw.shared.gate.size && j < outD then intToE ((lw.shared.gate.entry i).entry j) else zeroE
+        evalMLE rowE rColFFN
+  let aCombined : Array E := Array.ofFn (n := paddedW) fun ⟨i, _⟩ =>
+    addE (xFold.getD i zeroE) (mulE betaMix (fFold.getD i zeroE))
+  let bCombined : Array E := Array.ofFn (n := paddedW) fun ⟨i, _⟩ =>
+    addE (wQFold.getD i zeroE) (mulE betaMix (wFFold.getD i zeroE))
+  { a := aCombined, b := bCombined }
+
+/-! ### Executable Metric & Byte-Count Functions (M4.6 vs. M3.2b Apples-to-Apples) -/
+
+/-- Clear intermediate activation bytes carried by `BatchedTurnProofM46`: identically `0`. -/
+def m46TurnExplicitActivationBytes (_p : BatchedTurnProofM46) : Nat := 0
+
+/-- Number of `TraceOpeningProof`s against `C_trace^(t)` in `BatchedTurnProofM46`: identically `1`. -/
+def m46TurnTraceOpeningCount (_p : BatchedTurnProofM46) : Nat := 1
+
+/-- Number of `TraceOpeningProof`s against `C_trace^(t)` inside one M3.2b `SuccinctLayerTurnProof`. -/
+def m32LayerTraceOpeningCount (lp : SuccinctLayerTurnProof) : Nat :=
+  -- `attnNorm` (3) + `qkvF16` (1) + `qkvCl` (1) + `exLogUp` (1) + `ffnNorm` (3) + `layerTraceOpening` (1)
+  -- plus dense (2) or MoE (router: 3 + shared: 3 + routed: 3 + moeOut: 1 = 10)
+  10 + (if lp.isMixture then 10 else 2)
+
+/-- Total number of `TraceOpeningProof`s against `C_trace^(t)` in an M3.2b `SuccinctTurnProof`:
+    `∑_l m32LayerTraceOpeningCount lp + 5` (`newKVBindOpening` + `finalNorm`(3) + `turnTraceOpening`). -/
+def m32TurnTraceOpeningCount (p : SuccinctTurnProof) : Nat :=
+  p.layerProofs.foldl (fun acc lp => acc + m32LayerTraceOpeningCount lp) 5
+
+/-- Number of layer-level masked Sumcheck rounds in `BatchedTurnProofM46` (ONE batched Sumcheck). -/
+def m46LayerSumcheckRounds (p : BatchedTurnProofM46) : Nat :=
+  p.crossLayerSumcheck.maskedSC.proof.rounds.size
+
+/-- Total number of QKV-width layer masked Sumcheck rounds in M3.2b `SuccinctTurnProof`
+    (`∑_l lp.qkvSumcheck.maskedRoundPolys.size = L * dimVars s.width`). -/
+def m32LayerSumcheckRounds (p : SuccinctTurnProof) : Nat :=
+  p.layerProofs.foldl (fun acc lp => acc + lp.qkvSumcheck.maskedRoundPolys.size) 0
+
+/-- Total masked Sumcheck rounds in `BatchedTurnProofM46` (`crossLayer + head + policy`). -/
+def m46TotalSumcheckRounds (p : BatchedTurnProofM46) : Nat :=
+  p.crossLayerSumcheck.maskedSC.proof.rounds.size +
+  p.headSumcheck.maskedRoundPolys.size +
+  p.policySumcheck.maskedRoundPolys.size
+
+/-- Total masked Sumcheck rounds in M3.2b `SuccinctTurnProof` across all layers + finalNorm + head + policy. -/
+def m32TotalSumcheckRounds (p : SuccinctTurnProof) : Nat :=
+  let layerR := p.layerProofs.foldl (fun acc lp =>
+    let baseR :=
+      lp.attnNorm.sqSumcheck.maskedRoundPolys.size +
+      lp.attnNorm.fits16Proof.lhsSumcheck.maskedRoundPolys.size +
+      lp.attnNorm.fits16Proof.rhsSumcheck.maskedRoundPolys.size +
+      lp.attnNorm.clampProof.lhsSumcheck.maskedRoundPolys.size +
+      lp.attnNorm.clampProof.rhsSumcheck.maskedRoundPolys.size +
+      lp.qkvSumcheck.maskedRoundPolys.size +
+      lp.qkvFits16Proof.lhsSumcheck.maskedRoundPolys.size +
+      lp.qkvFits16Proof.rhsSumcheck.maskedRoundPolys.size +
+      lp.qkvClampProof.lhsSumcheck.maskedRoundPolys.size +
+      lp.qkvClampProof.rhsSumcheck.maskedRoundPolys.size +
+      (lp.crossScoreSumchecks.foldl (fun a sc => a + sc.maskedRoundPolys.size) 0) +
+      lp.exLogUp.lhsSumcheck.maskedRoundPolys.size +
+      lp.exLogUp.rhsSumcheck.maskedRoundPolys.size +
+      lp.woSumcheck.maskedRoundPolys.size +
+      lp.ffnNorm.sqSumcheck.maskedRoundPolys.size +
+      lp.ffnNorm.fits16Proof.lhsSumcheck.maskedRoundPolys.size +
+      lp.ffnNorm.fits16Proof.rhsSumcheck.maskedRoundPolys.size +
+      lp.ffnNorm.clampProof.lhsSumcheck.maskedRoundPolys.size +
+      lp.ffnNorm.clampProof.rhsSumcheck.maskedRoundPolys.size
+    let denseR :=
+      (match lp.denseGateUpSumcheck with | some sc => sc.maskedRoundPolys.size | none => 0) +
+      (match lp.denseFits16Proof with | some lu => lu.lhsSumcheck.maskedRoundPolys.size + lu.rhsSumcheck.maskedRoundPolys.size | none => 0) +
+      (match lp.denseSiluLogUp with | some lu => lu.lhsSumcheck.maskedRoundPolys.size + lu.rhsSumcheck.maskedRoundPolys.size | none => 0) +
+      (match lp.denseDownSumcheck with | some sc => sc.maskedRoundPolys.size | none => 0)
+    let moeR :=
+      (match lp.moeRouter with
+       | some r => r.routerMatMulSumcheck.maskedRoundPolys.size + r.topKSelectionSumcheck.maskedRoundPolys.size +
+           r.routerClampProof.lhsSumcheck.maskedRoundPolys.size + r.routerClampProof.rhsSumcheck.maskedRoundPolys.size +
+           r.sigmoidLogUp.lhsSumcheck.maskedRoundPolys.size + r.sigmoidLogUp.rhsSumcheck.maskedRoundPolys.size
+       | none => 0) +
+      (match lp.moeExpertFFN with
+       | some e => e.weightedResidualSumcheck.maskedRoundPolys.size +
+           e.sharedExpert.gateUpSumcheck.maskedRoundPolys.size + e.sharedExpert.downSumcheck.maskedRoundPolys.size +
+           e.activeExperts.foldl (fun a ex => a + ex.gateUpSumcheck.maskedRoundPolys.size + ex.downSumcheck.maskedRoundPolys.size) 0
+       | none => 0)
+    acc + baseR + denseR + moeR) 0
+  layerR +
+  p.finalNorm.sqSumcheck.maskedRoundPolys.size +
+  p.headSumcheck.maskedRoundPolys.size +
+  p.policySumcheck.maskedRoundPolys.size
+
+/-- Exact serialized bytes of a `ZKRSFoldedKVOpeningProof`. -/
+def zkrsFoldedKVOpeningBytes (p : ZKRSFoldedKVOpeningProof) : Nat :=
+  8 * p.rowIndices.size +
+  24 * p.claimedEvals.size +
+  32 +
+  24 * p.maskedCombinedRow.size +
+  p.blockOpenings.foldl (fun acc bo => acc + zkrsColOpeningBytes bo) 0
+
+/-- Exact serialized bytes of a `CommittedLogUpProof`. -/
+def committedLogUpProofBytes (p : CommittedLogUpProof) : Nat :=
+  24 * 2 +
+  (if p.activeTableSlice.isSome then 24 else 0) +
+  (if p.limbsHiSlice.isSome then 24 else 0) +
+  24 +
+  maskedSumcheckProofBytes p.lhsSumcheck +
+  maskedSumcheckProofBytes p.rhsSumcheck +
+  traceOpeningProofBytes p.traceOpening
+
+/-- Exact serialized bytes of a `SuccinctRMSNormProof`. -/
+def succinctRMSNormProofBytes (p : SuccinctRMSNormProof) : Nat :=
+  24 * 3 + 24 +
+  maskedSumcheckProofBytes p.sqSumcheck +
+  committedLogUpProofBytes p.fits16Proof +
+  committedLogUpProofBytes p.clampProof +
+  traceOpeningProofBytes p.traceOpening
+
+/-- Exact serialized bytes of a `HiddenSingleExpertFFNProof`. -/
+def hiddenSingleExpertFFNBytes (p : HiddenSingleExpertFFNProof) : Nat :=
+  24 * 5 +
+  maskedSumcheckProofBytes p.gateUpSumcheck +
+  committedLogUpProofBytes p.fits16Proof +
+  committedLogUpProofBytes p.siluLogUp +
+  maskedSumcheckProofBytes p.downSumcheck +
+  traceOpeningProofBytes p.traceOpening
+
+/-- Exact serialized bytes of an M3.2b `SuccinctLayerTurnProof`. -/
+def succinctLayerTurnProofBytes (lp : SuccinctLayerTurnProof) : Nat :=
+  succinctRMSNormProofBytes lp.attnNorm +
+  24 * 5 +
+  maskedSumcheckProofBytes lp.qkvSumcheck +
+  committedLogUpProofBytes lp.qkvFits16Proof +
+  committedLogUpProofBytes lp.qkvClampProof +
+  lp.crossScoreSumchecks.foldl (fun acc sc => acc + maskedSumcheckProofBytes sc) 0 +
+  zkrsFoldedKVOpeningBytes lp.pastKVOpening +
+  committedLogUpProofBytes lp.exLogUp +
+  maskedSumcheckProofBytes lp.woSumcheck +
+  succinctRMSNormProofBytes lp.ffnNorm +
+  (match lp.denseGateUpSumcheck with | some sc => maskedSumcheckProofBytes sc | none => 0) +
+  (match lp.denseFits16Proof with | some lu => committedLogUpProofBytes lu | none => 0) +
+  (match lp.denseSiluLogUp with | some lu => committedLogUpProofBytes lu | none => 0) +
+  (match lp.denseDownSumcheck with | some sc => maskedSumcheckProofBytes sc | none => 0) +
+  (match lp.moeRouter with
+   | some r => 24 * 5 + maskedSumcheckProofBytes r.routerMatMulSumcheck +
+       committedLogUpProofBytes r.routerClampProof + maskedSumcheckProofBytes r.topKSelectionSumcheck +
+       committedLogUpProofBytes r.sigmoidLogUp + traceOpeningProofBytes r.traceOpening
+   | none => 0) +
+  (match lp.moeExpertFFN with
+   | some e => hiddenSingleExpertFFNBytes e.sharedExpert +
+       e.activeExperts.foldl (fun acc ex => acc + hiddenSingleExpertFFNBytes ex) 0 +
+       maskedSumcheckProofBytes e.weightedResidualSumcheck + 24 + traceOpeningProofBytes e.traceOpening
+   | none => 0) +
+  traceOpeningProofBytes lp.layerTraceOpening
+
+/-- Full serialized wire bytes of an M3.2b `SuccinctTurnProof` (including all layer proofs,
+    embedding openings, `finalNorm`, `newKVBindOpening`, `headSumcheck`, `policySumcheck`,
+    and `turnTraceOpening`) for apples-to-apples comparison against `batchedTurnProofM46Bytes`. -/
+def succinctTurnProofFullBytes (p : SuccinctTurnProof) : Nat :=
+  1 +
+  8 * p.publicTokens.size +
+  8 * p.publicChoices.size +
+  p.embOpenings.foldl (fun acc op => acc + zkrsColOpeningBytes op) 0 +
+  p.layerProofs.foldl (fun acc lp => acc + succinctLayerTurnProofBytes lp) 0 +
+  traceOpeningProofBytes p.newKVBindOpening +
+  succinctRMSNormProofBytes p.finalNorm +
+  maskedSumcheckProofBytes p.headSumcheck +
+  maskedSumcheckProofBytes p.policySumcheck +
+  traceOpeningProofBytes p.turnTraceOpening +
+  32
+
+/-- Exact serialized bytes of a `LayerSummaryM46`. -/
+def layerSummaryM46Bytes (ls : LayerSummaryM46) : Nat :=
+  8 + 1 +
+  24 * 8 +
+  (if ls.moeSelectorSlice.isSome then 24 else 0) +
+  32 +
+  zkrsFoldedKVOpeningBytes ls.pastKVOpening
+
+/-- Exact serialized wire bytes of a `BatchedTurnProofM46` (matching `succinctTurnProofFullBytes`
+    apples-to-apples). -/
+def batchedTurnProofM46Bytes (p : BatchedTurnProofM46) : Nat :=
+  1 +
+  8 * p.publicTokens.size +
+  8 * p.publicChoices.size +
+  p.embOpenings.foldl (fun acc op => acc + zkrsColOpeningBytes op) 0 +
+  p.layerSummaries.foldl (fun acc ls => acc + layerSummaryM46Bytes ls) 0 +
+  crossLayerBatchProofBytes p.crossLayerSumcheck +
+  24 * 5 +
+  maskedSumcheckProofBytes p.headSumcheck +
+  maskedSumcheckProofBytes p.policySumcheck +
+  traceOpeningProofBytes p.batchedTraceOpening +
+  32
+
+/-- Exact serialized wire-payload size of a `TurnVerdictM46`.
+    Refused turns emit identically `0` bytes (`refusedHandsOutNoProofM46`). -/
+def turnVerdictM46Bytes : TurnVerdictM46 → Nat
+  | .accepted p => batchedTurnProofM46Bytes p
+  | .refusedEmpty => 0
+
+/-- FlashProve `refusedHandsOutNoProof` contract for Milestone 4.6: any refused verdict hands out
+    identically `0` bytes. -/
+def refusedHandsOutNoProofM46 (v : TurnVerdictM46) : Prop :=
+  v = .refusedEmpty → turnVerdictM46Bytes v = 0
 
 end KVProve

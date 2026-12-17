@@ -126,6 +126,12 @@ structure ProverConfig where
   matmulBatch : MatMulBatchMode := .separate7
   merkleOpen : MerkleOpenMode := .individual
   activationMode : ActivationMode := .explicitInProof
+  /-- Milestone 4.6: fold all `L` layers' masked Sumchecks via Fiat–Shamir RLC into ONE batched
+      masked Sumcheck per turn (`L×` reduction in Sumcheck rounds & multi-GPU NVLink barriers). -/
+  crossLayerBatchSumcheck : Bool := false
+  /-- Milestone 4.6: collapse per-layer Trace PCS openings (`14L + 4`) into ONE cross-layer
+      RLC-folded `TraceOpeningProof` against `C_trace^(t)` (`O(L log(Lcd)) → O(log(Lcd) + L)`). -/
+  batchedCrossLayerTracePCS : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- Locked Milestone 3b baseline configuration. -/
@@ -138,6 +144,14 @@ def ProverConfig.m32FullZK : ProverConfig :=
     matmulBatch := .rlcFused4
     merkleOpen := .multiproof
     activationMode := .traceCommitted }
+
+/-- Full Milestone 4.6 Flagship End-to-End configuration: M3.2b Full 3-Pillar ZK +
+    Cross-Layer Batched Masked Sumchecks + Batched Cross-Layer Trace PCS Openings
+    (strict every-turn, zero policy relaxation). -/
+def ProverConfig.m46FullZK : ProverConfig :=
+  { ProverConfig.m32FullZK with
+    crossLayerBatchSumcheck := true
+    batchedCrossLayerTracePCS := true }
 
 /-- Tracks both FlashProve's Leaf-Table query budget (`batches-per-leaf-table = 688,127` in
     `docs/figures.tsv`) and per-KV-block blinding/salting parameters for multi-turn weight hiding. -/
