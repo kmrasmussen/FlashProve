@@ -92,23 +92,28 @@ int main() {
     cublasHandle_t h_full; CUBLAS_CK(cublasCreate(&h_full));
     CUBLAS_CK(cublasSetStream(h_full, (cudaStream_t)st_full));
 
-    CUdevResource full_res, split_res[2], rem_res;
+    CUdevResource full_res;
     CU_CK(cuDeviceGetDevResource(dev, &full_res, CU_DEV_RESOURCE_TYPE_SM));
-    unsigned int nb = 1;
-    CU_CK(cuDevSmResourceSplitByCount(split_res, &nb, &full_res, &rem_res, 0, 16));
-    CUdevResourceDesc d_dec, d_prv;
-    CU_CK(cuDevResourceGenerateDesc(&d_dec, &split_res[0], 1));
-    CU_CK(cuDevResourceGenerateDesc(&d_prv, &rem_res, 1));
-    CUgreenCtx g_dec, g_prv;
-    CU_CK(cuGreenCtxCreate(&g_dec, d_dec, dev, CU_GREEN_CTX_DEFAULT_STREAM));
-    CU_CK(cuGreenCtxCreate(&g_prv, d_prv, dev, CU_GREEN_CTX_DEFAULT_STREAM));
-    CUstream st_dec, st_prv;
-    CU_CK(cuGreenCtxStreamCreate(&st_dec, g_dec, CU_STREAM_NON_BLOCKING, 0));
-    CU_CK(cuGreenCtxStreamCreate(&st_prv, g_prv, CU_STREAM_NON_BLOCKING, 0));
-    cublasHandle_t h_dec; CUBLAS_CK(cublasCreate(&h_dec));
-    CUBLAS_CK(cublasSetStream(h_dec, (cudaStream_t)st_dec));
 
-    for (int B : {1, 4, 16}) {
+    for (unsigned int decSM : {8u, 12u, 16u, 24u, 32u}) {
+        CUdevResource split_res[2], rem_res;
+        unsigned int nb = 1;
+        CU_CK(cuDevSmResourceSplitByCount(split_res, &nb, &full_res, &rem_res, 0, decSM));
+        CUdevResourceDesc d_dec, d_prv;
+        CU_CK(cuDevResourceGenerateDesc(&d_dec, &split_res[0], 1));
+        CU_CK(cuDevResourceGenerateDesc(&d_prv, &rem_res, 1));
+        CUgreenCtx g_dec, g_prv;
+        CU_CK(cuGreenCtxCreate(&g_dec, d_dec, dev, CU_GREEN_CTX_DEFAULT_STREAM));
+        CU_CK(cuGreenCtxCreate(&g_prv, d_prv, dev, CU_GREEN_CTX_DEFAULT_STREAM));
+        CUstream st_dec, st_prv;
+        CU_CK(cuGreenCtxStreamCreate(&st_dec, g_dec, CU_STREAM_NON_BLOCKING, 0));
+        CU_CK(cuGreenCtxStreamCreate(&st_prv, g_prv, CU_STREAM_NON_BLOCKING, 0));
+        cublasHandle_t h_dec; CUBLAS_CK(cublasCreate(&h_dec));
+        CUBLAS_CK(cublasSetStream(h_dec, (cudaStream_t)st_dec));
+        printf("--- Pareto Point: Decode=%u SMs / Prover=%u SMs ---\n",
+               split_res[0].sm.smCount, rem_res.sm.smCount);
+
+    for (int B : {1, 16}) {
         dec.N = B;
         auto time_dec = [&](cublasHandle_t h, CUstream st, int reps) {
             cudaEvent_t s, e; CUDA_CK(cudaEventCreate(&s)); CUDA_CK(cudaEventCreate(&e));
@@ -157,6 +162,11 @@ int main() {
                B, dec_full, (gemm_calls * 117.44f / 1000.0f) / (dec_full / 1000.0f),
                dec_16_alone, dec_16_alone / dec_full,
                prv_full, dec_conc, alpha, prv_conc, eta, eff);
+    }
+    }
+    CUBLAS_CK(cublasDestroy(h_dec));
+    CU_CK(cuStreamDestroy(st_dec)); CU_CK(cuStreamDestroy(st_prv));
+    CU_CK(cuGreenCtxDestroy(g_dec)); CU_CK(cuGreenCtxDestroy(g_prv));
     }
     return 0;
 }
