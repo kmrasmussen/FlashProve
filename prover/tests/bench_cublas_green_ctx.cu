@@ -35,7 +35,7 @@ __global__ void k_fp_blake2b(const Digest32* __restrict__ in, Digest32* __restri
                 m[k]   = ((uint64_t)L.w[2*k+1] << 32) | L.w[2*k];
                 m[k+4] = ((uint64_t)R.w[2*k+1] << 32) | R.w[2*k];
             }
-            f2b::F(h, m, 64, true);
+            f2b::F(h, m, 64, 0, true);
             Digest32 d;
             for (int k = 0; k < 4; ++k) {
                 d.w[2*k]   = (uint32_t)(h[k] & 0xFFFFFFFFULL);
