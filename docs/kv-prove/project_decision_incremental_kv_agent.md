@@ -452,20 +452,37 @@ Our line-by-line security audit against FlashProve's actual Lean formalization (
 - **Milestone 3.2a (Completed — Draft PR #17, `kv-prove-m3-2a`, `KVProve/M32Spec.lean`, +528 lines):**
   - `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings); 8 machine-checked theorems (`m32_explicitActivationBytes_eq_zero`, `m32_succinct_1000x_beats_explicit_largeModel`, `m32_succinct_beats_explicit_symbolic`, `m32_moe_zero_when_dense`, etc.).
   - Concrete succinctness numbers (`c = 128, q = 128`): **Llama-3.1 8B** `3.70 GB → 1.09 MB` (**3,405×**); **Llama-3.1 70B** `17.44 GB → 2.76 MB` (**6,315×**); **Maverick 400B** `6.51 GB → 1.61 MB` (**4,039×**, plus 24 MoE layers = `3.46 MB`).
-- **Milestone 3.2b (Implementation — Pending 3.1b):**
-  - `TurnProof` contains **zero raw intermediate activation matrices** (verified structurally by type inspection) and satisfies extrinsic succinctness theorems against `M32Spec.lean`.
-  - Both dense GQA (`experts = 0`) and MoE (`experts = 2`) pass honest multi-turn zero-trust verification and reject 100% of adversarial attacks (including hidden activation tampering inside $C_{\text{trace}}^{(t)}$ and MoE router/expert tampering).
+- **Milestone 3.2b (Completed — Draft PR #20, `kv-prove-m3-2b` @ `f96c391d`, `10 files, +3,361 / -5` lines):**
+  - `SuccinctTurnProof` contains **0 bytes** of raw intermediate activation matrices (`clearActBytes = 0`), uses rate-$\frac{1}{4}$ ZK-RS encoding (`ZKRS.lean`), Trace PCS (`TraceCommit.lean`), masked Sumcheck, committed LogUp, hidden MoE (`SuccinctLayer.lean`), enforced `BudgetState.withinBudget`, `TurnVerdict.refusedEmpty` (`0` bytes on refusal), and mod-`pGold` logit wraparound hardening across M3b/3.1b/3.2b.
+  - 14 machine-checked completeness & extrinsic theorems (`0 sorry`, standard axioms only), honest 3-turn Dense GQA (`16.9–17.2 KB`) and MoE (`17.8–18.1 KB`) sessions pass, and **11 / 11 adversarial attacks** (including Attack 9 hidden trace/RS forgery, Attack 10 MoE router/expert tampering, and Attack 11 mod-`pGold` logit wraparound) are rejected.
 
 ---
 
-### 9E. Milestone 3.3 — Interactive Web UI Wired to Live Succinct Prover/Verifier & `CostModel`
+### 9E. Milestone 3.3 — Formal Ablation Table & Interactive Live Succinct/ZK Web UI
 
 #### Purpose
-Upgrade `kv-prove/ui/` (PR #10) from Milestone 1's reference-model inspector into a live cryptographic dashboard for our Milestone 3.2 succinct prover and verifier.
+1. **Formal Ablation Table (`CostModel.lean` & `CostReport.lean`):** Wire Milestone 3.2b's ZK-RS repeated-opening mask overhead (`ProverConfig.m32FullZK`) additively into Layer 2 of `CostModel.lean` (keeping all M3b/M3.1b/M3.2b extrinsic proofs 100% green!) and emit a publication-grade **Formal Ablation Table** from `lake exe kv-cost-report` showing step-by-step Layer 1 attribution (bytes, hashes, Sumcheck rounds, active KV roots) and Layer 2 Roofline interaction effects (`1× H100` vs. `8× H100`, `B = 1` vs. `B = 24`, `k = 1` vs. `k = 10`).
+2. **Live Cryptographic Web UI (`KVProve/JsonCli.lean` & `kv-prove/ui/`):** Upgrade `kv-prove/ui/` (PR #10, currently Milestone 1 reference-model only) into a live, transparent light-theme cryptographic dashboard backed by our compiled Milestone 3.2b `proveTurnM32` / `verifyTurnM32` binary.
 
-#### Concrete Deliverables (`kv-prove/ui/`, `KVProve/JsonCli.lean`)
-- Extend `kv-prove-cli` to run live `proveTurn` / `verifyTurn` (dense GQA and MoE), returning exact `TurnProof` byte/hash/Sumcheck/LogUp breakdowns, active compacted LSM KV blocks (`popcount t` visual stack), `SessionState` root/seal chain, and `CostModel` 8B/70B/400B projections.
-- Add interactive tamper toggles in the light-theme UI (forged token, tampered weight $W'$, tampered trace activation inside $C_{\text{trace}}^{(t)}$, tampered past KV entry, bad `InputReceipt`) demonstrating live cryptographic rejection with `SessionState` preserved.
+#### Concrete Deliverables (`kv-prove/`, Zero Mathlib)
+1. **Formal Ablation Table (`KVProve/CostModel.lean`, `CostReport.lean`):**
+   - Add `ProverConfig.m32FullZK` (additive — zero edits to `m3bBaselineTurnCost` or `M31Spec`!) incorporating ZK-RS `ρ⁻¹ = 4` + wide-row packed repeated-opening KV mask overhead (`0.87%–9.66%` of KV) + masked Sumcheck/LogUp.
+   - Add Section 9 (`FORMAL ABLATION TABLE`) to `lake exe kv-cost-report` toggling each optimization one-by-one (`M3b baseline → +LSM compaction → +F-native leaves → +RLC MatMul fusion → +Merkle multiproofs → +M3.2b ZK-RS Trace PCS`, plus `temporalBatch k` and `8× H100`).
+2. **Live Succinct/ZK CLI (`KVProve/JsonCli.lean` — `lake exe kv-prove-cli`):**
+   - Merge `origin/main` (which has `kv-prove/ui/` and `JsonCli.lean`) cleanly into `kv-prove-m3-3`.
+   - Extend `kv-prove-cli` to execute real **`proveTurnM32` / `verifyTurnM32`** (selecting Dense GQA `experts = 0` or MoE `experts = 2`, plus span policy `exact` vs. mixed `clippedGap`), returning JSON with:
+     - `verdict` (`accepted` | `refusedEmpty`), `verdictBytes`, `clearActBytes` (`0`), `rsBlowup` (`4`), `proveMs`, `verifyMs`,
+     - `sessionState` (`turnsVerified`, `transcriptSeal`, `kvUsedQ / kvMaxQ`, `leafUsed / leafMax`, active compacted KV root stack),
+     - `tamperResult` for live interactive attack simulation: `none` | `forged_token` | `tampered_trace_rs` | `tampered_moe_router` | `mod_pgold_wrap` | `exhausted_budget` (proving `accept = false` and `stateUnchanged = true` / `refusedEmpty = 0 B` live!),
+     - `ablationSummary` (8B / 70B / 400B Layer 2 Roofline projections from `CostModel.lean`).
+3. **High-Contrast Light-Theme Web UI (`kv-prove/ui/server.py`, `index.html`):**
+   - Keep the clean high-contrast light theme, bound strictly to Tailnet (`100.118.32.36:8766`).
+   - Add: (a) live **3-Pillar Security Badge** (`Clear Activations: 0 B | RS Blowup: 4× | Budget: used/max | Refusal: 0 B`), (b) **Interactive Attack Selector** (all 5 live attacks above with clear red rejection banner + unchanged `transcriptSeal`), (c) **Compacted KV Root Stack** visualizer (`popcount t`), and (d) **8B / 70B / 400B Roofline & Ablation Panel** populated directly from the Lean binary.
+
+#### Acceptance Criteria for Milestone 3.3
+- `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings) with **all** existing extrinsic proofs (`CostProofs`, `M31CostProofs`, `M32CostProofs`) and all 4 executables + 11/11 adversarial tests still passing.
+- `lake exe kv-cost-report` prints `CALIBRATION STATUS : PASS` + Section 9 Formal Ablation Table.
+- `kv-prove-cli` executes live `proveTurnM32`/`verifyTurnM32` (Dense GQA & MoE) and rejects all 5 interactive tamper modes via HTTP API (`server.py` verified via `curl` on Tailnet).
 
 ---
 
