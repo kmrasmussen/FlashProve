@@ -86,16 +86,22 @@ def runCalibrationCheck : IO Bool := do
   let c1 := evalNaive s hw sched1
   let c8 := evalNaive s hw sched8
   let c24 := evalNaive s hw sched24
+  let r1 := evalRooflineNaive s hw sched1
+  let r8 := evalRooflineNaive s hw sched8
+  let r24 := evalRooflineNaive s hw sched24
   let ok1 := (c1.totalWallUs >= 58_000_000) && (c1.totalWallUs <= 59_600_000)
   let ok8 := (c8.totalWallUs >= 13_000_000) && (c8.totalWallUs <= 14_000_000)
   let ok24 := (c24.totalWallUs >= 9_000_000) && (c24.totalWallUs <= 9_400_000)
   let okPf := (c1.lastTurnProofBytes >= 18_680_000) && (c1.lastTurnProofBytes <= 18_880_000)
-  IO.println s!"  batch=1  wall time : model = {fmtUsAsSec c1.totalWallUs} s   | figures.tsv = 58.80 s   | pass={ok1}"
-  IO.println s!"  batch=8  wall time : model = {fmtUsAsSec c8.totalWallUs} s   | figures.tsv = 13.41 s   | pass={ok8}"
-  IO.println s!"  batch=24 wall time : model = {fmtUsAsSec c24.totalWallUs} s   | figures.tsv =  9.21 s   | pass={ok24}"
-  IO.println s!"  proof size         : model = {fmtBytesAsMB c1.lastTurnProofBytes} MB | figures.tsv = 18.78 MB  | pass={okPf}"
+  let okR1 := (r1.totalWallUs >= 58_200_000) && (r1.totalWallUs <= 59_400_000)
+  let okR8 := (r8.totalWallUs >= 13_280_000) && (r8.totalWallUs <= 13_550_000)
+  let okR24 := (r24.totalWallUs >= 9_110_000) && (r24.totalWallUs <= 9_300_000)
+  IO.println s!"  batch=1  wall time : linear = {fmtUsAsSec c1.totalWallUs} s | roofline = {fmtUsAsSec r1.totalWallUs} s | figures.tsv = 58.80 s | pass={ok1 && okR1}"
+  IO.println s!"  batch=8  wall time : linear = {fmtUsAsSec c8.totalWallUs} s | roofline = {fmtUsAsSec r8.totalWallUs} s | figures.tsv = 13.41 s | pass={ok8 && okR8}"
+  IO.println s!"  batch=24 wall time : linear = {fmtUsAsSec c24.totalWallUs} s | roofline = {fmtUsAsSec r24.totalWallUs} s | figures.tsv =  9.21 s | pass={ok24 && okR24}"
+  IO.println s!"  proof size         : model  = {fmtBytesAsMB c1.lastTurnProofBytes} MB                       | figures.tsv = 18.78 MB | pass={okPf}"
   IO.println s!"  commit time (ref)  : {calCommitTime400BMs / 60000}m {(calCommitTime400BMs % 60000) / 1000}s | leaf-table budget = {calLeafTableBatches} batches/leaf"
-  let allOk := ok1 && ok8 && ok24 && okPf
+  let allOk := ok1 && ok8 && ok24 && okPf && okR1 && okR8 && okR24
   IO.println s!"  CALIBRATION STATUS : {if allOk then "PASS" else "FAIL"}\n"
   return allOk
 
@@ -291,6 +297,71 @@ def printLockedBaselineTable : IO Unit := do
         padL 16 s!"{extraKB}")
   IO.println ""
 
+def printRooflineStageRow (fitsVRAM : Bool) (st : RooflineStageCost) : IO Unit := do
+  let isPCIeStage := st.stageName == "weightOpen" && !fitsVRAM
+  let hbmUs := if isPCIeStage then 0 else st.bandwidthUs
+  let pcieUs := if isPCIeStage then st.bandwidthUs else 0
+  IO.println ("    " ++ padR 12 st.stageName ++
+    padL 12 (fmtUsAsSec st.computeUs) ++
+    padL 12 (fmtUsAsSec hbmUs) ++
+    padL 12 (fmtUsAsSec pcieUs) ++
+    padL 14 (fmtUsAsSec st.commUs) ++
+    padL 12 (fmtUsAsSec st.totalUs) ++
+    padL 14 st.bottleneck.label)
+
+def printRooflineClusterTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "8. ROOFLINE & MULTI-GPU CLUSTER BREAKDOWN (Layer 2, N=10, c=128, Incremental KV)"
+  IO.println "================================================================================"
+  IO.println "  Hardware ceilings: H100 SXM5 HBM3=3350 GB/s/GPU, PCIe Gen5=64 GB/s,"
+  IO.println "                     NVLink 4.0=900 GB/s/GPU, Sumcheck barrier=15 us (numGPUs>1)"
+  IO.println ""
+  IO.println "  (a) Session-Level Roofline Summary (N=10, c=128, perTurn+folded):"
+  IO.println ("  " ++ padR 27 "Cluster / Batch / k" ++ padL 5 "GPUs" ++
+    padL 11 "Compute(s)" ++ padL 10 "HBM3(s)" ++ padL 10 "PCIe(s)" ++
+    padL 12 "NVLink(s)" ++ padL 11 "Total(s)" ++ padL 14 "Bottleneck")
+  let summaryConfigs : List (String × Settings × HardwareProfile × Nat × WeightOpenMode) :=
+    [("Llama-3.1 8B  1xH100 B=1", llama8BSettings, hw8B, 1, .everyTurn),
+     ("Llama-3.1 70B 1xH100 B=1", llama70BSettings, hw70B, 1, .everyTurn),
+     ("Maverick 400B 1xH100 B=1", maverickSettings, maverick400B_1xH100, 1, .everyTurn),
+     ("Maverick 400B 1xH100 B=24", maverickSettings, maverick400B_1xH100, 24, .everyTurn),
+     ("Maverick 400B 1xH100 k=10", maverickSettings, maverick400B_1xH100, 1, .temporalBatch 10),
+     ("Maverick 400B 8xH100 B=1", maverickSettings, maverick400B_8xH100, 1, .everyTurn),
+     ("Maverick 400B 8xH100 B=24", maverickSettings, maverick400B_8xH100, 24, .everyTurn)]
+  for (label, s, hw, B, wMode) in summaryConfigs do
+    let sched : TurnSchedule :=
+      { turns := 10, chunkSize := 128, concurrentBatch := B,
+        kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := wMode }
+    let r := evalRooflineIncremental s hw sched
+    IO.println ("  " ++ padR 27 label ++ padL 5 s!"{r.numGPUs}" ++
+      padL 11 (fmtUsAsSec r.totalComputeUs) ++
+      padL 10 (fmtUsAsSec r.totalHbmUs) ++
+      padL 10 (fmtUsAsSec r.totalPcieUs) ++
+      padL 12 (fmtUsAsSec r.totalCommUs) ++
+      padL 11 (fmtUsAsSec r.totalWallUs) ++
+      padL 14 r.dominantBottleneck.label)
+  IO.println ""
+  IO.println "  (b) Per-Stage Roofline Breakdown (N=10, c=128, B=1, everyTurn):"
+  let detailConfigs : List (String × Settings × HardwareProfile) :=
+    [("Llama-3.1 8B (1x H100, 5GB VRAM)", llama8BSettings, hw8B),
+     ("Llama-3.1 70B (1x H100, 38GB VRAM)", llama70BSettings, hw70B),
+     ("Maverick 400B (1x H100, 232GB PCIe)", maverickSettings, maverick400B_1xH100),
+     ("Maverick 400B (8x H100, 232GB VRAM)", maverickSettings, maverick400B_8xH100)]
+  for (label, s, hw) in detailConfigs do
+    let sched : TurnSchedule :=
+      { turns := 10, chunkSize := 128, concurrentBatch := 1,
+        kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := .everyTurn }
+    let r := evalRooflineIncremental s hw sched
+    IO.println s!"  --- {label} | Total={fmtUsAsSec r.totalWallUs} s | Dominant={r.dominantBottleneck.label} ---"
+    IO.println ("    " ++ padR 12 "Stage" ++ padL 12 "Compute(s)" ++ padL 12 "HBM3(s)" ++
+      padL 12 "PCIe(s)" ++ padL 14 "NVLink+Sync(s)" ++ padL 12 "Total(s)" ++ padL 14 "Bottleneck")
+    printRooflineStageRow r.fitsInVRAM r.rsEncode
+    printRooflineStageRow r.fitsInVRAM r.merkleHash
+    printRooflineStageRow r.fitsInVRAM r.sumcheck
+    printRooflineStageRow r.fitsInVRAM r.weightOpen
+    printRooflineStageRow r.fitsInVRAM r.kvOpen
+  IO.println ""
+
 def runReport : IO UInt32 := do
   let calOk ← runCalibrationCheck
   if !calOk then
@@ -309,6 +380,7 @@ def runReport : IO UInt32 := do
   printProofSizeTable
   printChunkSweepTable
   printLockedBaselineTable
+  printRooflineClusterTable
   return 0
 
 end KVProveReport
