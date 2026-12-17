@@ -1,0 +1,22 @@
+=== Run #20 (M6-Portable sm_89): Full cp_commit PASS + cp_prove Setup PASS on NVIDIA L4 ===
+Date: 2026-12-17T21:15:39Z (22:15 CET)
+Branch: m6-portable-sm89 @ 93792620 (-DFP_COMPACT_SMEM_96K)
+GPU: NVIDIA L4 (24 GB VRAM, sm_89, 58 SMs)
+Target: prover/examples/target_small_f2_roomy (8-layer, 64-token transformer)
+
+1. cp_commit (FULL END-TO-END PASS ON sm_89!):
+   - phase anchor-table: 1.0 s
+   - ranges and rows' vectors: 4.0 s
+   - Open_F's seams + own test: 0.0 s
+   - self-verified by cp_verify: PART PASSED: leaf (126.21 bits compiled bound)
+   - phase leaf-0-judge: 0.5 s
+   - commitment ID: 7fa9276c6af2b81341c1b652639b8c6217e34121c2c8d665901374dab83332f4
+   - cp_commit: done. 1 of the M = 1 leaves stand.
+
+2. cp_prove (SETUP 100% PASS ON sm_89!):
+   - weights read as blocks in 0.1 s (0.096 GB)
+   - p258 the parameter file and the sub-proofs' shapes meet the conditions for hiding
+   - GPU memory before first batch: 2.808 of 23.661 GB in use
+   - start-up: set-up done
+   - Remaining sm_89 >99 KiB SMEM site hit on first prove call: ./hiding/forest_keys.cuh:361
+     (to be patched offline on CPU on m6-portable-sm89 alongside forest_fused*.cuh before next GPU session)
