@@ -122,8 +122,8 @@ Consider $N$ turns, each adding $c$ new tokens (total context length $T = N c$):
 5. **Milestone 3b — Full-Model Zero-Trust Prover & Live Verifier on Tiny Synthetic Models (§9B) — DONE (`kv-prove-m3b` @ `a9475eb8`, PR #13):** Offline weight commitment $C_M$, full-model MatMul Sumchecks, LogUp non-linear & range checks (`logup_complete`), end-to-end zero-trust `proveTurn` / `verifyTurn` (Bob sees zero weights, zero raw KV cache, zero hidden activations), span-adaptive policy + signed `InputReceipt`, cost-counter agreement, and 7/7 adversarial rejections.
 6. **Milestone 3.05 — Baseline Prover↔`CostModel` Lock-In & Modular Hooks (§9C-0) — DONE (`kv-prove-m3-05` @ `0bdf8804`, PR #14):** Locked Milestone 3b's exact live `measureTurnProof` counters (`activePastKVBlocks`, `kvRowsCommitted`, `sumcheckRounds`, `merkleHashes`, `logupEntries`, `proofBytes`) to `CostModel.lean` with exact byte/hash equality (`EXACT_LOCK=PASS` across Turns 1–3), exposed the honest $O(t)$ uncompacted past-KV Merkle-path term, and added modular `ProverConfig` hooks.
 7. **Milestone 3.06 — Extrinsic Code↔`CostModel` Theorems (§9C-0b) — IN PROGRESS (`kv-prove-m3-06`):** Prove machine-checked **extrinsic Lean theorems** directly connecting the executable Milestone 3b prover functions (`commitKVBlock`, `proveFoldedKVOpening`, `proveTurn`) to `CostModel.lean` for *all* well-formed inputs (zero `sorry`, standard axioms only), strictly obeying the Ground-Truth & Mismatch Resolution Rule.
-8. **Milestone 3.07 — Roofline & Multi-GPU Cluster Hardware Model (§9C-0c) — IN PROGRESS (`kv-prove-m3-07`):** Upgrade Layer 2 of `CostModel.lean` from linear `traceTimeUs`/`attnTimeUs` to an explicit **Roofline + Multi-GPU Cluster Model** (`max(compute, HBM3/PCIe/NVLink bandwidth)` + `numGPUs` scaling + Sumcheck sync barriers), driven directly by Layer 1's exact algebraic counts and calibrated to `docs/figures.tsv`, so hardware-aware optimization theorems can be proved for both `1× H100` and `8× H100` clusters.
-9. **Milestone 3.1a — Spec & Formal Cost Proofs for Compact KV, `F`-Native Leaves & Batched Openings (§9C-a) — IN PROGRESS (`kv-prove-m3-1a`):** Define the exact protocol types/wire-format contracts (LSM binary KV compaction + merge-consistency proof, 8-byte `F`-native leaves, RLC-fused MatMul Sumchecks, Merkle multiproofs) alongside their exact `CostModel` formulas, and formally prove the before-vs-after reductions over the Milestone 3.05/3.06 baseline (zero `sorry`).
+8. **Milestone 3.07 — Roofline & Multi-GPU Cluster Hardware Model (§9C-0c) — DONE (`kv-prove-m3-07` @ `099334c5`, PR #15):** Upgraded Layer 2 of `CostModel.lean` to an explicit **Roofline + Multi-GPU Cluster Model** (`max(compute, HBM3/PCIe/NVLink bandwidth)` + `numGPUs` + Sumcheck sync barriers), calibrated to `docs/figures.tsv` (`58.79 s` vs. `58.80 s` at `B=1`), with 7 proved Layer 2 theorems (`[propext, Quot.sound]` only).
+9. **Milestone 3.1a — Spec & Formal Cost Proofs for Compact KV, `F`-Native Leaves & Batched Openings (§9C-a) — DONE (`kv-prove-m3-1a` @ `04142236`, PR #16):** Frozen wire-format contracts (`KVProve/M31Spec.lean`, +621 lines) + honest LSM merge-overhead accounting + 9 proved before-vs-after improvement theorems (`[propext, Quot.sound]` only; Tiny GQA Turn 9 `-64.0%`, production Turn 65 `kvOpenBytes` `52.3×` smaller).
 10. **Milestone 3.1b — Implementation, Extrinsic Cost Proofs & Verification of Milestone 3.1a (§9C-b):** Implement the frozen Milestone 3.1a spec in `KVCommit.lean`, `Crypto.lean`, `WeightCommit.lean`, and `LayerProof.lean`, prove **extrinsic theorems** that the implemented prover code obeys Milestone 3.1a's strictly lower `CostModel` bounds, and verify 8/8 adversarial rejections.
 11. **Milestone 3.2 — Succinct Trace-Committed Activations & MoE Layer Proving (§9D):** Replace clear intermediate activations in `TurnProof` with a single per-turn blinded Trace PCS Merkle commitment $C_{\text{trace}}^{(t)}$ + Sumcheck/PCS checks (making `TurnProof` truly succinct and structurally production-shape for 8B–400B models), and wire MoE router + top-$k$ expert proving into `LayerProof.lean`.
 12. **Milestone 3.3 — Live Succinct Prover/Verifier Web UI (§9E):** Upgrade `kv-prove/ui/` (PR #10) to run live `proveTurn`/`verifyTurn`, inspect compacted LSM KV blocks and proof-byte/hash breakdowns, trigger live adversarial tampering, and display `CostModel` 8B/70B/400B projections.
@@ -360,9 +360,14 @@ Upgrade **Layer 2** of `CostModel.lean` from simple linear throughput functions 
    - Prove explicit bottleneck dominance / sensitivity theorems showing when a Layer 1 reduction (e.g., 3× smaller `baseF8` KV leaves, RLC MatMul fusion, or `temporalBatch k`) moves Layer 2 wall-clock time vs. when it is masked by the `1× H100` PCIe weight-streaming cliff.
    - Maintain exact calibration to FlashProve's published `docs/figures.tsv` `1× H100` numbers (`CALIBRATION STATUS : PASS`).
 
-#### Acceptance Criteria for Milestone 3.07
-- `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings).
-- `lake exe kv-cost-report` passes `docs/figures.tsv` calibration and prints the Roofline breakdown (compute vs. HBM3 vs. PCIe vs. NVLink) for 8B, 70B, 400B `1× H100`, and 400B `8× H100`.
+#### Acceptance Criteria for Milestone 3.07 (Completed — Draft PR #15, `kv-prove-m3-07`)
+- `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings, `7.71 s` incremental).
+- `docs/figures.tsv` Roofline calibration: `CALIBRATION STATUS : PASS` (`58.79 s` vs. `58.80 s` at `B=1`, `9.20 s` vs. `9.21 s` at `B=24`).
+- **Concrete Layer 2 findings (`N = 10, c = 128`, Incremental KV):**
+  - `Llama-3.1 8B 1×H100 B=1`: `5.74 s` (`compute`-bound); `70B 1×H100 B=1`: `30.08 s` (`compute`-bound).
+  - `Maverick 400B 1×H100 B=1`: `527.19 s` (`517.47 s` PCIe, `pcie`-bound) → `B=24`: `31.28 s` → `k=10`: `61.46 s`.
+  - `Maverick 400B 8×H100 B=1`: **`5.83 s`** (`5.56 s` compute + `0.27 s` NVLink/sync, `0.00 s` PCIe, `compute`-bound) → `B=24`: **`1.55 s`**.
+- **7 proved Layer 2 theorems (`[propext, Quot.sound]` only, no `Classical.choice`):** `rooflineStage_ge_compute`, `rooflineStage_ge_bandwidth`, `roofline_bandwidthBound_mono_in_bytes`, `roofline_bandwidthBound_strict_lt_in_bytes`, `roofline_8xH100_weightOpen_lt_1xH100`, `roofline_pcieCliff_dominates_1xH100`, `roofline_pcieCliff_dominates_1xH100_incremental10`.
 
 ---
 
@@ -380,6 +385,10 @@ Before modifying any prover implementation, define the **exact wire-format types
   - `rlcFused4_matmuls_strict_lt`: 4 RLC-fused MatMul Sumchecks/layer < 7 separate/layer (42.9% reduction).
   - `m31_kvOpeningBytes_lt_m3b`: strictly smaller per-turn past-KV opening bytes vs. Milestone 3.05 baseline for all $t \ge 2$.
 - **Audited `kv-cost-report` Formal Ablation Table:** Parameterized by `(ProverConfig, WeightOpenMode, HardwareProfile)`, toggling each optimization one at a time (`uncompacted → lsmBinary`, `extE24 → baseF8`, `separate7 → rlcFused4`, `individual → multiproof`, plus `temporalBatch k` and `1× H100 → 8× H100`) so every optimization's exact Layer 1 attribution (bytes, hashes, Sumcheck rounds, active KV roots) and Layer 2 Roofline interaction effect is documented cleanly for Milestone 5's technical report.
+- **Completed Findings (Draft PR #16, `kv-prove-m3-1a`, `KVProve/M31Spec.lean`, +621 lines):**
+  - 9 machine-checked theorems (`[propext, Quot.sound]` only, zero `Classical.choice`, zero `sorry`).
+  - Pre-registered Tiny GQA reductions (including honest LSM merge overhead): Turn 2 `-31.4%`, Turn 5 `-56.8%`, Turn 8 (3 cascading merges, `21.0 KB` merge proof) `-56.5%`, Turn 9 (`8 → 1` root) `-64.0%` (`1,554.6 KB → 558.7 KB`).
+  - Pre-registered Production Turn 65 (`past = 64`, `64 → 1` root): `kvOpenBytes` drops **52.3×** across 8B (`11.66 MB → 0.22 MB`), 70B (`29.16 MB → 0.56 MB`), and 400B (`17.49 MB → 0.33 MB`).
 
 #### 9C-b. Milestone 3.1b — Implementation & Verification (`kv-prove/`, Zero Mathlib)
 Implement the frozen Milestone 3.1a spec in `KVCommit.lean`, `Crypto.lean`, `WeightCommit.lean`, and `LayerProof.lean`:
@@ -474,6 +483,10 @@ Write and type-check all definitions and **exact theorem signatures** (with temp
    - **Layer 2 (`multiTurnSound_exact` & `multiTurnSound_spanAdaptive`):** Corollaries plugging in Milestone 1's `KVProve.sessionMatchesExact_eq_full` and Milestone 2's `KVProve.turnMatchesPolicy_exact_iff`.
 
 - **Acceptance criteria for 4a:** `kv-prove-soundness/` compiles cleanly on `kasper-thinkpad-2` (types checked), every hypothesis is non-vacuous and audited by Kasper, and local `kv-prove/` remains 100% Mathlib-free.
+- **Pre-Flight Completed Findings (`~/zk-inference/kv-prove-soundness/` on `kasper-thinkpad-2`):**
+  - `lake build Soundness.Bridges` succeeds with **0 errors** in **`3.48 s` incremental** (`0` Mathlib rebuilds, `FlashProve/.lake` untouched).
+  - **Two major reuse discoveries:** (1) FlashProve already ships a prebuilt `OnBytes.E` ↔ Mathlib `Field` bridge (`OnBytes.Slice.ProgField`: `Cb.Gl.F`, `Cb.Gl.E`, `OnBytes.Slice.readE`, and all proved ring homomorphisms); (2) `KVProve.foldMerklePath` is syntactically identical to FlashProve's `Compile.climbF`.
+  - All 6 FlashProve soundness modules (`Alg.SumCheck`, `Alg.Lookup`, `Cb.Gen.CodeListRSAt`, `Hash.MerklePure`/`Compile.MerkleList`, `Johnson.Desc.Plain.FoldChain`, `Johnson.TypedOracleCompiler.RecCompile.FrontRootAns`) import cleanly alongside `KVProve.*`, and all 11 bridge statements in `Soundness/Bridges.lean` type-check cleanly for audit.
 
 #### 10B. Milestone 4b — Proof Implementation (Frozen Statements, Zero `sorry`)
 - **Hard rule:** All theorem statements from Milestone 4a are **frozen** (no edits to any theorem signature).
