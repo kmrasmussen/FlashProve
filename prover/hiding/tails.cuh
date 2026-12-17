@@ -359,6 +359,9 @@ __global__ void __launch_bounds__(TPB) k_tails(const ChainD *__restrict__ dsc) {
 // https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/device-callable-apis.html: the
 // same rule (all blocks on the GPU at once).
 static inline void launch_tail(const ChainD *desc, int blocks, bool high_priority, cudaStream_t stream) {
+#ifdef FP_COMPACT_SMEM_96K
+  static_assert(sizeof(ShT) <= 96 * 1024, "k_tails ShT dynamic SMEM must fit in 96 KiB on sm_89");
+#endif
   static const bool once = [] {
     CK_ATTRIBUTE(k_tails, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sizeof(ShT));
     return true;

@@ -247,6 +247,12 @@ inline void third_fold_range(const fk::Tree &t, int dT, const T *alpha, const T 
 // same output. A block has 16 warps, so that a table that fk::Form<S> copies to shared memory
 // serves many; a warp takes 32 outputs, and its two tiles follow fk::Form<S>'s bytes there.
 constexpr int VALUE_WARPS = 16;
+#ifdef FP_COMPACT_SMEM_96K
+// Under FP_COMPACT_SMEM_96K, Form<S>::shared() <= fk::POWERS_BYTES (256 B) for all function tables,
+// so dynamic SMEM is 49,920 B (48.75 KiB) and total SMEM with k_fold64_values's 12 KiB static table is 60.75 KiB.
+static_assert((size_t)fk::POWERS_BYTES + (size_t)VALUE_WARPS * 2 * FOLD_TILE * sizeof(int) + 16 * 3 * 32 * 8 <= 96 * 1024,
+              "k_fold_values/k_fold64_values SMEM must fit in 96 KiB on sm_89");
+#endif
 template <class S> inline size_t value_fold_bytes(const S &src) {
   return rounded16(fk::Form<S>::shared(src)) + (size_t)VALUE_WARPS * 2 * FOLD_TILE * sizeof(int);
 }

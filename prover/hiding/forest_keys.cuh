@@ -259,6 +259,23 @@ template <> struct Form<RangeSrc> {
 // A byte-limb table: its 2^16 bytes in shared memory. tab8: 16-byte aligned (not checked).
 template <> struct Form<LimbSrc> : ByValues<Form<LimbSrc>> {
   static constexpr int THREADS = 256;
+#ifdef FP_COMPACT_SMEM_96K
+  // Ada Lovelace sm_89 (99 KiB dynamic SMEM ceiling): read the 64 KiB byte-limb table through L1/RO
+  // cache (__ldg) rather than staging it in SMEM, keeping Form<LimbSrc> + fused tiles <= 96 KiB.
+  static __host__ __device__ int shared(const LimbSrc &) { return POWERS_BYTES; }
+  const u8 *tab;
+  __device__ __forceinline__ void init(const LimbSrc &s, const T &alpha, void *sh) {
+    tab = s.tab8;
+    set_powers(alpha, sh);
+    __syncthreads();
+  }
+  static constexpr int BITS = 48, NB0 = 3;
+  __device__ __forceinline__ void init_values(const LimbSrc &s, void *) { tab = s.tab8; }
+  __device__ __forceinline__ u64 value(u32 k) const {
+    return (u64)(k & 255) + ((u64)(k >> 8) << 20) + ((u64)__ldg(tab + k) << 40);
+  }
+  __device__ __forceinline__ u64 bytes0(u32 k) const { return k | (u32)__ldg(tab + k) << 16; }
+#else
   static __host__ __device__ int shared(const LimbSrc &) { return POWERS_BYTES + 65536; }
   const u8 *tab;
   __device__ __forceinline__ void init(const LimbSrc &s, const T &alpha, void *sh) {
@@ -274,12 +291,29 @@ template <> struct Form<LimbSrc> : ByValues<Form<LimbSrc>> {
     return (u64)(k & 255) + ((u64)(k >> 8) << 20) + ((u64)tab[k] << 40);
   }
   __device__ __forceinline__ u64 bytes0(u32 k) const { return k | (u32)tab[k] << 16; }
+#endif
   static __host__ __device__ constexpr int turn0(int b) { return 20 * b; }
 };
 // A packed table: its 2^16 16-bit entries in shared memory, so one block per multiprocessor. A key
 // not below the row count is not reported: its entry is 0, so its value is the key, no row's value,
 // and lookup_tie::k_tie() raises OWN_TEST (no proof). Same for a range table of under 2^16 rows.
 template <> struct Form<PackedSrc> : ByValues<Form<PackedSrc>> {
+#ifdef FP_COMPACT_SMEM_96K
+  // Ada Lovelace sm_89 (99 KiB dynamic SMEM ceiling): the 128 KiB packed table exceeds sm_89 SMEM;
+  // read through L1/RO cache (__ldg) with 256 threads/block (1 group in k_digits_poly).
+  static constexpr int THREADS = 256;
+  static __host__ __device__ int shared(const PackedSrc &) { return POWERS_BYTES; }
+  const uint16_t *tab;
+  __device__ __forceinline__ void init(const PackedSrc &s, const T &alpha, void *sh) {
+    tab = s.ctab;
+    set_powers(alpha, sh);
+    __syncthreads();
+  }
+  static constexpr int BITS = 44, NB0 = 4;
+  __device__ __forceinline__ void init_values(const PackedSrc &s, void *) { tab = s.ctab; }
+  __device__ __forceinline__ u64 value(u32 k) const { return (u64)k + ((u64)__ldg(tab + k) << 28); }
+  __device__ __forceinline__ u64 bytes0(u32 k) const { return k | (u32)__ldg(tab + k) << 16; }
+#else
   static constexpr int THREADS = 512;
   static __host__ __device__ int shared(const PackedSrc &) { return POWERS_BYTES + 131072; }
   const uint16_t *tab;
@@ -294,6 +328,7 @@ template <> struct Form<PackedSrc> : ByValues<Form<PackedSrc>> {
   }
   __device__ __forceinline__ u64 value(u32 k) const { return (u64)k + ((u64)tab[k] << 28); }
   __device__ __forceinline__ u64 bytes0(u32 k) const { return k | (u32)tab[k] << 16; }
+#endif
   static __host__ __device__ constexpr int turn0(int b) { return b < 2 ? 8 * b : 12 + 8 * b; }
 };
 // Any other table (GENERAL): the row values are read from GPU memory, 8 bytes per key. A key not
@@ -360,7 +395,11 @@ template <class S> inline Launch launch_of(const S &src, const void *kernel, siz
     if (asked.insert(kernel).second)
       CK_ATTRIBUTE(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, l.shared);
   }
+#ifdef FP_COMPACT_SMEM_96K
+  const int at_once = std::max(1, std::min(96 * 1024 / (l.shared + 1024), 1536 / l.threads));
+#else
   const int at_once = std::min(227 * 1024 / (l.shared + 1024), 2048 / l.threads);
+#endif
   l.blocks = (int)std::min<size_t>((threads + l.threads - 1) / l.threads, (size_t)g_sms * at_once);
   return l;
 }

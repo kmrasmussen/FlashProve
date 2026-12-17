@@ -28,7 +28,14 @@ constexpr int ROWS_B = 129, NW = 5;                                             
 constexpr int MW = TILES_A / 2;                                                        // 2 warps x 7 blocks of 16
 constexpr int PAIR = (16 * TILES_A + 32 * NW) * LD;
 constexpr int PLANES = 54, NEAR = PLANES * 16 * 4; // a warp's part of the table: 54 planes of 16 words
+#ifdef FP_COMPACT_SMEM_96K
+// Ada Lovelace sm_89 (99 KiB dynamic SMEM ceiling): single-buffered digits pair + weight table (81 KiB)
+// instead of double-buffered (162 KiB). Bit-for-bit identical sums.
+constexpr size_t BYTES = (size_t)PAIR + 8 * (size_t)NEAR;
+static_assert(BYTES <= 96 * 1024, "k_second_range compact SMEM must fit in 96 KiB");
+#else
 constexpr size_t BYTES = 2 * (size_t)PAIR + 2 * 8 * (size_t)NEAR;
+#endif
 constexpr int SUMS = 520;
 constexpr u64 TWO_64 = 0xFFFFFFFFull; // 2^64 modulo p
 // Per coordinate, with W_i = lo_i + 2^32 hi_i, a left entry is (lower mod 2^32) + 2^32 b < 2^84:
@@ -92,7 +99,11 @@ __global__ void __launch_bounds__(THREADS, 1)
   using namespace second;
   extern __shared__ __align__(16) unsigned char room[];
   i8 *const digits = reinterpret_cast<i8 *>(room);
+#ifdef FP_COMPACT_SMEM_96K
+  unsigned char *const near = room + PAIR;
+#else
   unsigned char *const near = room + 2 * PAIR;
+#endif
   const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
   const int tiles = ((pieces - (int)blockIdx.x + (int)gridDim.x - 1) / (int)gridDim.x) << ltiles;
   auto piece_of = [&](int t) { return (int)blockIdx.x + (t >> ltiles) * (int)gridDim.x; };
@@ -103,14 +114,23 @@ __global__ void __launch_bounds__(THREADS, 1)
   // Neural Network Accelerator with In-Situ Analog Arithmetic in Crossbars", ISCA 2016, section "Managing Bits, ADCs,
   // and Signed Arithmetic", heading "Encoding to Reduce ADC Size", https://users.cs.utah.edu/~rajeev/pubs/isca16.pdf
   // (there a unit column of a crossbar array; here a row of ones in a matrix of bytes).
+#ifdef FP_COMPACT_SMEM_96K
+  for (int x = threadIdx.x; x < COLS / 4; x += THREADS)
+    put_word(digits + (16 * TILES_A + 128) * LD + 4 * x, 0x01010101u);
+#else
   for (int x = threadIdx.x; x < 2 * (COLS / 4); x += THREADS)
     put_word(digits + (x / (COLS / 4)) * PAIR + (16 * TILES_A + 128) * LD + 4 * (x % (COLS / 4)), 0x01010101u);
+#endif
   // Starts copying the warp's part of the table for tile t. Commits a group even past the last
   // tile: __pipeline_wait_prior() counts groups.
   auto fetch = [&](int t) {
     if (t < tiles) {
       const u32 *from = table + (index_of(t) + 16 * warp) % chunk;
+#ifdef FP_COMPACT_SMEM_96K
+      unsigned char *to = near + warp * NEAR;
+#else
       unsigned char *to = near + ((t & 1) * 8 + warp) * NEAR;
+#endif
       for (int u = lane; u < PLANES * 4; u += 32)
         __pipeline_memcpy_async(to + 16 * u, from + (size_t)(u >> 2) * chunk + 4 * (u & 3), 16);
     }
@@ -120,7 +140,11 @@ __global__ void __launch_bounds__(THREADS, 1)
   auto make = [&](int t) {
     if (t >= tiles) return;
     const size_t c = index_of(t) + 16 * warp + 4 * quad;
+#ifdef FP_COMPACT_SMEM_96K
+    i8 *A = digits + 16 * warp + 4 * quad, *B = A + 16 * TILES_A * LD;
+#else
     i8 *A = digits + (t & 1) * PAIR + 16 * warp + 4 * quad, *B = A + 16 * TILES_A * LD;
+#endif
     const uint4 *left = reinterpret_cast<const uint4 *>(keys + 64 * c) + slab, *right = left + ((size_t)1 << (dT - 4)); // N / 2 keys further
     uint4 q[4];
 #pragma unroll
@@ -136,7 +160,11 @@ __global__ void __launch_bounds__(THREADS, 1)
     }
 #pragma unroll
     for (int i = 0; i < 4; i++) q[i] = __ldg(left + 8 * i);
+#ifdef FP_COMPACT_SMEM_96K
+    const uint4 *w = reinterpret_cast<const uint4 *>(near + warp * NEAR) + quad; // plane x at w[4 x]
+#else
     const uint4 *w = reinterpret_cast<const uint4 *>(near + ((t & 1) * 8 + warp) * NEAR) + quad; // plane x at w[4 x]
+#endif
 #pragma unroll
     for (int j = 0; j < 3; j++) {
       u64 lower[4], upper[4];
@@ -182,7 +210,12 @@ __global__ void __launch_bounds__(THREADS, 1)
   };
   auto product = [&](int t) {
     const int block = lane >> 3, row = lane & 7;
+#ifdef FP_COMPACT_SMEM_96K
+    (void)t;
+    const i8 *A = digits + wmr * MW * 16 * LD, *B = digits + (16 * TILES_A + wn * NW * 8) * LD;
+#else
     const i8 *A = digits + (t & 1) * PAIR + wmr * MW * 16 * LD, *B = digits + (t & 1) * PAIR + (16 * TILES_A + wn * NW * 8) * LD;
+#endif
 #pragma unroll
     for (int s = 0; s < COLS / 32; s++) {
       u32 b[NW][2];
@@ -220,6 +253,20 @@ __global__ void __launch_bounds__(THREADS, 1)
       }
     clear();
   };
+#ifdef FP_COMPACT_SMEM_96K
+  clear();
+  __syncthreads();
+  for (int t = 0; t < tiles; t++) {
+    fetch(t);
+    __pipeline_wait_prior(0);
+    __syncwarp(); // a warp reads only its own part of the table
+    make(t);
+    __syncthreads();
+    product(t);
+    piece_ends(t);
+    __syncthreads();
+  }
+#else
   clear();
   fetch(0), fetch(1);
   __pipeline_wait_prior(1);
@@ -241,6 +288,7 @@ __global__ void __launch_bounds__(THREADS, 1)
     piece_ends(t);
     __syncthreads();
   }
+#endif
 }
 // Reduces the exact sums to canonical field elements, the same 520 per chunk as
 // fk::k_join_poly<fk::SecondRows<fk::RangeSrc>>. out[520 ch + p] is eqhi[ch] times chunk ch's

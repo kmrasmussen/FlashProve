@@ -197,7 +197,12 @@ template <class P> inline void pass(const P &p, size_t c0, size_t n, int k, int 
   const size_t bytes = X::BYTES + p.shared();
   int ltiles = 0;
   while ((COLS << ltiles) < k) ltiles++;
+#ifdef FP_COMPACT_SMEM_96K
+  constexpr size_t PASS_MAX_SMEM = 96 * 1024;
+  if (bytes > PASS_MAX_SMEM || (COLS << ltiles) != k || n % k || k > PIECE_MOST) {
+#else
   if (bytes > 227 * 1024 || (COLS << ltiles) != k || n % k || k > PIECE_MOST) {
+#endif
     printf("internal error: look-up forest: a pass on the multiprocessor with %zu bytes of shared memory, %zu indices in pieces of "
            "%d\n", bytes, n, k);
     fflush(stdout);
@@ -210,7 +215,11 @@ template <class P> inline void pass(const P &p, size_t c0, size_t n, int k, int 
     if (!asked) CK_ATTRIBUTE(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)bytes);
     asked = true;
   }
+#ifdef FP_COMPACT_SMEM_96K
+  const int pieces = (int)(n / k), at_once = (int)std::max<size_t>(1, std::min<size_t>(X::BLOCKS, PASS_MAX_SMEM / (bytes + 1024)));
+#else
   const int pieces = (int)(n / k), at_once = (int)std::min<size_t>(X::BLOCKS, 227 * 1024 / (bytes + 1024));
+#endif
   kernel<<<std::min(pieces, g_sms * at_once), THREADS, bytes, s>>>(p, c0, pieces, ltiles, C);
   CK(cudaGetLastError());
 }
@@ -327,7 +336,27 @@ struct StoredJob {
 };
 // The bytes of one tile's entries, weights and digits.
 constexpr int RAW = 16 * COLS * 24, WEIGHTS = COLS * 40, DIGITS = 384 * LD;
+#ifdef FP_COMPACT_SMEM_96K
+// Ada Lovelace sm_89 (99 KiB dynamic SMEM ceiling): single-buffered digits tile only (54 KiB),
+// reading J.L, J.R, J.eqlo directly through L1/RO cache (__ldg) instead of double-buffering RAW/WEIGHTS (214 KiB).
+constexpr size_t STORED_BYTES = (size_t)DIGITS;
+static_assert(STORED_BYTES <= 96 * 1024, "k_stored compact SMEM must fit in 96 KiB");
+__device__ __forceinline__ K3 entry_ldg(const K3 *p) {
+  const u64 *q = reinterpret_cast<const u64 *>(p);
+  return K3{__ldg(q), __ldg(q + 1), __ldg(q + 2)};
+}
+__device__ __forceinline__ M3L weight_ldg(const M3L *p) {
+  M3L w;
+  const u64 *q = reinterpret_cast<const u64 *>(p);
+  u64 x[5];
+#pragma unroll
+  for (int i = 0; i < 5; i++) x[i] = __ldg(q + i);
+  memcpy(&w, x, 40);
+  return w;
+}
+#else
 constexpr size_t STORED_BYTES = 2 * (size_t)(RAW + WEIGHTS + DIGITS);
+#endif
 __device__ __forceinline__ K3 entry_at(const unsigned char *p) {
   const u64 *q = reinterpret_cast<const u64 *>(p);
   return K3{q[0], q[1], q[2]};
@@ -345,14 +374,19 @@ __device__ __forceinline__ M3L weight_at(const unsigned char *p) {
 // join() gives a piece one chunk's weight. out: 64 elements for each block.
 __global__ void __launch_bounds__(THREADS, 1) k_stored(const StoredJob J, int pieces, int ltiles, T *__restrict__ out) {
   extern __shared__ __align__(16) unsigned char room[];
+#ifdef FP_COMPACT_SMEM_96K
+  i8 *const digits = reinterpret_cast<i8 *>(room);
+#else
   unsigned char *const raw = room, *const weights = raw + 2 * RAW;
   i8 *const digits = reinterpret_cast<i8 *>(weights + 2 * WEIGHTS);
+#endif
   const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, t4 = lane & 3;
   const int wm = warp & 3, wn = warp >> 2;
   const int tiles = ((pieces - (int)blockIdx.x + (int)gridDim.x - 1) / (int)gridDim.x) << ltiles;
   const size_t SC = (size_t)1 << J.lsc;
   auto piece_of = [&](int t) { return (int)blockIdx.x + (t >> ltiles) * (int)gridDim.x; };
   auto index_of = [&](int t) { return (((size_t)piece_of(t) << ltiles) + (t & ((1 << ltiles) - 1))) * COLS; };
+#ifndef FP_COMPACT_SMEM_96K
   // Starts tile t's copies; commits a group even with no tile t, because the waits count groups.
   auto fetch = [&](int t) {
     if (t < tiles) {
@@ -372,10 +406,25 @@ __global__ void __launch_bounds__(THREADS, 1) k_stored(const StoredJob J, int pi
     }
     __pipeline_commit();
   };
+#endif
   // A lane's word of a row holds the indices lane, lane + 32, lane + 64, lane + 96 of the tile, in
   // both matrices: the order within a tile does not show in the sums.
   auto make = [&](int t) {
     if (t >= tiles) return;
+#ifdef FP_COMPACT_SMEM_96K
+    const size_t g0 = index_of(t), at = (g0 >> J.lsc) * J.ts + (g0 & (SC - 1));
+    const K3 *left = J.L + at + (size_t)warp * SC + lane;
+    const K3 *right = J.R + at + (size_t)warp * SC + lane;
+    const M3L *w = J.eqlo + (g0 & (((size_t)1 << J.lchunk) - 1)) + lane;
+    i8 *A = digits + 4 * lane, *B = A + 192 * LD;
+    K3 e[4];
+#pragma unroll
+    for (int i = 0; i < 4; i++) e[i] = FK2::mulp(weight_ldg(w + i * 32), entry_ldg(left + i * 32));
+    grm::put_digits(A, LD, warp, e);
+#pragma unroll
+    for (int i = 0; i < 4; i++) e[i] = entry_ldg(right + i * 32);
+    grm::put_digits(B, LD, warp, e);
+#else
     const unsigned char *from = raw + (t & 1) * RAW + warp * (COLS * 24) + lane * 24, *w = weights + (t & 1) * WEIGHTS + lane * 40;
     i8 *A = digits + (t & 1) * DIGITS + 4 * lane, *B = A + 192 * LD;
     K3 e[4];
@@ -385,6 +434,7 @@ __global__ void __launch_bounds__(THREADS, 1) k_stored(const StoredJob J, int pi
 #pragma unroll
     for (int i = 0; i < 4; i++) e[i] = entry_at(from + 8 * (COLS * 24) + i * 32 * 24);
     grm::put_digits(B, LD, warp, e);
+#endif
   };
   int sum[3][12][4];
   auto clear = [&] {
@@ -396,7 +446,12 @@ __global__ void __launch_bounds__(THREADS, 1) k_stored(const StoredJob J, int pi
         for (int e = 0; e < 4; e++) sum[m][n][e] = 0;
   };
   auto product = [&](int t) {
+#ifdef FP_COMPACT_SMEM_96K
+    (void)t;
+    const i8 *mine_a = digits + wm * 48 * LD, *mine_b = digits + (192 + wn * 96) * LD;
+#else
     const i8 *mine_a = digits + (t & 1) * DIGITS + wm * 48 * LD, *mine_b = digits + (t & 1) * DIGITS + (192 + wn * 96) * LD;
+#endif
 #pragma unroll
     for (int s = 0; s < COLS / 32; s++) multiply_step<12>(sum, mine_a + 32 * s, mine_b + 32 * s, lane);
   };
@@ -465,6 +520,19 @@ __global__ void __launch_bounds__(THREADS, 1) k_stored(const StoredJob J, int pi
     }
     if ((lane & 3) == 0) total = F::add(total, F::mul(K3{e[0], e[1], e[2]}, J.eqhi[index_of(t) >> J.lchunk]));
   };
+#ifdef FP_COMPACT_SMEM_96K
+  clear();
+  for (int t = 0; t < tiles; t++) {
+    make(t);
+    __syncthreads();
+    product(t);
+    if ((t & ((1 << ltiles) - 1)) == (1 << ltiles) - 1) {
+      join(t);
+      clear();
+    }
+    __syncthreads();
+  }
+#else
   fetch(0), fetch(1);
   __pipeline_wait_prior(1);
   __syncthreads();
@@ -488,6 +556,7 @@ __global__ void __launch_bounds__(THREADS, 1) k_stored(const StoredJob J, int pi
     }
     __syncthreads();
   }
+#endif
   if ((lane & 3) == 0) out[(size_t)blockIdx.x * 64 + (2 * wm + (lane >> 4)) * 8 + 4 * wn + ((lane >> 2) & 3)] = total;
 }
 // One whole pass over 'total' indices. Writes 64 elements for each block to out and returns the
