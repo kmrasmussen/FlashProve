@@ -133,6 +133,7 @@ Consider $N$ turns, each adding $c$ new tokens (total context length $T = N c$):
 16. **Milestone 4c — End-to-End Byte-Level Wire-Format & `Rom.OComp` Compiled Verifier Soundness & ZK (`kasper-thinkpad-2`, §10C):** Lower Milestone 4b's structured-verifier guarantees all the way down to raw `ByteArray` wire streams and FlashProve's `Rom.OComp` Random Oracle Model compiler (`OnBytes` + `Iop.Ser` + `cmsRA_binding_at` + `CompilerTheorems.lean`) end-to-end across the full Milestone 3.2b verifier.
 17. **Milestone 5 — Technical Report & Claim Card:** Write up the protocol, incremental-specific optimizations, **formal ablation table** (step-by-step Layer 1 attribution + Layer 2 Roofline interactions across `ProverConfig`, `WeightOpenMode`, and `HardwareProfile`), span-adaptive policy analysis, 3-pillar security parity audit, and an `Inference Proofs`-style Claim Card.
 18. **Milestone 6 — Real H100 CUDA Incremental Prover Prototype & Empirical Roofline Validation (§11, \$100 GPU Budget):** Extend FlashProve's open-source CUDA prover (`prover/prover/cp_prove.cu`, reusing 100% of its existing Goldilocks/RS/BLAKE2b/Sumcheck kernels via host/orchestration plumbing) to run real head-to-head **Naive Repeated FlashProve vs. Incremental KV-Cache** benchmarks on Llama-3.1 8B & 70B on rented H100s, empirically validating our Layer 2 Roofline `CostModel.lean` on real silicon.
+19. **Milestone 7 — End-to-End Agent Latency, Tool-Call Overlap & Falling-Token-Cost Economics (§12):** Combine Milestone 6's empirical H100 timings, public agent tool-call latency distributions (coding/compiling/testing/web-agent benchmarks), and open token-cost / capability-per-FLOP deflation curves (e.g., Epoch AI) to quantify real end-to-end agent latency overhead (including read-only tool-call pipelining vs. irreversible-action gating), \$/M-token proving multipliers, and the feasibility horizon for real-time verifiable frontier-quality agents.
 
 ---
 
@@ -548,3 +549,23 @@ Anthropic's FlashProve repo ships the full open-source CUDA prover in `prover/` 
 ### 11.3 Acceptance Criteria for Milestone 6
 - Incremental `cp_prove.cu` passes FlashProve's verifier on real multi-turn Llama-3.1 8B (and 70B) sessions.
 - Empirical H100 speedup curve (`N = 1..20`) is recorded alongside our Layer 2 Roofline `CostModel.lean` predictions (quantifying exact prediction error on real silicon).
+
+---
+
+## 12. Milestone 7 — End-to-End Agent Latency, Tool-Call Overlap & Falling-Token-Cost Economics
+
+### 12.1 Purpose
+Put our protocol's proving latency and compute cost in **real-world end-to-end agent perspective** (using Milestone 6's empirical H100 measurements + Layer 2 Roofline projections + public data), answering the two questions an actual deployer cares about:
+1. *"How much wall-clock time and \$/M-token cost does incremental verifiable inference actually add to a real multi-turn agent run today?"*
+2. *"Given falling token prices and smaller models reaching today's frontier capability, when does real-time verifiable frontier-quality inference become economically practical?"*
+
+### 12.2 Concrete Deliverables
+1. **Real Tool-Call Latency & Pipelining Analysis:**
+   - Survey public empirical tool-call latency distributions from real agent benchmarks (e.g., coding agents compiling/running tests, SWE-bench trajectories, database/web-tool agents) where tool calls take 0.5 s–30+ s rather than 0 s.
+   - Distinguish **synchronous gating on irreversible tool calls** (proving must finish before the action executes) from **pipelined overlap on read-only / non-destructive tool calls** (where Turn $t$'s proving runs concurrently with tool execution, hiding up to ~100% of proving latency on 8B/70B and `8× H100` 400B).
+   - Compute true **end-to-end agent run wall-clock overhead** (%) rather than isolated per-turn proving seconds.
+2. **\$/M-Token Cost Model (Proving vs. Raw Inference):**
+   - Combine public H100 rental rates and open API token prices with our empirical/Roofline `B = 1` (low-latency) and `B = 24` (batched) timings to report exact **\$/M-token proving cost** and **proving-to-inference cost multiplier** across 8B, 70B, and 400B.
+3. **Falling-Token-Cost & Smaller-Model Feasibility Trajectory:**
+   - Use public capability-per-FLOP and inference-price deflation data (e.g., Epoch AI / open LLM pricing history) to model how model shrinkage (e.g., an 8B–70B model reaching today's 400B frontier) compounds multiplicatively with our 4×–8× incremental KV speedup.
+   - Produce transparent sensitivity-bounded projections for when verifiable incremental inference at *today's* frontier capability crosses practical thresholds (e.g., `< 1 s/turn` added latency and `< 2×` raw inference cost).
