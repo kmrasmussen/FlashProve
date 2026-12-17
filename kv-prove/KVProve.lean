@@ -29,3 +29,4 @@ import KVProve.M46CostProofs
 import KVProve.M47aCostProofs
 import KVProve.LSMReblind
 import KVProve.BarrierBatch
+import KVProve.CoDesignModel
