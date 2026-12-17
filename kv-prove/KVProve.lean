@@ -14,3 +14,4 @@ import KVProve.Lookup
 import KVProve.LayerProof
 import KVProve.Verifier
 import KVProve.Prover
+import KVProve.M31Spec
