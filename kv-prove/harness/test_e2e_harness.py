@@ -8,6 +8,8 @@ Tests:
   2. Adversarial `<tool_call>` argument tampering -> Pre-Action Gate physically blocks tool
   3. Adversarial `InputReceipt` forgery (result bytes, BLAKE2b MAC, args substitution)
   4. BPE split-token & straddling `<tool_call>` boundary safety test
+  5. Post-Quantum (`pq_hash_sig`) Provider Manifest Outset Handshake & Forgery Rejection
+  6. Post-Quantum (`pq_hash_sig`) Public-Key `InputReceipt` + Third-Party `session_bundle.json` Audit
 
 Run:
     cd kv-prove && lake build kv-prove-cli && python3 harness/test_e2e_harness.py
@@ -15,6 +17,7 @@ Run:
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 import tempfile
@@ -29,6 +32,7 @@ if str(KV_PROVE_DIR) not in sys.path:
 from harness.agent_runner import (
     AgentRunner,
     AgentTurnSpec,
+    audit_session_bundle,
     build_default_5turn_scenario,
     format_telemetry_table,
     seed_default_sandbox,
@@ -39,13 +43,20 @@ from harness.backends import (
     SessionConfig,
     VLLMGreenCtxBackend,
 )
+from harness.crypto_pq_sig import PQ_SIG_SCHEME_NAME, generate_pq_keypair
 from harness.tokenizer import (
     DeterministicTokenizer,
     SimulatedBPETokenizer,
     is_valid_partition,
     tag_tool_call_spans,
 )
-from harness.tools import InputReceipt, SandboxedToolExecutor, hash_tool_args
+from harness.tools import (
+    InputReceipt,
+    ProviderManifest,
+    SandboxedToolExecutor,
+    hash_tool_args,
+    sign_provider_manifest,
+)
 
 
 def test_1_honest_5turn_session() -> None:
@@ -333,13 +344,262 @@ def test_4_bpe_split_token_tool_call_boundary() -> None:
     print("[PASS] Test 4: BPE-boundary safety verified with zero escape hatch!")
 
 
+def test_5_provider_manifest_handshake_and_forgery() -> None:
+    print("\n" + "=" * 78)
+    print("TEST 5: Post-Quantum Provider Manifest Outset Handshake & Forgery Rejection")
+    print("=" * 78)
+
+    prompt, full_turns = build_default_5turn_scenario()
+    one_turn = full_turns[:1]
+
+    provider_kp = generate_pq_keypair()
+    rogue_kp = generate_pq_keypair()
+
+    # 5a. Honest pq_hash_sig ProviderManifest passes outset handshake before Turn 0
+    with tempfile.TemporaryDirectory(prefix="kv_m55_t5a_") as tmp:
+        sandbox = Path(tmp) / "sandbox"
+        seed_default_sandbox(sandbox)
+        backend = LeanToyBackend(provider_private_key_hex=provider_kp.private_key_hex)
+        executor = SandboxedToolExecutor(sandbox)
+        runner = AgentRunner(
+            backend=backend,
+            tool_executor=executor,
+            config=SessionConfig(mode="dense", policy="mixed", num_queries=4),
+            trusted_provider_pubkey_hex=provider_kp.public_key_hex,
+        )
+        res = runner.run_session(prompt, one_turn)
+        assert res.completed is True, f"5a failed: {res.abort_reason}"
+        assert res.provider_handshake_verified is True
+        assert res.turns_verified == 1
+        assert executor.execution_count == 1
+        assert res.provider_manifest is not None
+        assert res.provider_manifest["sig_scheme"] == PQ_SIG_SCHEME_NAME
+        assert res.provider_manifest["weight_root"] == res.final_state["weight_root"]
+        print(
+            f"  [PASS] 5a Honest pq_hash_sig ProviderManifest verified before Turn 0 "
+            f"(C_M={res.final_state['weight_root'][:16]}...)"
+        )
+
+    # 5b. Forged provider signature (flipped signature hex nibble) rejected BEFORE Turn 0
+    with tempfile.TemporaryDirectory(prefix="kv_m55_t5b_") as tmp:
+        sandbox = Path(tmp) / "sandbox"
+        seed_default_sandbox(sandbox)
+        backend = LeanToyBackend(provider_private_key_hex=provider_kp.private_key_hex)
+        executor = SandboxedToolExecutor(sandbox)
+        runner = AgentRunner(
+            backend=backend,
+            tool_executor=executor,
+            config=SessionConfig(mode="dense", policy="mixed", num_queries=4),
+            trusted_provider_pubkey_hex=provider_kp.public_key_hex,
+        )
+
+        def forge_sig(m: ProviderManifest) -> ProviderManifest:
+            flipped = "0" if m.signature_hex[-1] != "0" else "1"
+            return replace(m, signature_hex=m.signature_hex[:-1] + flipped)
+
+        res = runner.run_session(prompt, one_turn, manifest_tamper_hook=forge_sig)
+        assert res.completed is False
+        assert res.aborted is True
+        assert res.provider_handshake_verified is False
+        assert res.turns_verified == 0
+        assert executor.execution_count == 0
+        assert len(res.telemetry) == 0, "Inference ran despite forged ProviderManifest!"
+        assert "signature verification failed" in res.abort_reason
+        print(f"  [PASS] 5b Forged pq_hash_sig signature rejected before Turn 0: {res.abort_reason}")
+
+    # 5c. Rogue-signed manifest (wrong provider key) rejected BEFORE Turn 0
+    with tempfile.TemporaryDirectory(prefix="kv_m55_t5c_") as tmp:
+        sandbox = Path(tmp) / "sandbox"
+        seed_default_sandbox(sandbox)
+        backend = LeanToyBackend(provider_private_key_hex=rogue_kp.private_key_hex)
+        executor = SandboxedToolExecutor(sandbox)
+        runner = AgentRunner(
+            backend=backend,
+            tool_executor=executor,
+            config=SessionConfig(mode="dense", policy="mixed", num_queries=4),
+            trusted_provider_pubkey_hex=provider_kp.public_key_hex,
+        )
+        res = runner.run_session(prompt, one_turn)
+        assert res.completed is False
+        assert res.aborted is True
+        assert res.turns_verified == 0
+        assert executor.execution_count == 0
+        assert len(res.telemetry) == 0
+        assert "provider_pubkey_hex mismatch" in res.abort_reason
+        print(f"  [PASS] 5c Rogue provider key rejected before Turn 0: {res.abort_reason}")
+
+    # 5d. Substituted weight_root (C_M) in manifest rejected BEFORE Turn 0
+    with tempfile.TemporaryDirectory(prefix="kv_m55_t5d_") as tmp:
+        sandbox = Path(tmp) / "sandbox"
+        seed_default_sandbox(sandbox)
+        backend = LeanToyBackend(provider_private_key_hex=provider_kp.private_key_hex)
+        executor = SandboxedToolExecutor(sandbox)
+        runner = AgentRunner(
+            backend=backend,
+            tool_executor=executor,
+            config=SessionConfig(mode="dense", policy="mixed", num_queries=4),
+            trusted_provider_pubkey_hex=provider_kp.public_key_hex,
+        )
+
+        def substitute_weight_root(m: ProviderManifest) -> ProviderManifest:
+            evil_root = "deadbeef" * 8
+            # Even validly signed by the provider for a different model C_M, it must fail
+            # because it does not match the live session's handle.weight_root!
+            return sign_provider_manifest(
+                provider_kp.private_key_hex,
+                model_id=m.model_id,
+                weight_root=evil_root,
+                config_hash=m.config_hash,
+                issued_at=m.issued_at,
+                leaf_idx=2,
+            )
+
+        res = runner.run_session(prompt, one_turn, manifest_tamper_hook=substitute_weight_root)
+        assert res.completed is False
+        assert res.aborted is True
+        assert res.provider_handshake_verified is False
+        assert res.turns_verified == 0
+        assert executor.execution_count == 0
+        assert len(res.telemetry) == 0
+        assert "weight_root mismatch" in res.abort_reason
+        print(f"  [PASS] 5d Substituted weight_root (C_M) rejected before Turn 0: {res.abort_reason}")
+
+    print("[PASS] Test 5: Post-quantum ProviderManifest outset handshake & all forgery checks passed!")
+
+
+def test_6_pq_public_key_receipts_and_offline_audit() -> None:
+    print("\n" + "=" * 78)
+    print("TEST 6: Post-Quantum (pq_hash_sig) Public-Key InputReceipt + Offline Audit")
+    print("=" * 78)
+
+    prompt, turns = build_default_5turn_scenario()
+    provider_kp = generate_pq_keypair()
+    tool_kp = generate_pq_keypair()
+    wrong_kp = generate_pq_keypair()
+
+    # 6a. Full 5-turn live kv-prove-cli session with pq_hash_sig receipts + offline PQ audit
+    with tempfile.TemporaryDirectory(prefix="kv_m55_t6a_") as tmp:
+        tmp_path = Path(tmp)
+        sandbox = tmp_path / "sandbox"
+        seed_default_sandbox(sandbox)
+        bundle_path = tmp_path / "session_bundle.json"
+
+        backend = LeanToyBackend(provider_private_key_hex=provider_kp.private_key_hex)
+        executor = SandboxedToolExecutor(
+            sandbox,
+            auth_mode=PQ_SIG_SCHEME_NAME,
+            pq_private_key_hex=tool_kp.private_key_hex,
+        )
+        runner = AgentRunner(
+            backend=backend,
+            tool_executor=executor,
+            config=SessionConfig(mode="dense", policy="mixed", num_queries=4),
+            trusted_provider_pubkey_hex=provider_kp.public_key_hex,
+            trusted_tool_pubkey_hex=tool_kp.public_key_hex,
+        )
+
+        res = runner.run_session(prompt, turns, bundle_out_path=bundle_path)
+        print(format_telemetry_table(res))
+        print()
+
+        assert res.completed is True, f"6a failed: {res.abort_reason}"
+        assert res.turns_verified == 5
+        assert executor.execution_count == 5
+        assert res.provider_handshake_verified is True
+        assert res.receipt_auth_mode == PQ_SIG_SCHEME_NAME
+        assert len(res.receipts) == 5
+        for r in res.receipts:
+            assert r["auth_mode"] == PQ_SIG_SCHEME_NAME
+            assert r["signer_pubkey_hex"] == tool_kp.public_key_hex
+            assert len(r["signature_hex"]) > 0
+
+        # Third-party offline audit using ONLY public keys (no private keys, no MAC key!)
+        bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+        assert bundle["receipt_auth_mode"] == PQ_SIG_SCHEME_NAME
+        assert bundle["provider_manifest"] is not None
+
+        ok_audit, audit_msg = audit_session_bundle(
+            bundle,
+            trusted_provider_pubkey=provider_kp.public_key_hex,
+            trusted_tool_pubkey=tool_kp.public_key_hex,
+        )
+        assert ok_audit is True, f"Offline audit failed unexpectedly: {audit_msg}"
+        print(f"  [PASS] 6a Offline third-party PQ audit: {audit_msg}")
+
+        # Negative offline audit checks: wrong tool pubkey & tampered receipt signature
+        ok_wrong_pk, msg_wrong_pk = audit_session_bundle(
+            bundle,
+            trusted_provider_pubkey=provider_kp.public_key_hex,
+            trusted_tool_pubkey=wrong_kp.public_key_hex,
+        )
+        assert ok_wrong_pk is False
+        print(f"  [PASS] 6b Offline audit rejected wrong tool pubkey: {msg_wrong_pk}")
+
+        tampered_bundle = copy.deepcopy(bundle)
+        sig0 = tampered_bundle["receipts"][0]["signature_hex"]
+        tampered_bundle["receipts"][0]["signature_hex"] = sig0[:-1] + (
+            "0" if sig0[-1] != "0" else "1"
+        )
+        ok_bad_sig, msg_bad_sig = audit_session_bundle(
+            tampered_bundle,
+            trusted_provider_pubkey=provider_kp.public_key_hex,
+            trusted_tool_pubkey=tool_kp.public_key_hex,
+        )
+        assert ok_bad_sig is False
+        print(f"  [PASS] 6c Offline audit rejected tampered receipt sig: {msg_bad_sig}")
+
+    # 6d. Forged pq_hash_sig receipt signature in-flight rejected BEFORE Turn 1
+    with tempfile.TemporaryDirectory(prefix="kv_m55_t6d_") as tmp:
+        sandbox = Path(tmp) / "sandbox"
+        seed_default_sandbox(sandbox)
+
+        backend = LeanToyBackend(provider_private_key_hex=provider_kp.private_key_hex)
+        executor = SandboxedToolExecutor(
+            sandbox,
+            auth_mode=PQ_SIG_SCHEME_NAME,
+            pq_private_key_hex=tool_kp.private_key_hex,
+        )
+        runner = AgentRunner(
+            backend=backend,
+            tool_executor=executor,
+            config=SessionConfig(mode="dense", policy="mixed", num_queries=4),
+            trusted_provider_pubkey_hex=provider_kp.public_key_hex,
+            trusted_tool_pubkey_hex=tool_kp.public_key_hex,
+        )
+
+        def forge_pq_receipt_sig(turn_idx: int, rcpt: InputReceipt, raw: bytes):
+            if turn_idx == 1:
+                flipped = "0" if rcpt.signature_hex[-1] != "0" else "1"
+                return replace(rcpt, signature_hex=rcpt.signature_hex[:-1] + flipped), raw
+            return rcpt, raw
+
+        res = runner.run_session(prompt, turns[:2], receipt_tamper_hook=forge_pq_receipt_sig)
+        assert res.completed is False
+        assert res.aborted is True
+        assert res.turns_verified == 1
+        assert executor.execution_count == 1
+        assert len(res.telemetry) == 2
+        assert res.telemetry[1].verdict == "receiptRejected"
+        assert res.telemetry[1].receipt_verified is False
+        assert res.telemetry[1].gate_blocked is True
+        assert res.telemetry[1].tool_executed is False
+        print(f"  [PASS] 6d Forged pq_hash_sig receipt rejected before Turn 1: {res.abort_reason}")
+
+    print(
+        "[PASS] Test 6: End-to-end 100% Post-Quantum (pq_hash_sig) 5-turn session + "
+        "offline third-party audit + forgery rejection PASSED!"
+    )
+
+
 def main() -> int:
     test_1_honest_5turn_session()
     test_2_adversarial_tool_arg_tampering()
     test_3_adversarial_input_receipt_forgery()
     test_4_bpe_split_token_tool_call_boundary()
+    test_5_provider_manifest_handshake_and_forgery()
+    test_6_pq_public_key_receipts_and_offline_audit()
     print("\n" + "=" * 78)
-    print("ALL 4/4 MILESTONE 5.5 E2E HARNESS TESTS PASSED!")
+    print("ALL 6/6 MILESTONE 5.5 E2E HARNESS TESTS PASSED (100% POST-QUANTUM HASH-BASED)!")
     print("=" * 78)
     return 0
 

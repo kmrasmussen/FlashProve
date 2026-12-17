@@ -33,6 +33,7 @@ from harness.backends import (
     TurnResult,
     VerifiableBackend,
 )
+from harness.crypto_pq_sig import PQ_SIG_SCHEME_NAME
 from harness.tokenizer import (
     DeterministicTokenizer,
     PolicySpan,
@@ -43,8 +44,14 @@ from harness.tokenizer import (
 )
 from harness.tools import (
     InputReceipt,
+    ProviderManifest,
     SandboxedToolExecutor,
+    canonical_json_bytes,
+    hash_result_bytes,
+    hash_tool_args,
     verify_input_receipt,
+    verify_input_receipt_pq_signature,
+    verify_provider_manifest,
 )
 
 
@@ -85,6 +92,7 @@ class TurnTelemetry:
     trace_root: str
     new_kv_root: str
     policy_spans: list[dict[str, Any]] = field(default_factory=list)
+    tool_args: Optional[dict[str, Any]] = None
     tool_result: Optional[dict[str, Any]] = None
     receipt: Optional[dict[str, Any]] = None
 
@@ -111,6 +119,7 @@ class TurnTelemetry:
             "trace_root": self.trace_root,
             "new_kv_root": self.new_kv_root,
             "policy_spans": self.policy_spans,
+            "tool_args": self.tool_args,
             "tool_result": self.tool_result,
             "receipt": self.receipt,
         }
@@ -132,6 +141,9 @@ class SessionResult:
     final_state: dict[str, Any]
     telemetry: list[TurnTelemetry]
     receipts: list[dict[str, Any]]
+    provider_manifest: Optional[dict[str, Any]] = None
+    provider_handshake_verified: bool = False
+    receipt_auth_mode: str = "blake2b_mac"
     bundle_path: Optional[str] = None
 
     def to_bundle_dict(self) -> dict[str, Any]:
@@ -145,6 +157,9 @@ class SessionResult:
             "turns_verified": self.turns_verified,
             "total_proof_bytes": self.total_proof_bytes,
             "tool_executions": self.tool_executions,
+            "provider_handshake_verified": self.provider_handshake_verified,
+            "provider_manifest": self.provider_manifest,
+            "receipt_auth_mode": self.receipt_auth_mode,
             "initial_state": self.initial_state,
             "final_state": self.final_state,
             "telemetry": [t.to_dict() for t in self.telemetry],
@@ -240,11 +255,16 @@ class AgentRunner:
         tool_executor: SandboxedToolExecutor,
         tokenizer: Optional[TokenizerBase] = None,
         config: Optional[SessionConfig] = None,
+        *,
+        trusted_provider_pubkey_hex: Optional[str] = None,
+        trusted_tool_pubkey_hex: Optional[str] = None,
     ) -> None:
         self.backend = backend
         self.tool_executor = tool_executor
         self.tokenizer = tokenizer if tokenizer is not None else DeterministicTokenizer()
         self.config = config if config is not None else SessionConfig()
+        self.trusted_provider_pubkey_hex = trusted_provider_pubkey_hex
+        self.trusted_tool_pubkey_hex = trusted_tool_pubkey_hex
 
     def run_session(
         self,
@@ -255,18 +275,94 @@ class AgentRunner:
         receipt_tamper_hook: Optional[
             Callable[[int, InputReceipt, bytes], tuple[InputReceipt, bytes]]
         ] = None,
+        manifest_tamper_hook: Optional[
+            Callable[[ProviderManifest], ProviderManifest]
+        ] = None,
     ) -> SessionResult:
         """Execute a full multi-turn verifiable agent session.
 
-        Every tool call is strictly gated by cryptographic proof verification BEFORE
-        `tool_executor.execute(...)` is invoked. Every tool output fed into Turn `t+1`
-        is strictly gated by `verify_input_receipt(...)` BEFORE Turn `t+1` executes.
+        Security gates:
+          - **Outset Handshake (BEFORE Turn 0)**: verifies the post-quantum signed
+            `ProviderManifest` against `handle.weight_root` (`C_M`) and the client's
+            trusted provider public key. Aborts immediately before any inference or tool
+            call if forged or mismatched.
+          - **Pre-Action Cryptographic Gate**: every tool call is strictly gated by ZK
+            proof verification BEFORE `tool_executor.execute(...)` is invoked.
+          - **InputReceipt Gate**: every tool output fed into Turn `t+1` is strictly gated
+            by `verify_input_receipt(...)` (`pq_hash_sig` or `blake2b_mac`) BEFORE Turn `t+1`.
         """
         handle: SessionHandle = self.backend.init_session(self.config)
         initial_state = handle.snapshot()
 
         telemetry: list[TurnTelemetry] = []
         receipts_log: list[dict[str, Any]] = []
+
+        aborted = False
+        abort_reason = ""
+        provider_handshake_verified = False
+
+        # --------------------------------------------------------------------
+        # Outset Provider Model Commitment Handshake (BEFORE Turn 0!)
+        # --------------------------------------------------------------------
+        manifest = handle.provider_manifest
+        if manifest is not None and manifest_tamper_hook is not None:
+            manifest = manifest_tamper_hook(manifest)
+            handle.provider_manifest = manifest
+
+        if self.trusted_provider_pubkey_hex is not None:
+            if manifest is None:
+                aborted = True
+                abort_reason = (
+                    "Outset ProviderManifest handshake rejected: "
+                    "backend did not supply a signed ProviderManifest"
+                )
+            else:
+                ok_m, m_reason = verify_provider_manifest(
+                    manifest,
+                    expected_weight_root=handle.weight_root,
+                    expected_pubkey_hex=self.trusted_provider_pubkey_hex,
+                )
+                provider_handshake_verified = ok_m
+                if not ok_m:
+                    aborted = True
+                    abort_reason = f"Outset ProviderManifest handshake rejected: {m_reason}"
+        elif manifest is not None and handle.weight_root:
+            ok_m, m_reason = verify_provider_manifest(
+                manifest,
+                expected_weight_root=handle.weight_root,
+                expected_pubkey_hex=manifest.provider_pubkey_hex,
+            )
+            provider_handshake_verified = ok_m
+            if not ok_m:
+                aborted = True
+                abort_reason = f"Outset ProviderManifest handshake rejected: {m_reason}"
+
+        if aborted:
+            result = SessionResult(
+                session_id=handle.session_id,
+                backend_name=self.backend.name,
+                completed=False,
+                aborted=True,
+                abort_reason=abort_reason,
+                turns_verified=0,
+                total_proof_bytes=0,
+                tool_executions=self.tool_executor.execution_count,
+                initial_state=initial_state,
+                final_state=handle.snapshot(),
+                telemetry=[],
+                receipts=[],
+                provider_manifest=manifest.to_dict() if manifest is not None else None,
+                provider_handshake_verified=False,
+                receipt_auth_mode=self.tool_executor.auth_mode,
+            )
+            if bundle_out_path is not None:
+                out_path = Path(bundle_out_path)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(
+                    json.dumps(result.to_bundle_dict(), indent=2) + "\n", encoding="utf-8"
+                )
+                result.bundle_path = str(out_path)
+            return result
 
         current_ext_text = initial_prompt
         prev_tool_result: Optional[dict[str, Any]] = None
@@ -276,8 +372,11 @@ class AgentRunner:
         pending_turn_id: Optional[int] = None
         pending_turn_seal: Optional[str] = None
 
-        aborted = False
-        abort_reason = ""
+        expected_tool_pk = self.trusted_tool_pubkey_hex or (
+            self.tool_executor.pq_pubkey_hex
+            if self.tool_executor.auth_mode == PQ_SIG_SCHEME_NAME
+            else None
+        )
 
         for spec in turn_specs:
             receipt_verified: Optional[bool] = None
@@ -306,6 +405,7 @@ class AgentRunner:
                     expected_tool_name=str(pending_tool_call["tool"]),
                     expected_tool_args=dict(pending_tool_call["args"]),
                     result_bytes=bytes_to_check,
+                    expected_pubkey_hex=expected_tool_pk,
                 )
                 receipt_verified = ok_rcpt
                 if not ok_rcpt:
@@ -423,6 +523,7 @@ class AgentRunner:
             tool_ms = 0.0
             tool_executed = False
             tool_name: Optional[str] = None
+            tool_args_dict: Optional[dict[str, Any]] = None
             tool_result_dict: Optional[dict[str, Any]] = None
             receipt_dict: Optional[dict[str, Any]] = None
 
@@ -430,6 +531,7 @@ class AgentRunner:
                 call = calls[0]
                 tool_name = str(call["tool"])
                 tool_args = dict(call["args"])
+                tool_args_dict = tool_args
                 result_dict, result_bytes, receipt, tool_ms = self.tool_executor.execute(
                     tool_name,
                     tool_args,
@@ -482,6 +584,7 @@ class AgentRunner:
                     trace_root=turn_res.trace_root,
                     new_kv_root=turn_res.new_kv_root,
                     policy_spans=[sp.to_dict() for sp in policy_spans],
+                    tool_args=tool_args_dict,
                     tool_result=tool_result_dict,
                     receipt=receipt_dict,
                 )
@@ -500,6 +603,13 @@ class AgentRunner:
             final_state=handle.snapshot(),
             telemetry=telemetry,
             receipts=receipts_log,
+            provider_manifest=(
+                handle.provider_manifest.to_dict()
+                if handle.provider_manifest is not None
+                else None
+            ),
+            provider_handshake_verified=provider_handshake_verified,
+            receipt_auth_mode=self.tool_executor.auth_mode,
         )
 
         if bundle_out_path is not None:
@@ -511,6 +621,120 @@ class AgentRunner:
             result.bundle_path = str(out_path)
 
         return result
+
+
+def audit_session_bundle(
+    bundle_dict: dict[str, Any],
+    trusted_provider_pubkey: str,
+    trusted_tool_pubkey: str,
+) -> tuple[bool, str]:
+    """Standalone third-party offline auditor for `session_bundle.json` using ONLY public keys.
+
+    Requires zero private keys, zero shared MAC secrets, and zero live prover access.
+    Verifies:
+      1. Post-quantum `ProviderManifest` signature against `trusted_provider_pubkey` and
+         `final_state.weight_root` (`C_M`), plus zero weight-root drift across the session.
+      2. `receipt_auth_mode == "pq_hash_sig"` (third-party auditable PQ public-key mode).
+      3. Every `InputReceipt` in `bundle_dict["receipts"]`:
+         - Bound to the matching verified turn's `turn_seal` (`prev_turn_seal`)
+         - Bound to `tool_name`, `args_hash`, and `result_hash` from turn telemetry
+         - Valid post-quantum `pq_hash_sig` signature under `trusted_tool_pubkey`
+    """
+    if bundle_dict.get("schema") != "kv-prove-session-bundle-v1":
+        return (False, f"unsupported bundle schema: {bundle_dict.get('schema')!r}")
+
+    manifest_raw = bundle_dict.get("provider_manifest")
+    if not isinstance(manifest_raw, dict):
+        return (False, "bundle missing provider_manifest")
+
+    initial_state = bundle_dict.get("initial_state") or {}
+    final_state = bundle_dict.get("final_state") or {}
+    init_weight_root = str(initial_state.get("weight_root", ""))
+    final_weight_root = str(final_state.get("weight_root", ""))
+    if not final_weight_root:
+        return (False, "bundle final_state missing weight_root (C_M)")
+    if init_weight_root and init_weight_root != final_weight_root:
+        return (False, "weight_root (C_M) drifted between initial_state and final_state")
+
+    try:
+        manifest = ProviderManifest.from_dict(manifest_raw)
+    except (KeyError, TypeError, ValueError) as exc:
+        return (False, f"malformed provider_manifest: {exc}")
+
+    ok_manifest, manifest_reason = verify_provider_manifest(
+        manifest,
+        expected_weight_root=final_weight_root,
+        expected_pubkey_hex=trusted_provider_pubkey,
+    )
+    if not ok_manifest:
+        return (False, f"provider_manifest audit failed: {manifest_reason}")
+
+    receipt_auth_mode = str(bundle_dict.get("receipt_auth_mode", ""))
+    if receipt_auth_mode != PQ_SIG_SCHEME_NAME:
+        return (
+            False,
+            f"receipt_auth_mode={receipt_auth_mode!r} is not third-party auditable; "
+            f"expected {PQ_SIG_SCHEME_NAME!r}",
+        )
+
+    telemetry_by_turn: dict[int, dict[str, Any]] = {}
+    for entry in bundle_dict.get("telemetry", []):
+        telemetry_by_turn[int(entry["turn_idx"])] = entry
+
+    receipts_raw = bundle_dict.get("receipts", [])
+    for idx, r_dict in enumerate(receipts_raw):
+        try:
+            receipt = InputReceipt.from_dict(r_dict)
+        except (KeyError, TypeError, ValueError) as exc:
+            return (False, f"receipt[{idx}] malformed: {exc}")
+
+        t_entry = telemetry_by_turn.get(receipt.turn_id)
+        if t_entry is None:
+            return (False, f"receipt[{idx}] references missing telemetry turn_id={receipt.turn_id}")
+        if not bool(t_entry.get("verdict_accepted", False)):
+            return (False, f"receipt[{idx}] attached to unverified turn {receipt.turn_id}")
+
+        expected_seal = str(t_entry.get("turn_seal", ""))
+        if receipt.prev_turn_seal != expected_seal:
+            return (
+                False,
+                f"receipt[{idx}] prev_turn_seal does not match Turn {receipt.turn_id} turn_seal",
+            )
+
+        expected_tool = str(t_entry.get("tool_name", ""))
+        if receipt.tool_name != expected_tool:
+            return (
+                False,
+                f"receipt[{idx}] tool_name={receipt.tool_name!r} != telemetry {expected_tool!r}",
+            )
+
+        if t_entry.get("tool_args") is not None:
+            expected_args_hash = hash_tool_args(expected_tool, dict(t_entry["tool_args"]))
+            if receipt.args_hash != expected_args_hash:
+                return (
+                    False,
+                    f"receipt[{idx}] args_hash mismatch against Turn {receipt.turn_id} tool_args",
+                )
+
+        if t_entry.get("tool_result") is not None:
+            expected_res_hash = hash_result_bytes(canonical_json_bytes(t_entry["tool_result"]))
+            if receipt.result_hash != expected_res_hash:
+                return (
+                    False,
+                    f"receipt[{idx}] result_hash mismatch against Turn {receipt.turn_id} tool_result",
+                )
+
+        ok_sig, sig_reason = verify_input_receipt_pq_signature(
+            receipt, expected_pubkey_hex=trusted_tool_pubkey
+        )
+        if not ok_sig:
+            return (False, f"receipt[{idx}] (turn {receipt.turn_id}) signature audit failed: {sig_reason}")
+
+    return (
+        True,
+        f"ok: audited pq_hash_sig ProviderManifest (C_M={final_weight_root[:12]}...) "
+        f"+ {len(receipts_raw)} pq_hash_sig InputReceipts offline",
+    )
 
 
 def format_telemetry_table(result: SessionResult) -> str:

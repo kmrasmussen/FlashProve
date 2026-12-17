@@ -21,9 +21,13 @@ cd kv-prove && python3 harness/agent_runner.py --mode dense --bundle-out /tmp/se
 ## Architecture
 
 ```
+Outset Handshake (BEFORE Turn 0):
+  Verify `pq_hash_sig` `ProviderManifest` against `handle.weight_root` (C_M) & trusted provider pubkey!
+        │
+        ▼
 Raw Prompt / Verified Tool Output
         │
-        ▼ (Turn t > 0: verify BLAKE2b InputReceipt + args-to-prev-turn binding)
+        ▼ (Turn t > 0: verify InputReceipt [`pq_hash_sig` or `blake2b_mac`] + args-to-prev-turn binding)
   tokenizer.py   ── BPE-boundary-safe `<tool_call>` -> PolicySpan (.exact cap=0 vs .clippedGap)
         │
         ▼
@@ -33,17 +37,19 @@ Raw Prompt / Verified Tool Output
         │
         ▼ ACCEPT (proof_bytes > 0, transcriptSeal advances)
     tools.py     ── Execute sandboxed tool (`file_search`, `calculator`, `kv_store_*`)
-        │            + Sign keyed BLAKE2b `InputReceipt` -> feed into Turn t+1
+        │            + Sign `InputReceipt` (`pq_hash_sig` PQ public-key or `blake2b_mac`) -> Turn t+1
         ▼
  agent_runner.py ── Emit `session_bundle.json` + per-turn telemetry table
+        │            + Offline `audit_session_bundle()` using ONLY public keys!
 ```
 
 ## Modules
 
 | File | Purpose |
 |---|---|
+| `crypto_pq_sig.py` | 100% post-quantum hash-based public-key signature scheme (`pq_hash_sig`: Merkle-WOTS+ over BLAKE2b-256, zero external deps, 128-bit PQ security, NIST FIPS 205 SLH-DSA drop-in interface). |
 | `tokenizer.py` | Deterministic & simulated BPE tokenizers (plus optional HuggingFace Llama-3.1 loader) and BPE-boundary-safe `tag_tool_call_spans()` emitting `PolicySpan` partitions matching `KVProve/Policy.lean`. |
-| `tools.py` | Isolated sandboxed tools (`calculator`, `kv_store_get`, `kv_store_put`, `file_search`) + keyed BLAKE2b `InputReceipt` signing & verification with args-to-previous-turn-output binding. |
-| `backends.py` | `VerifiableBackend` protocol + live `LeanToyBackend`, Milestone 6 `FlashProveCUDABackend`, and Project 2 `VLLMGreenCtxBackend`. |
-| `agent_runner.py` | Pre-action cryptographically gated 5-turn agent loop, physical tool-blocking enforcement, `session_bundle.json` writer, and telemetry formatter. |
-| `test_e2e_harness.py` | 4-test automated suite: (1) honest 5-turn session, (2) adversarial `<tool_call>` tampering with physical tool blocking (`execution_count == 0`), (3) 3-vector `InputReceipt` forgery rejection, (4) BPE split-token & straddling delimiter boundary safety. |
+| `tools.py` | Post-quantum `ProviderManifest` signing & verification + isolated sandboxed tools (`calculator`, `kv_store_get`, `kv_store_put`, `file_search`) + `InputReceipt` (`pq_hash_sig` & `blake2b_mac`) with args-to-previous-turn-output binding. |
+| `backends.py` | `VerifiableBackend` protocol + live `LeanToyBackend` (with outset `C_M` + signed `ProviderManifest`), Milestone 6 `FlashProveCUDABackend`, and Project 2 `VLLMGreenCtxBackend`. |
+| `agent_runner.py` | Outset `ProviderManifest` handshake, pre-action cryptographically gated 5-turn agent loop, physical tool-blocking enforcement, `session_bundle.json` writer, offline third-party `audit_session_bundle()`, and telemetry formatter. |
+| `test_e2e_harness.py` | 6-test automated suite: (1) honest 5-turn session, (2) adversarial `<tool_call>` tampering with physical tool blocking (`execution_count == 0`), (3) 3-vector `InputReceipt` forgery rejection, (4) BPE split-token & straddling delimiter boundary safety, (5) post-quantum `ProviderManifest` outset handshake & forgery rejection, (6) post-quantum `pq_hash_sig` public-key `InputReceipt` + offline third-party `session_bundle.json` audit. |

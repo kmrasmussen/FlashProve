@@ -26,7 +26,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from .crypto_pq_sig import generate_pq_keypair, pq_public_key_from_private
 from .tokenizer import PolicySpan
+from .tools import ProviderManifest, compute_config_hash, sign_provider_manifest
 
 HARNESS_DIR = Path(__file__).resolve().parent
 KV_PROVE_PKG_DIR = HARNESS_DIR.parent
@@ -56,6 +58,7 @@ class SessionHandle:
     total_tokens: int = 0
     weight_root: str = ""
     transcript_seal: str = "0" * 64
+    provider_manifest: Optional[ProviderManifest] = None
     backend_state: dict[str, Any] = field(default_factory=dict)
 
     def snapshot(self) -> dict[str, Any]:
@@ -153,10 +156,22 @@ class LeanToyBackend(VerifiableBackend):
         cli_bin: Optional[Path | str] = None,
         pkg_dir: Optional[Path | str] = None,
         timeout_s: int = 60,
+        *,
+        provider_private_key_hex: Optional[str] = None,
+        model_id: str = "kv-prove-lean-toy-m32b",
     ) -> None:
         self.pkg_dir = Path(pkg_dir) if pkg_dir is not None else KV_PROVE_PKG_DIR
         self.cli_bin = Path(cli_bin) if cli_bin is not None else DEFAULT_LEAN_CLI_BIN
         self.timeout_s = timeout_s
+        self.model_id = model_id
+        if provider_private_key_hex is None:
+            kp = generate_pq_keypair()
+            self.provider_private_key_hex = kp.private_key_hex
+            self.provider_pubkey_hex = kp.public_key_hex
+        else:
+            self.provider_private_key_hex = provider_private_key_hex
+            self.provider_pubkey_hex = pq_public_key_from_private(provider_private_key_hex)
+        self._manifest_leaf_idx = 0
 
     @property
     def name(self) -> str:
@@ -182,14 +197,42 @@ class LeanToyBackend(VerifiableBackend):
         return json.loads(proc.stdout.decode("utf-8"))
 
     def init_session(self, config: SessionConfig) -> SessionHandle:
+        # Outset handshake: query live Lean model weightRoot (C_M) and config BEFORE Turn 0.
+        init_payload = {
+            "mode": config.mode,
+            "policy": config.policy,
+            "numQueries": config.num_queries,
+            "maxPositions": config.max_positions,
+            "turns": [],
+        }
+        init_resp = self._invoke_cli(init_payload)
+        weight_root = str(init_resp["protocol"]["weightRoot"])
+        initial_seal = str(init_resp["sessionState"]["transcriptSeal"])
+        config_hash = compute_config_hash(init_resp.get("model", {"mode": config.mode}))
+
+        override = config.extra.get("provider_manifest_override")
+        if isinstance(override, ProviderManifest):
+            manifest = override
+        else:
+            leaf_idx = self._manifest_leaf_idx
+            self._manifest_leaf_idx += 1
+            manifest = sign_provider_manifest(
+                self.provider_private_key_hex,
+                model_id=self.model_id,
+                weight_root=weight_root,
+                config_hash=config_hash,
+                leaf_idx=leaf_idx,
+            )
+
         return SessionHandle(
             session_id=f"lean-{uuid.uuid4().hex[:12]}",
             backend_name=self.name,
             config=config,
             turns_verified=0,
             total_tokens=0,
-            weight_root="",
-            transcript_seal="0" * 64,
+            weight_root=weight_root,
+            transcript_seal=initial_seal,
+            provider_manifest=manifest,
             backend_state={"verified_turns": []},
         )
 
