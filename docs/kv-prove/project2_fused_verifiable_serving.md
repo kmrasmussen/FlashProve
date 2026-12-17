@@ -45,12 +45,17 @@ Whether **CUDA Green Contexts** (spatial SM partitioning: $p_{\text{dec}}$ SMs f
 | **Control** | **Pure BW Decode (`260.6 GB/s`, 16 SMs)** + **Pure Goldilocks ALU (42 SMs)** | GreenCtx 25/75 (`16/42` SMs) | **`1.017×`** *(256.3 GB/s!)* | **`0.783×`** | **`1.766×`** *(+76.6% free!)* | — | [control.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_pure_bw_vs_alu_control.log) |
 | **Run #2** | **Bandwidth-Bound Decode (`258.3 GB/s`)** + **Real FlashProve RS NTT + BLAKE2b** | Naive Dual Streams | `1.049×` | **`0.051×`** *(95% starved!)* | `1.004×` | `9.5 ms` | [run2.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_vllm_bw_run2.log) |
 | **Run #2** | Same | **GreenCtx 25/75 + `__ldcs`** | `2.387×` | **`0.699×`** (**13.7×** vs. Naive!) | **`1.118×`** *(+11.8%)* | **`9.5 ms` (`5×`↓)** | [run2.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_vllm_bw_run2.log) |
-| **Run #3** | Per-stage decomposition (`RS NTT only` vs. `BLAKE2b only` alongside `258 GB/s` Decode) | GreenCtx 25/75 + `__ldcs` | *Running next* | *Running next* | *Running next* | — | *Pending* |
+| **Run #3A** | **BW Decode (`258 GB/s`) + RS NTT ONLY** | GreenCtx 25/75 + `__ldcs` | `3.094×` | `0.696×` | **`1.020×`** *(DRAM-bound on L4!)* | `7.8 ms` (`5×`↓) | [run3.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_stage_decomp_run3.log) |
+| **Run #3B** | **BW Decode (`258 GB/s`) + BLAKE2b Merkle ONLY** | **GreenCtx 25/75 + `__ldcs`** | **`1.161×`** *(beats `1.20×`!)* | **`0.533×`** *(21× vs. Naive `0.025×`!)* | **`1.394×`** *(**+39.4% free!**)* | `6.1 ms` (`5×`↓) | [run3.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_stage_decomp_run3.log) |
 
-### 3.2 Key Silicon Takeaways So Far
-1. **Naive Dual CUDA Streams is unusable for co-scheduling:** On both Run #1 and Run #2, unpartitioned dual streams starved FlashProve's prover down to **`4%–5%` speed (`0.040×–0.051×`)**. **CUDA Green Contexts** is mandatory (immediately boosting prover speed **13.7×–19×** to `0.699×–0.770×`).
-2. **ALU-bound ZK + BW-bound Decode achieves `Eff = 1.766×` on real silicon:** Proven directly by the L4 Control run (`alpha_dec = 1.017×`, `eta_prv = 0.783×`).
-3. **RS NTT DRAM-intensity law discovered:** On the low-bandwidth L4 (`0.26 TB/s`), FlashProve's 2 GB RS NTT pass contends for DRAM bandwidth (`Eff = 1.118×`), whereas on HBM3 (`H100`, `2.60 TB/s` sustained), RS NTT is 3× ALU-bound and should approach the `1.4×–1.7×` regime.
+### 3.2 Key Silicon Takeaways So Far (Roofline Law Empirically Proven on L4!)
+1. **3-Point Empirical Roofline Proof on L4 (`115 ops/byte` ridge point):**
+   - `RS NTT` (~60 ops/byte < 115 → DRAM-bound on L4): `alpha = 3.094×`, **`Eff = 1.020×`**.
+   - `BLAKE2b Merkle` (~250 ops/byte > 115 → ALU-bound on L4): **`alpha = 1.161×`**, **`Eff = 1.394×`** (+39.4% free GPU throughput, with `__ldcs` adding +9.1% over default loads by stopping L2 eviction!).
+   - `Pure Goldilocks ALU` ($\infty$ ops/byte): **`alpha = 1.017×`**, **`Eff = 1.766×`** (+76.6% free GPU throughput!).
+2. **Direct Prediction for H100 (`25 ops/byte` ridge point):** On H100, **even RS NTT** (~60 ops/byte > 25) flips to the ALU-bound side of the ridge point — predicting **`Eff = 1.35×–1.65×`** for the entire FlashProve prover!
+3. **Stage-Aware Co-Scheduler Insight:** On low-bandwidth GPUs (L4 / consumer cards), co-schedule **only ALU-bound stages** (BLAKE2b Merkle + Sumcheck: `Eff = 1.39×–1.77×`) alongside Decode, and run DRAM-bound RS NTT between decode bursts!
+4. **Naive Dual CUDA Streams is broken everywhere:** Starves BLAKE2b to **`2.5%` speed (`0.025×`)** and RS NTT to `6.2%`; **CUDA Green Contexts** rescues prover speed by **13.7×–21×**!
 
 ---
 

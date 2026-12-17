@@ -1,0 +1,123 @@
+echo "================ STAGE A: RS NTT ONLY + BW DECODE ================"
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 --ntt-slabs 16 --merkle-trees 0
+echo "================ STAGE B: BLAKE2b ONLY + BW DECODE ================"
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 --ntt-slabs 0 --merkle-trees 64
+echo "STAGE_DECOMP_DONE"
+exit
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+echo "================ STAGE A: RS NTT ONLY + BW DECODE ================"
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 --ntt-slabs 16 --merkle-trees 0
+echo "================ STAGE B: BLAKE2b ONLY + BW DECODE ================"
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 --ntt-slabs 0 --merkle-trees 64
+echo "STAGE_DECOMP_DONE"
+exit
+
+-- RUNPOD.IO --
+Enjoy your Pod #3lor7td6zfyzvb ^_^
+
+echo "================ STAGE A: RS NTT ONLY + BW DECODE ================"
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 --ntt-slabs 16 --merkle-trees 0
+echo "================ STAGE B: BLAKE2b ONLY + BW DECODE ================"
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 --ntt-slabs 0 --merkle-trees 64
+echo "STAGE_DECOMP_DONE"
+exit
+^@echo "================ STAGE A: RS NTT ONLY + BW DECODE ================"
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 --ntt-slabs 16 --merkle-trees 0
+echo "================ STAGE B: BLAKE2b ONLY + BW DECODE ================"
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 --ntt-slabs 0 --merkle-trees 64
+echo "STAGE_DECOMP_DONE"
+exit
+^@groups: cannot find name for group ID 109
+ _____                             _ 
+|  __ \                           | |
+| |__) |   _ _ __  _ __   ___   __| |
+|  _  / | | | '_ \| '_ \ / _ \ / _` |
+| | \ \ |_| | | | | |_) | (_) | (_| |
+|_|  \_\__,_|_| |_| .__/ \___/ \__,_|
+                  | |                
+                  |_|                
+For detailed documentation and guides, please visit:
+https://docs.runpod.io/
+and https://blog.runpod.io
+
+root@0efcdcd0f9fb:/# echo "================ STAGE A: RS NTT ONLY + BW DECODE ================="
+================ STAGE A: RS NTT ONLY + BW DECODE ================
+root@0efcdcd0f9fb:/# /tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 ---ntt-slabs 16 --merkle-trees 0
+================================================================================
+  FlashProve Exp 1: CUDA Green Contexts Overlap Benchmark (Decode + Prover)
+================================================================================
+GPU            : NVIDIA L4 (sm_89, 58 SMs, 22.0 GB VRAM)
+CUDA Versions  : Driver 13.2 | Runtime 13.2
+Workload A     : Q4_K Decode GEMV, 4500 MB weights (4.72 GB/tok), default loads
+Workload B     : FlashProve RS NTT (16 slabs x 16x2^20) + BLAKE2b Merkle (0 trees x 2^20)
+Kernel Footprint:
+  k_decode_q4k_gemv : 16384 B SMEM/blk,  43 regs/thr
+  k_strided_pass_fp : 36992 B SMEM/blk,  78 regs/thr  (FlashProve RS NTT)
+  k_subtrees_fp     : 32768 B SMEM/blk,  64 regs/thr  (FlashProve BLAKE2b)
+--------------------------------------------------------------------------------
+Isolated Baselines (100% = 58 SMs):
+  Decode (1 tok)    :   18.27 ms/tok  |   54.7 tok/s |  258.3 GB/s sustained
+  Prover (1 unit)   :   38.78 ms      | RS NTT: 38.9 ms (100%) | BLAKE2b: 0.0 ms (0%)
+  Sequential (128 t) :  2377.0 ms      (Decode 2338.3 ms + Prover 38.8 ms)
+--------------------------------------------------------------------------------
+
+Results (128-token turn, 80% causal overlap-eligible U^(t) First Chain):
+Mode                 | SMs D/P   | alpha_dec | eta_prv |  Serve t/s |  Wait (ms) |  Turn (ms) |  GPU-s Sav |      Eff
+---------------------+-----------+-----------+---------+------------+------------+------------+------------+---------
+Sequential           | 58/0      |    1.000x |  1.000x |       54.7 |       38.8 |     2377.0 |       0.0% |   1.000x
+Naive Dual Streams   | shared    |    1.060x |  0.062x |       54.1 |        7.8 |     2374.0 |       0.1% |   1.006x
+GreenCtx 15/85       | 10/48     |    4.554x |  0.785x |       54.0 |        7.8 |     2376.9 |       0.0% |   1.005x
+GreenCtx 25/75       | 16/42     |    3.150x |  0.685x |       54.0 |        7.8 |     2376.9 |       0.0% |   1.003x
+GreenCtx 35/65       | 20/38     |    2.612x |  0.626x |       54.0 |        7.8 |     2376.6 |       0.0% |   1.008x
+GreenCtx 50/50       | 30/28     |    1.873x |  0.530x |       54.1 |        7.8 |     2373.3 |       0.2% |   1.064x
+GreenCtx 25/75+ldcs  | 16/42     |    3.094x |  0.696x |       54.0 |        7.8 |     2376.2 |       0.0% |   1.020x
+================================================================================
+PRE-REGISTERED HYPOTHESIS CHECK (GreenCtx 25/75, SMs 16/42):
+  Predicted : alpha_dec = 1.20x, eta_prv = 0.64x  (Pass gate: alpha <= 1.25x, eta >= 0.55x, Eff >= 1.35x)
+  Measured  : alpha_dec = 3.150x, eta_prv = 0.685x, Eff = 1.003x, Billed GPU-s Saved = 0.0%
+  VERDICT   : [FALSIFIED]
+================================================================================
+root@0efcdcd0f9fb:/# echo "================ STAGE B: BLAKE2b ONLY + BW DECODE ================="
+================ STAGE B: BLAKE2b ONLY + BW DECODE ================
+root@0efcdcd0f9fb:/# /tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128 ---ntt-slabs 0 --merkle-trees 64
+================================================================================
+  FlashProve Exp 1: CUDA Green Contexts Overlap Benchmark (Decode + Prover)
+================================================================================
+GPU            : NVIDIA L4 (sm_89, 58 SMs, 22.0 GB VRAM)
+CUDA Versions  : Driver 13.2 | Runtime 13.2
+Workload A     : Q4_K Decode GEMV, 4500 MB weights (4.72 GB/tok), default loads
+Workload B     : FlashProve RS NTT (0 slabs x 16x2^20) + BLAKE2b Merkle (64 trees x 2^20)
+Kernel Footprint:
+  k_decode_q4k_gemv : 16384 B SMEM/blk,  43 regs/thr
+  k_strided_pass_fp : 36992 B SMEM/blk,  78 regs/thr  (FlashProve RS NTT)
+  k_subtrees_fp     : 32768 B SMEM/blk,  64 regs/thr  (FlashProve BLAKE2b)
+--------------------------------------------------------------------------------
+Isolated Baselines (100% = 58 SMs):
+  Decode (1 tok)    :   18.27 ms/tok  |   54.7 tok/s |  258.3 GB/s sustained
+  Prover (1 unit)   :   30.29 ms      | RS NTT: 0.0 ms (0%) | BLAKE2b: 30.2 ms (100%)
+  Sequential (128 t) :  2368.7 ms      (Decode 2338.4 ms + Prover 30.3 ms)
+--------------------------------------------------------------------------------
+
+Results (128-token turn, 80% causal overlap-eligible U^(t) First Chain):
+Mode                 | SMs D/P   | alpha_dec | eta_prv |  Serve t/s |  Wait (ms) |  Turn (ms) |  GPU-s Sav |      Eff
+---------------------+-----------+-----------+---------+------------+------------+------------+------------+---------
+Sequential           | 58/0      |    1.000x |  1.000x |       54.7 |       30.3 |     2368.7 |       0.0% |   1.000x
+Naive Dual Streams   | shared    |    1.027x |  0.025x |       54.2 |        6.1 |     2369.3 |      -0.0% |   0.999x
+GreenCtx 15/85       | 10/48     |    1.627x |  0.594x |       54.4 |        6.1 |     2360.2 |       0.4% |   1.209x
+GreenCtx 25/75       | 16/42     |    1.309x |  0.539x |       54.5 |        6.1 |     2355.1 |       0.6% |   1.303x
+GreenCtx 35/65       | 20/38     |    1.286x |  0.501x |       54.5 |        6.1 |     2355.3 |       0.6% |   1.279x
+GreenCtx 50/50       | 30/28     |    1.201x |  0.384x |       54.5 |        6.1 |     2355.1 |       0.6% |   1.216x
+GreenCtx 25/75+ldcs  | 16/42     |    1.161x |  0.533x |       54.6 |        6.1 |     2350.8 |       0.8% |   1.394x
+================================================================================
+PRE-REGISTERED HYPOTHESIS CHECK (GreenCtx 25/75, SMs 16/42):
+  Predicted : alpha_dec = 1.20x, eta_prv = 0.64x  (Pass gate: alpha <= 1.25x, eta >= 0.55x, Eff >= 1.35x)
+  Measured  : alpha_dec = 1.309x, eta_prv = 0.539x, Eff = 1.303x, Billed GPU-s Saved = 0.6%
+  VERDICT   : [FALSIFIED]
+================================================================================
+root@0efcdcd0f9fb:/# echo "STAGE_DECOMP_DONE"
+STAGE_DECOMP_DONE
+root@0efcdcd0f9fb:/# exit
+exit
+Connection to ssh.runpod.io closed.
