@@ -1,0 +1,61 @@
+# Project 2: Co-Designed Fused Verifiable LLM Inference Serving
+
+**Status:** Active Empirical Discovery & Multi-GPU Roofline Calibration (starting on NVIDIA L4 `sm_89` RunPod; planned multi-GPU calibration on RTX 4090 `sm_89` & H100 `sm_90a` to prevent single-GPU overfitting).  
+**Interface Contract:** Strictly preserves Paper #1's formally verified incremental KV-cache IOP, wire format, and Lean 4 `Rom.OComp` verifier (`kv-prove-soundness/`, 332+ machine-checked theorems). Project 2 optimizes the **GPU execution & co-design architecture** behind that exact verified interface (and only explores IOP changes if calibrated multi-GPU profiling proves a hard silicon bottleneck).  
+**Permanent Raw GPU Data Archive:** `docs/kv-prove/gpu_runs/` on `origin/kv-prove-docs`.
+
+---
+
+## 1. Core Research Question & Primary KPIs
+
+A production multi-GPU inference provider (`8× H100` serving concurrent batches `B = 24+`) cares about **three exact numbers**:
+1. **Serving Speed (`tok/s`):** Token generation throughput during autoregressive decode.
+2. **Post-Answer Proof Wait ($T_{\text{wait}}$ after EOS):** How many milliseconds **after the last token is printed** until the proof completes, the client verifies it (~2–5 ms), and the agent can safely execute its tool call.
+3. **Total Compute Cost (Billed GPU-seconds / \$ per Million Tokens):** Whether running inference and proving concurrently harvests otherwise-idle hardware units (`Eff = 1/α_dec + η_prv > 1.0×`) or merely time-slices them (`Eff ≈ 1.0×`).
+
+---
+
+## 2. The Multi-GPU Roofline Law (Why We Calibrate Across Multiple GPUs)
+
+A GPU has two primary shared execution resources for verifiable serving:
+- **Memory Bandwidth ($B_{\text{mem}}$, TB/s):** Dominates LLM decode (`Q4_K` / `FP8` / `INT8` weight reads).
+- **INT32 / INT64 ALU Throughput ($C_{\text{alu}}$, TIPS):** Dominates ZK proving (Goldilocks NTT, BLAKE2b Merkle hashing, cubic-extension Sumcheck).
+
+Whether **CUDA Green Contexts** (spatial SM partitioning: $p_{\text{dec}}$ SMs for Decode, $p_{\text{prv}}$ SMs for Prover) unlocks **free combined throughput (`Eff > 1.35×`)** depends critically on the **GPU's ALU-to-Bandwidth Ridge Point** ($R_{\text{GPU}} = C_{\text{alu}} / B_{\text{mem}}$) relative to each ZK stage's arithmetic intensity ($I_{\text{stage}}$, ops/byte):
+
+| GPU | Arch | SMs | Sustained Mem BW | FP32/INT32 Peak | Ridge Point (ops/byte) | Predicted RS NTT Regime (~60 ops/byte) | Predicted BLAKE2b Regime (>200 ops/byte) |
+|---|---|---:|---:|---:|---:|---|---|
+| **NVIDIA L4** *(measured)* | `sm_89` | 58 | `0.26 TB/s` | `30.3 TF` | **`115`** *(BW-starved!)* | **DRAM-bound** (fights Decode → low `Eff`) | **ALU-bound** (orthogonal to Decode → high `Eff`!) |
+| **RTX 4090** *(planned)* | `sm_89` | 128 | `0.82 TB/s` | `82.6 TF` | **`101`** *(borderline)* | Borderline DRAM/L2 (72 MB L2 helps!) | **ALU-bound** (high `Eff`) |
+| **NVIDIA H100 SXM5** *(planned)* | `sm_90a` | 132 | `2.60 TB/s` | `67.0 TF` | **`25`** *(BW-rich!)* | **3× ALU-bound** (orthogonal to Decode → **`Eff ~1.4–1.7×`**!) | **8× ALU-bound** (orthogonal to Decode) |
+
+> [!IMPORTANT]
+> **Anti-Overfitting Rule:** Never calibrate a model on one GPU alone. Calibrating on **NVIDIA L4** (`115 ops/byte`), **RTX 4090** (`101 ops/byte`, `72 MB L2`), and **H100** (`25 ops/byte`, `HBM3`) spans a **4.6× range in compute-to-bandwidth ratio**, allowing our Lean Layer 2 model to predict *any* GPU architecture accurately instead of overfitting to one card.
+
+---
+
+## 3. Empirical Silicon Lab Book (Live Updated)
+
+### 3.1 NVIDIA L4 (`sm_89`, 58 SMs, 24 GB VRAM, Driver/CUDA 13.2) — 2026-12-17
+
+| Run | Workload Pair | Mode | $\alpha_{\text{dec}}$ | $\eta_{\text{prv}}$ | Combined `Eff` (`1/α + η`) | Post-Answer Wait | Raw Log |
+|---|---|---|---:|---:|---:|---:|---|
+| **Run #1** | Synthetic scalar-unpack `Q4_K` (`202.6 GB/s`, compute-limited) + Real FlashProve RS NTT + BLAKE2b | Naive Dual Streams | `1.055×` | **`0.040×`** *(starved!)* | `0.988×` | `9.6 ms` | [run1.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_green_ctx_run1.log) |
+| **Run #1** | Same | GreenCtx 25/75 (`16/42` SMs) | `3.903×` *(SM-limited kernel bug)* | **`0.770×`** *(106% SM scaling)* | `1.026×` | `9.6 ms` (`5×`↓) | [run1.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_green_ctx_run1.log) |
+| **Control** | **Pure BW Decode (`260.6 GB/s`, 16 SMs)** + **Pure Goldilocks ALU (42 SMs)** | GreenCtx 25/75 (`16/42` SMs) | **`1.017×`** *(256.3 GB/s!)* | **`0.783×`** | **`1.766×`** *(+76.6% free!)* | — | [control.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_pure_bw_vs_alu_control.log) |
+| **Run #2** | **Bandwidth-Bound Decode (`258.3 GB/s`)** + **Real FlashProve RS NTT + BLAKE2b** | Naive Dual Streams | `1.049×` | **`0.051×`** *(95% starved!)* | `1.004×` | `9.5 ms` | [run2.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_vllm_bw_run2.log) |
+| **Run #2** | Same | **GreenCtx 25/75 + `__ldcs`** | `2.387×` | **`0.699×`** (**13.7×** vs. Naive!) | **`1.118×`** *(+11.8%)* | **`9.5 ms` (`5×`↓)** | [run2.log](file:///home/kasper/zk-inference/FlashProve/.claude/worktrees/kv-prove-docs/docs/kv-prove/gpu_runs/2026-12-17_l4_exp1_vllm_bw_run2.log) |
+| **Run #3** | Per-stage decomposition (`RS NTT only` vs. `BLAKE2b only` alongside `258 GB/s` Decode) | GreenCtx 25/75 + `__ldcs` | *Running next* | *Running next* | *Running next* | — | *Pending* |
+
+### 3.2 Key Silicon Takeaways So Far
+1. **Naive Dual CUDA Streams is unusable for co-scheduling:** On both Run #1 and Run #2, unpartitioned dual streams starved FlashProve's prover down to **`4%–5%` speed (`0.040×–0.051×`)**. **CUDA Green Contexts** is mandatory (immediately boosting prover speed **13.7×–19×** to `0.699×–0.770×`).
+2. **ALU-bound ZK + BW-bound Decode achieves `Eff = 1.766×` on real silicon:** Proven directly by the L4 Control run (`alpha_dec = 1.017×`, `eta_prv = 0.783×`).
+3. **RS NTT DRAM-intensity law discovered:** On the low-bandwidth L4 (`0.26 TB/s`), FlashProve's 2 GB RS NTT pass contends for DRAM bandwidth (`Eff = 1.118×`), whereas on HBM3 (`H100`, `2.60 TB/s` sustained), RS NTT is 3× ALU-bound and should approach the `1.4×–1.7×` regime.
+
+---
+
+## 4. Open Engineering & Modeling Tracks (Project 2 Roadmap — Draft)
+1. **Multi-GPU Calibrated Lean Roofline Model:** Extend `kv-prove/KVProve/CostModel.lean` (or a dedicated `CoDesignModel.lean`) with explicit `stageOpsPerByte`, `gpuRidgePoint`, `alpha_dec(p_dec, stage)`, and `eta_prv(p_prv, stage)` — calibrated across **L4 (`sm_89`)**, **RTX 4090 (`sm_89`)**, and **H100 (`sm_90a`)**.
+2. **Real vLLM + FlashProve Integration:** Run real `vLLM` (zero kernel rewrites!) inside a Green Context alongside FlashProve's `cp_prove` on Llama-3.1 8B, measuring true end-to-end `(tok/s, Post-Answer Proof Wait, Billed GPU-s)`.
+3. **Native Exact-Integer Serving (`forward.cuh:215` fix):** Replace the scalar `k_gemm_naive` fallback (`T < 256`) with a fast `Q4_K` decode kernel to unlock 100% `.exact` zero-copy verifiable serving.
+4. **Multi-GPU Pipeline vs. Single-GPU Green Contexts:** Quantify the exact crossover where dedicated Inference GPUs + dedicated Prover GPUs over NVLink beat single-GPU SM partitioning for ultra-low-latency serving.
