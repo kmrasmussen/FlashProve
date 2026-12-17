@@ -203,6 +203,37 @@ def tinyGQASettings : Settings :=
 
 def hwTiny : HardwareProfile := { name := "H100 80GB (Tiny, VRAM)", modelWeightGB := 0 }
 def hw8B : HardwareProfile := { name := "H100 80GB (8B, 5GB VRAM)", modelWeightGB := 5 }
+/-- Canonical single-GPU NVIDIA H100 SXM5 profile for Llama-3.1 8B (80 GB HBM3, 3350 GB/s,
+    67.0 TF FP32/INT32, 132 SMs, 5 GB 4-bit weights VRAM-resident). -/
+def hwH100_1x : HardwareProfile := hw8B
+/-- Hardware microarchitecture constants unified with `KVProve/CoDesignModel.lean`. -/
+def h100SMCount : Nat := 132
+def h100PeakGFLOPs : Nat := 67_000
+def l4SMCount : Nat := 58
+def l4PeakGFLOPs : Nat := 30_300
+/-- NVIDIA L4 (`sm_89`, 58 SMs, 24 GB GDDR6 VRAM, 260 GB/s sustained DRAM, 30.3 TF FP32/INT32,
+    PCIe Gen4 x16 32 GB/s) unified with `CoDesignModel.lean`'s `gpuL4`.
+    Per-GPU compute rates scale from H100 SXM5 by the exact FP32/INT32 ratio `30.3 / 67.0 ≈ 0.452`:
+    - `rsOpsPerUsPerGPU`: `328_000 * 303 / 670 ≈ 148_000`
+    - `merkleHashesPerUsPerGPU`: `6_500 * 303 / 670 ≈ 2_940`
+    - `sumcheckOpsPerUsPerGPU`: `305_000 * 303 / 670 ≈ 138_000`
+    - `weightOpenComputeUsPerGB`: `15_000 * 670 / 303 ≈ 33_000` -/
+def hwL4_1x : HardwareProfile :=
+  { name := "1x L4 24GB (8B, 5GB VRAM)"
+    numGPUs := 1
+    vramPerGPU_GB := 24
+    vramGB := 24
+    modelWeightGB := 5
+    pcieBandwidthGBps := 32
+    vramBandwidthGBps := 260
+    hbmGBsPerGPU := 260
+    pcieGBs := 32
+    nvlinkGBsPerGPU := 0
+    barrierLatencyUs := 0
+    rsOpsPerUsPerGPU := 148_000
+    merkleHashesPerUsPerGPU := 2_940
+    sumcheckOpsPerUsPerGPU := 138_000
+    weightOpenComputeUsPerGB := 33_000 }
 def hw70B : HardwareProfile := { name := "H100 80GB (70B, 38GB VRAM)", modelWeightGB := 38 }
 def hw400B : HardwareProfile := { name := "1x H100 80GB (400B, 232GB PCIe)", modelWeightGB := 232 }
 /-- Maverick 400B on a single 80 GB H100 (232 GB weights streamed over PCIe). -/
@@ -2134,5 +2165,237 @@ def evalLongHorizonReblindTable (c q : Nat := 128) : List LongHorizonReblindRow 
         staticWallUs := rStat.rooflineWallUs
         reblindWallUs := rReb.rooflineWallUs
         kvBlowupSavedBps := rStat.zkMaskOverheadBps - rReb.zkMaskOverheadBps }
+
+/-! ## 15. Milestone 4.9 — Reviewer-Proof 2D Sensitivity Sweep (`c × N`) & Unified L4 Silicon Cross-Calibration -/
+
+/-- Exact relative-error predicate in permille (`|pred - meas| / meas ≤ tolPermille / 1000`). -/
+def withinRelPermille (pred meas tolPermille : Nat) : Prop :=
+  (if meas ≤ pred then pred - meas else meas - pred) * 1000 ≤ meas * tolPermille
+
+instance (pred meas tol : Nat) : Decidable (withinRelPermille pred meas tol) := by
+  unfold withinRelPermille
+  infer_instance
+
+/-- One empirical NVIDIA L4 (`sm_89`) silicon cross-calibration anchor comparing `CostModel.lean`
+    (`hwL4_1x`) against real L4 measurements (all values in tenths of their unit, e.g. `1793 = 179.3`). -/
+structure L4SiliconAnchor where
+  anchorLabel : String
+  runRef : String
+  unit : String
+  predictedTenths : Nat
+  measuredTenths : Nat
+  tolPermille : Nat
+  deriving Repr, DecidableEq
+
+/-- Evaluate the 4 NVIDIA L4 (`sm_89`) silicon cross-calibration anchors:
+    1. Run #12b RS-NTT (`179.3 ms`): per-turn `rsEncode` on `Llama-3.1 8B (1×L4, N=10, c=128, M4.8)`.
+    2. Run #12b ALU (`241.6 ms`): single-turn `merkleHash + sumcheck` on `Llama-3.1 8B (1×L4, N=1, c=128, M4.8)`.
+    3. Run #16 Q8_0 Sustained DRAM Bandwidth (`256.7 GB/s`) vs. `hwL4_1x.hbmGBsPerGPU` (`260.0 GB/s`).
+    4. Run #18 Q4_K Sustained DRAM Bandwidth (`262.6 GB/s`) vs. `hwL4_1x.hbmGBsPerGPU` (`260.0 GB/s`). -/
+def evalL4SiliconCrossCalibration : List L4SiliconAnchor :=
+  let sched10 : TurnSchedule :=
+    { turns := 10, chunkSize := 128, concurrentBatch := 1,
+      kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := .everyTurn,
+      proverConfig := ProverConfig.m48FullZK }
+  let sched1 : TurnSchedule :=
+    { sched10 with turns := 1 }
+  let rL4_10 := evalRooflineSessionCfg llama8BSettings hwL4_1x sched10 true
+  let rL4_1 := evalRooflineSessionCfg llama8BSettings hwL4_1x sched1 true
+  -- Per-turn RS-NTT time in tenths of ms: `(sessionTotalUs / 10 turns) / 100 us = sessionTotalUs / 1000`.
+  let rsNttTenthsMs := (rL4_10.rsEncode.totalUs + 500) / 1000
+  -- Single-turn standalone ALU (BLAKE2b Merkle + Sumcheck) in tenths of ms: `totalUs / 100`.
+  let aluTenthsMs := (rL4_1.merkleHash.totalUs + rL4_1.sumcheck.totalUs + 50) / 100
+  let bwTenthsGBs := hwL4_1x.hbmGBsPerGPU * 10
+  [ { anchorLabel := "RS-NTT per-turn (8B c=128)"
+      runRef := "Run #12b"
+      unit := "ms"
+      predictedTenths := rsNttTenthsMs
+      measuredTenths := 1793
+      tolPermille := 100 },
+    { anchorLabel := "ALU [BLAKE2b+SC] (8B c=128)"
+      runRef := "Run #12b"
+      unit := "ms"
+      predictedTenths := aluTenthsMs
+      measuredTenths := 2416
+      tolPermille := 100 },
+    { anchorLabel := "Q8_0 Sustained DRAM BW"
+      runRef := "Run #16"
+      unit := "GB/s"
+      predictedTenths := bwTenthsGBs
+      measuredTenths := 2567
+      tolPermille := 50 },
+    { anchorLabel := "Q4_K Sustained DRAM BW"
+      runRef := "Run #18"
+      unit := "GB/s"
+      predictedTenths := bwTenthsGBs
+      measuredTenths := 2626
+      tolPermille := 50 } ]
+
+/-- Boolean pass check for all 4 NVIDIA L4 silicon cross-calibration anchors. -/
+def l4CrossCalibrationPass : Bool :=
+  evalL4SiliconCrossCalibration.all fun a =>
+    decide (withinRelPermille a.predictedTenths a.measuredTenths a.tolPermille)
+
+/-- Canonical chunk-size grid for Milestone 4.9's 2D Sensitivity Sweep. -/
+def sensitivityChunkGrid : List Nat := [16, 32, 64, 128, 256]
+
+/-- Canonical turn-count grid for Milestone 4.9's 2D Sensitivity Sweep. -/
+def sensitivityTurnGrid : List Nat := [1, 5, 10, 50, 100, 256]
+
+/-- One `(regime, c, N)` cell of Milestone 4.9's 2D Sensitivity Sweep comparing
+    `M4.8` vs. `One-Shot (FP)` vs. `One-Shot (+F2)` vs. `Naive`. -/
+structure SensitivitySweepRow where
+  regimeLabel : String
+  chunkSize : Nat
+  turns : Nat
+  oneShotFPWallUs : Nat
+  oneShotF2WallUs : Nat
+  m48WallUs : Nat
+  naiveWallUs : Nat
+  m48TurnProofBytes : Nat
+  bottleneck : Bottleneck
+  deriving Repr, DecidableEq
+
+/-- Evaluate one `(regime, c, N)` cell of the 2D Sensitivity Sweep (strict every-turn,
+    zero policy relaxation, `q = 128` queries). -/
+def evalSensitivityPoint (regimeLabel : String) (s : Settings) (hw : HardwareProfile)
+    (B N c : Nat) (q : Nat := 128) : SensitivitySweepRow :=
+  let sched : TurnSchedule :=
+    { turns := N, chunkSize := c, concurrentBatch := B,
+      kvLayout := .perTurn, kvOpenMode := .folded, weightOpenMode := .everyTurn }
+  let cfgF2Only : ProverConfig :=
+    { ProverConfig.m3bBaseline with nativeFSingleLimbAndGlobalLogUp := true }
+  let rOneFP := evalRooflineOneShot s hw sched
+  let rOneF2 := evalRooflineOneShotCfg s hw sched cfgF2Only
+  let r48 := evalAblationRow "M4.8" regimeLabel s hw N c B .everyTurn ProverConfig.m48FullZK q
+  { regimeLabel := regimeLabel
+    chunkSize := c
+    turns := N
+    oneShotFPWallUs := rOneFP.totalWallUs
+    oneShotF2WallUs := rOneF2.totalWallUs
+    m48WallUs := r48.rooflineWallUs
+    naiveWallUs := r48.naiveWallUs
+    m48TurnProofBytes := r48.turnProofBytes
+    bottleneck := r48.bottleneck }
+
+/-- Canonical 3 regimes for Milestone 4.9's 2D Sensitivity Sweep:
+    - Row 1: Llama-3.1 8B (`1×H100 B=1`)
+    - Row 5: Maverick 400B (`8×H100 B=24`)
+    - L4 Small-Model: Llama-3.1 8B (`1×L4 B=1`) -/
+def sensitivityRegimes : List (String × Settings × HardwareProfile × Nat) :=
+  [("Row 1: 8B  1xH100 B=1", llama8BSettings, hwH100_1x, 1),
+   ("Row 5: 400B 8xH100 B=24", maverickSettings, maverick400B_8xH100, 24),
+   ("L4 Small: 8B 1xL4 B=1", llama8BSettings, hwL4_1x, 1)]
+
+/-- Evaluate the full 2D Sensitivity Sweep (`3 regimes × 5 chunk sizes × 6 turn counts = 90 cells`). -/
+def evalSensitivitySweep (q : Nat := 128) : List SensitivitySweepRow :=
+  sensitivityRegimes.flatMap fun (label, s, hw, B) =>
+    sensitivityChunkGrid.flatMap fun c =>
+      sensitivityTurnGrid.map fun N =>
+        evalSensitivityPoint label s hw B N c q
+
+/-! ### Milestone 4.9 Machine-Checked Theorems (Zero `sorry`, Standard Axioms Only) -/
+
+/-- **Theorem M4.9-1 (`m49_speedup_monotone_in_N`):** Strict monotonicity of the exact
+    `Naive / M4.8` wall-clock speedup ratio across `N = 10 → 50 → 100 → 256` (at `c = 128`)
+    for Row 1 (`8B 1×H100 B=1`), Row 5 (`400B 8×H100 B=24`), and L4 (`8B 1×L4 B=1`),
+    proved via exact cross-multiplied integer inequalities (`naive(N₁) * m48(N₂) < naive(N₂) * m48(N₁)`). -/
+theorem m49_speedup_monotone_in_N :
+    -- Row 1: Llama-3.1 8B (1xH100 B=1)
+    let r1_10  := evalSensitivityPoint "R1" llama8BSettings hwH100_1x 1 10 128
+    let r1_50  := evalSensitivityPoint "R1" llama8BSettings hwH100_1x 1 50 128
+    let r1_100 := evalSensitivityPoint "R1" llama8BSettings hwH100_1x 1 100 128
+    let r1_256 := evalSensitivityPoint "R1" llama8BSettings hwH100_1x 1 256 128
+    -- Row 5: Maverick 400B (8xH100 B=24)
+    let r5_10  := evalSensitivityPoint "R5" maverickSettings maverick400B_8xH100 24 10 128
+    let r5_50  := evalSensitivityPoint "R5" maverickSettings maverick400B_8xH100 24 50 128
+    let r5_100 := evalSensitivityPoint "R5" maverickSettings maverick400B_8xH100 24 100 128
+    let r5_256 := evalSensitivityPoint "R5" maverickSettings maverick400B_8xH100 24 256 128
+    -- L4 Small-Model: Llama-3.1 8B (1xL4 B=1)
+    let l4_10  := evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 10 128
+    let l4_50  := evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 50 128
+    let l4_100 := evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 100 128
+    let l4_256 := evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 256 128
+    (r1_10.naiveWallUs * r1_50.m48WallUs < r1_50.naiveWallUs * r1_10.m48WallUs ∧
+     r1_50.naiveWallUs * r1_100.m48WallUs < r1_100.naiveWallUs * r1_50.m48WallUs ∧
+     r1_100.naiveWallUs * r1_256.m48WallUs < r1_256.naiveWallUs * r1_100.m48WallUs) ∧
+    (r5_10.naiveWallUs * r5_50.m48WallUs < r5_50.naiveWallUs * r5_10.m48WallUs ∧
+     r5_50.naiveWallUs * r5_100.m48WallUs < r5_100.naiveWallUs * r5_50.m48WallUs ∧
+     r5_100.naiveWallUs * r5_256.m48WallUs < r5_256.naiveWallUs * r5_100.m48WallUs) ∧
+    (l4_10.naiveWallUs * l4_50.m48WallUs < l4_50.naiveWallUs * l4_10.m48WallUs ∧
+     l4_50.naiveWallUs * l4_100.m48WallUs < l4_100.naiveWallUs * l4_50.m48WallUs ∧
+     l4_100.naiveWallUs * l4_256.m48WallUs < l4_256.naiveWallUs * l4_100.m48WallUs) := by
+  decide
+
+/-- **Theorem M4.9-2 (`m49_smallChunk_crossover_c16_vs_c128`):** Small-chunk blinding/padding
+    crossover characterization (`c = 16` vs. `c = 128`):
+    1. With `kvMaskRowsPerBlock = 64`, `c = 16` inflates committed KV rows by `5×` (`80 = 5 * 16`)
+       versus `1.5×` at `c = 128` (`192 * 2 = 3 * 128`).
+    2. Even at the smallest chunk `c = 16`, `M4.8` strictly beats `Naive` by `N = 5` across all
+       3 regimes (Row 1 8B H100, Row 5 400B 8×H100 B=24, L4 8B).
+    3. At `N = 10`, `c = 128` achieves strictly better `M4.8 / One-Shot(FP)` efficiency than
+       `c = 16` across all 3 regimes (`m48(128) / oneFP(128) < m48(16) / oneFP(16)`). -/
+theorem m49_smallChunk_crossover_c16_vs_c128 :
+    let b := BlindingBudget.flashProveDefault
+    -- 1. Blinding-row inflation ratio: 5x at c=16 vs 1.5x at c=128
+    kvCommittedRowsPerTurn 16 .perTurn b = 5 * 16 ∧
+    kvCommittedRowsPerTurn 128 .perTurn b * 2 = 3 * 128 ∧
+    -- 2. By N=5, M4.8 strictly beats Naive even at c=16 on all 3 regimes
+    (evalSensitivityPoint "R1" llama8BSettings hwH100_1x 1 5 16).m48WallUs <
+      (evalSensitivityPoint "R1" llama8BSettings hwH100_1x 1 5 16).naiveWallUs ∧
+    (evalSensitivityPoint "R5" maverickSettings maverick400B_8xH100 24 5 16).m48WallUs <
+      (evalSensitivityPoint "R5" maverickSettings maverick400B_8xH100 24 5 16).naiveWallUs ∧
+    (evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 5 16).m48WallUs <
+      (evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 5 16).naiveWallUs ∧
+    -- 3. At N=10, c=128 has strictly better M4.8/One-Shot(FP) ratio than c=16 on all 3 regimes
+    let r1_16  := evalSensitivityPoint "R1" llama8BSettings hwH100_1x 1 10 16
+    let r1_128 := evalSensitivityPoint "R1" llama8BSettings hwH100_1x 1 10 128
+    let r5_16  := evalSensitivityPoint "R5" maverickSettings maverick400B_8xH100 24 10 16
+    let r5_128 := evalSensitivityPoint "R5" maverickSettings maverick400B_8xH100 24 10 128
+    let l4_16  := evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 10 16
+    let l4_128 := evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 10 128
+    r1_128.m48WallUs * r1_16.oneShotFPWallUs < r1_16.m48WallUs * r1_128.oneShotFPWallUs ∧
+    r5_128.m48WallUs * r5_16.oneShotFPWallUs < r5_16.m48WallUs * r5_128.oneShotFPWallUs ∧
+    l4_128.m48WallUs * l4_16.oneShotFPWallUs < l4_16.m48WallUs * l4_128.oneShotFPWallUs := by
+  decide
+
+/-- **Theorem M4.9-3 (`m49_l4_strictly_slower_than_h100_scaling`):** L4 vs. H100 hardware scaling
+    consistency — `hwL4_1x` (`260 GB/s`, `30.3 TF`, `58 SMs`) has >12× lower DRAM bandwidth and
+    >2× lower compute throughput than `hwH100_1x` (`3350 GB/s`, `67.0 TF`, `132 SMs`), so across
+    `N ∈ {1, 10, 50, 100}` at `c = 128`, `hwL4_1x` wall-clock time is strictly >2× `hwH100_1x`. -/
+theorem m49_l4_strictly_slower_than_h100_scaling :
+    12 * hwL4_1x.hbmGBsPerGPU < hwH100_1x.hbmGBsPerGPU ∧
+    2 * hwL4_1x.rsOpsPerUsPerGPU < hwH100_1x.rsOpsPerUsPerGPU ∧
+    2 * hwL4_1x.merkleHashesPerUsPerGPU < hwH100_1x.merkleHashesPerUsPerGPU ∧
+    2 * hwL4_1x.sumcheckOpsPerUsPerGPU < hwH100_1x.sumcheckOpsPerUsPerGPU ∧
+    2 * (evalSensitivityPoint "H" llama8BSettings hwH100_1x 1 1 128).m48WallUs <
+      (evalSensitivityPoint "L" llama8BSettings hwL4_1x 1 1 128).m48WallUs ∧
+    2 * (evalSensitivityPoint "H" llama8BSettings hwH100_1x 1 10 128).m48WallUs <
+      (evalSensitivityPoint "L" llama8BSettings hwL4_1x 1 10 128).m48WallUs ∧
+    2 * (evalSensitivityPoint "H" llama8BSettings hwH100_1x 1 50 128).m48WallUs <
+      (evalSensitivityPoint "L" llama8BSettings hwL4_1x 1 50 128).m48WallUs ∧
+    2 * (evalSensitivityPoint "H" llama8BSettings hwH100_1x 1 100 128).m48WallUs <
+      (evalSensitivityPoint "L" llama8BSettings hwL4_1x 1 100 128).m48WallUs := by
+  decide
+
+/-- **Theorem M4.9-4 (`m49_l4_silicon_crossCalibration_pass`):** `CostModel.lean`'s `hwL4_1x`
+    Roofline predictions match ALL 4 measured NVIDIA L4 (`sm_89`) silicon anchors
+    (Run #12b RS-NTT `179.3 ms`, Run #12b ALU `241.6 ms`, Run #16 Q8_0 `256.7 GB/s`,
+    Run #18 Q4_K `262.6 GB/s`) within tolerance (`≤ 10%` timing, `≤ 5%` DRAM bandwidth). -/
+theorem m49_l4_silicon_crossCalibration_pass :
+    l4CrossCalibrationPass = true := by
+  decide
+
+/-- **Theorem M4.9-5 (`m49_l4_unified_hardware_params`):** `hwL4_1x` in `CostModel.lean` is
+    parameter-unified with `CoDesignModel.lean`'s `gpuL4` (`24 GB` VRAM, `260 GB/s` sustained
+    DRAM, `58 SMs`, `30.3 TF` FP32/INT32, Llama-3.1 8B 4-bit weights VRAM-resident). -/
+theorem m49_l4_unified_hardware_params :
+    hwL4_1x.numGPUs = 1 ∧
+    hwL4_1x.vramGB = 24 ∧
+    hwL4_1x.hbmGBsPerGPU = 260 ∧
+    l4SMCount = 58 ∧
+    l4PeakGFLOPs = 30_300 ∧
+    hwL4_1x.fitsInVRAM = true := by
+  decide
 
 end KVProve

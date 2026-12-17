@@ -475,6 +475,99 @@ def printLongHorizonReblindTable : IO Unit := do
       padL 12 (fmtPct1 row.kvBlowupSavedBps 10_000))
   IO.println ""
 
+def fmtTenths1 (tenths : Nat) : String :=
+  s!"{tenths / 10}.{tenths % 10}"
+
+def printSensitivitySweepTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "12. REVIEWER-PROOF 2D SENSITIVITY SWEEP (c ∈ {16,32,64,128,256} x N ∈ {1,5,10,50,100,256})"
+  IO.println "    M4.8 vs. One-Shot(FP) vs. One-Shot(+F2) vs. Naive (Strict Every-Turn, q=128)"
+  IO.println "================================================================================"
+  for (label, s, hw, B) in sensitivityRegimes do
+    IO.println s!"  --- {label} ({hw.name}) ---"
+    IO.println ("  " ++ padR 5 "c" ++ padL 5 "N" ++ padL 11 "OneSh(FP)" ++
+      padL 11 "OneSh(+F2)" ++ padL 10 "M4.8(s)" ++ padL 11 "Naive(s)" ++
+      padL 11 "M4.8/FP" ++ padL 11 "M4.8/F2" ++ padL 12 "Naive/M4.8" ++
+      padL 10 "Proof(MB)" ++ padL 11 "Bottleneck")
+    for c in sensitivityChunkGrid do
+      for N in sensitivityTurnGrid do
+        let row := evalSensitivityPoint label s hw B N c 128
+        IO.println ("  " ++ padR 5 s!"{c}" ++
+          padL 5 s!"{N}" ++
+          padL 11 (fmtUsAsSec row.oneShotFPWallUs) ++
+          padL 11 (fmtUsAsSec row.oneShotF2WallUs) ++
+          padL 10 (fmtUsAsSec row.m48WallUs) ++
+          padL 11 (fmtUsAsSec row.naiveWallUs) ++
+          padL 11 (fmtRatio row.m48WallUs row.oneShotFPWallUs) ++
+          padL 11 (fmtRatio row.m48WallUs row.oneShotF2WallUs) ++
+          padL 12 (fmtRatio row.naiveWallUs row.m48WallUs) ++
+          padL 10 (fmtBytesAsMB row.m48TurnProofBytes) ++
+          padL 11 row.bottleneck.label)
+    IO.println ""
+
+def printMultiGPUCrossCalibration : IO Bool := do
+  IO.println "================================================================================"
+  IO.println "13. MULTI-GPU HARDWARE CROSS-CALIBRATION (H100 docs/figures.tsv + NVIDIA L4 Silicon)"
+  IO.println "================================================================================"
+  IO.println "  (a) Unified Hardware Scaling Profile (CostModel.lean <-> CoDesignModel.lean):"
+  IO.println ("  " ++ padR 24 "GPU Profile" ++ padL 7 "SMs" ++ padL 11 "FP32(TF)" ++
+    padL 11 "DRAM(GB/s)" ++ padL 9 "VRAM(GB)" ++ padL 12 "RS(Gops/s)" ++
+    padL 13 "Merkle(GH/s)" ++ padL 12 "SC(Gops/s)")
+  IO.println ("  " ++ padR 24 "NVIDIA H100 SXM5 (1x)" ++
+    padL 7 s!"{h100SMCount}" ++
+    padL 11 (fmtTenths1 (h100PeakGFLOPs / 100)) ++
+    padL 11 s!"{hwH100_1x.hbmGBsPerGPU}" ++
+    padL 9 s!"{hwH100_1x.vramGB}" ++
+    padL 12 s!"{hwH100_1x.rsOpsPerUsPerGPU / 1000}" ++
+    padL 13 (fmtTenths1 (hwH100_1x.merkleHashesPerUsPerGPU / 100)) ++
+    padL 12 s!"{hwH100_1x.sumcheckOpsPerUsPerGPU / 1000}")
+  IO.println ("  " ++ padR 24 "NVIDIA L4 sm_89 (1x)" ++
+    padL 7 s!"{l4SMCount}" ++
+    padL 11 (fmtTenths1 (l4PeakGFLOPs / 100)) ++
+    padL 11 s!"{hwL4_1x.hbmGBsPerGPU}" ++
+    padL 9 s!"{hwL4_1x.vramGB}" ++
+    padL 12 s!"{hwL4_1x.rsOpsPerUsPerGPU / 1000}" ++
+    padL 13 (fmtTenths1 (hwL4_1x.merkleHashesPerUsPerGPU / 100)) ++
+    padL 12 s!"{hwL4_1x.sumcheckOpsPerUsPerGPU / 1000}")
+  IO.println ("  " ++ padR 24 "H100 / L4 Ratio" ++
+    padL 7 (fmtRatio h100SMCount l4SMCount) ++
+    padL 11 (fmtRatio h100PeakGFLOPs l4PeakGFLOPs) ++
+    padL 11 (fmtRatio hwH100_1x.hbmGBsPerGPU hwL4_1x.hbmGBsPerGPU) ++
+    padL 9 (fmtRatio hwH100_1x.vramGB hwL4_1x.vramGB) ++
+    padL 12 (fmtRatio hwH100_1x.rsOpsPerUsPerGPU hwL4_1x.rsOpsPerUsPerGPU) ++
+    padL 13 (fmtRatio hwH100_1x.merkleHashesPerUsPerGPU hwL4_1x.merkleHashesPerUsPerGPU) ++
+    padL 12 (fmtRatio hwH100_1x.sumcheckOpsPerUsPerGPU hwL4_1x.sumcheckOpsPerUsPerGPU))
+  IO.println ""
+  IO.println "  (b) NVIDIA L4 (sm_89) Silicon Cross-Calibration Anchors (Runs #12b, #16, #18):"
+  IO.println ("  " ++ padR 29 "Anchor" ++ padL 10 "Run" ++ padL 12 "Predicted" ++
+    padL 12 "Measured" ++ padL 10 "RelErr" ++ padL 9 "Tol" ++ padL 8 "Status")
+  for a in evalL4SiliconCrossCalibration do
+    let diff := if a.measuredTenths ≤ a.predictedTenths then
+      a.predictedTenths - a.measuredTenths else a.measuredTenths - a.predictedTenths
+    let ok := decide (withinRelPermille a.predictedTenths a.measuredTenths a.tolPermille)
+    IO.println ("  " ++ padR 29 a.anchorLabel ++
+      padL 10 a.runRef ++
+      padL 12 s!"{fmtTenths1 a.predictedTenths} {a.unit}" ++
+      padL 12 s!"{fmtTenths1 a.measuredTenths} {a.unit}" ++
+      padL 10 (fmtPct1 diff a.measuredTenths) ++
+      padL 9 (fmtPct1 a.tolPermille 1000) ++
+      padL 8 (if ok then "PASS" else "FAIL"))
+  let l4Ok := l4CrossCalibrationPass
+  IO.println ""
+  IO.println "  (c) H100 vs. L4 End-to-End M4.8 Scaling Check (Llama-3.1 8B, c=128, B=1, q=128):"
+  IO.println ("  " ++ padR 6 "N" ++ padL 13 "1xH100 M4.8" ++ padL 13 "1xL4 M4.8" ++
+    padL 12 "L4 / H100" ++ padL 18 "1xL4 Naive/M4.8")
+  for N in [1, 10, 50, 100, 256] do
+    let h := evalSensitivityPoint "H100" llama8BSettings hwH100_1x 1 N 128
+    let l := evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 N 128
+    IO.println ("  " ++ padR 6 s!"N={N}" ++
+      padL 13 s!"{fmtUsAsSec h.m48WallUs} s" ++
+      padL 13 s!"{fmtUsAsSec l.m48WallUs} s" ++
+      padL 12 (fmtRatio l.m48WallUs h.m48WallUs) ++
+      padL 18 (fmtRatio l.naiveWallUs l.m48WallUs))
+  IO.println s!"\n  L4 CALIBRATION STATUS : {if l4Ok then "PASS" else "FAIL"}\n"
+  return l4Ok
+
 def runReport : IO UInt32 := do
   let calOk ← runCalibrationCheck
   if !calOk then
@@ -497,6 +590,11 @@ def runReport : IO UInt32 := do
   printFormalAblationTable
   printFiveRegimeScoreboard
   printLongHorizonReblindTable
+  printSensitivitySweepTable
+  let l4Ok ← printMultiGPUCrossCalibration
+  if !l4Ok then
+    IO.println "ERROR: L4 silicon cross-calibration failed!"
+    return 1
   return 0
 
 end KVProveReport
