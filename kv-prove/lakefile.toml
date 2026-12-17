@@ -2,7 +2,7 @@
 # Imports `IntegerModel.Model` directly from `../lean` with zero file duplication.
 name = "kvProve"
 version = "0.1.0"
-defaultTargets = ["KVProve", "kv-prove-test", "kv-cost-report", "kv-m3a-test", "kv-verify-test", "kv-prove-cli"]
+defaultTargets = ["KVProve", "kv-prove-test", "kv-cost-report", "p2-codesign-report", "kv-m3a-test", "kv-verify-test", "kv-prove-cli"]
 
 [leanOptions]
 pp.unicode.fun = true
@@ -29,6 +29,10 @@ root = "KVProve.Main"
 [[lean_exe]]
 name = "kv-cost-report"
 root = "KVProve.CostReport"
+
+[[lean_exe]]
+name = "p2-codesign-report"
+root = "KVProve.CoDesignReport"
 
 [[lean_exe]]
 name = "kv-m3a-test"
