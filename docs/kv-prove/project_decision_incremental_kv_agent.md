@@ -12,6 +12,34 @@
 
 ---
 
+## 1.5 Living Benchmark Scoreboard (Updated With Every New Result)
+
+> [!IMPORTANT]
+> **Update Rule:** This table is the single source of truth for end-to-end protocol performance across all hardware/serving regimes. Update it whenever a new Lean Layer 2 optimization lands or when Milestone 6 produces real H100 silicon measurements.
+>
+> **Apples-to-Apples Discipline:** Every row below compares **One-Shot Post-Hoc**, **Naive Repeated FlashProve**, and **Strict Every-Turn Incremental (`everyTurn`, $m = N$)** on the **exact same hardware and batch size $B$**, with **zero policy relaxation** (full 3-pillar ZK-RS cryptographic finality before every single turn). Optional relaxed-finality modes (like M4.5-1 Barrier Batching) are kept strictly separate below.
+
+### Primary Apples-to-Apples Comparison ($N = 10$ turns, $c = 128$ tokens/turn, $T = 1{,}280$, $q = 128$)
+
+| # | Serving Regime (Model / Hardware / Batch) | Real-World Role | One-Shot (s) *(same HW & $B$)* | Strict Every-Turn Incr. (s) *(M3.2b + M4.5-3)* | Naive Repeated (s) | Incr. / One-Shot | Speedup vs. Naive | Bottleneck | M6 Silicon (s) |
+|---|---|---|---|---:|---:|---:|---:|---|---|
+| **1** | **Llama-3.1 8B**, `1×H100` (VRAM), `B = 1` | Production small-model serving | 5.07 | **5.45** | 26.78 | **1.07×** | **4.92×** | `compute` | *TBD (M6)* |
+| **2** | **Llama-3.1 70B**, `1×H100` (VRAM), `B = 1` | Production mid-size serving | 23.50 | **28.62** | 133.74 | **1.22×** | **4.67×** | `compute` | *TBD (M6)* |
+| **3** | Maverick 400B, `1×H100` (PCIe), `B = 1` | *Pathological single-GPU PCIe baseline* | 61.50 | 526.63 | 568.59 | 8.56× *(fail)* | 1.08× | `pcie` (98.2% weight stream) | *N/A* |
+| **4** | Maverick 400B, `8×H100` (VRAM), `B = 1` | *Unbatched single-user diagnostic* | 1.66 | 5.69 | 11.00 | 3.43× | 1.93× | `compute` (78% weight open) | *TBD (M6)* |
+| **5** | **★ Maverick 400B, `8×H100` (VRAM), `B = 24`** | **Primary production frontier serving** *(multi-tenant continuous batching)* | **1.23** | **1.41** *(1.46 pre-M4.5-3)* | **6.72** | **1.14×** | **4.77×** *(~8× at $N=20$)* | `compute` (weights amortized $24\times$) | *TBD (M6)* |
+
+**Why Row 5 (plus Rows 1–2) is the real-world production scheme:** Real inference providers do not serve a 400B frontier model to 1 user at a time over PCIe (Row 3) or on an idle 8-GPU node (Row 4). Production providers serve **concurrent batches of active users/agents (`B = 24+`) on VRAM-resident multi-GPU nodes (`8× H100`, Row 5)**—and smaller 8B/70B models directly in H100 VRAM (Rows 1–2). In all three real-world production regimes (Rows 1, 2, and 5), **strict every-turn Incremental lands within `1.07×–1.22×` of post-hoc One-Shot** while beating Naive Repeated FlashProve by **`4.67×–4.92×`** at $N = 10$ (and scaling as $\Theta(N)$ as sessions grow longer).
+
+### Separate Optional / Workload-Specific Extensions *(Not Mixed Into Primary Numbers)*
+
+| Extension | Regime / Assumption | Effect (Layer 2 Roofline) | Why Kept Separate |
+|---|---|---|---|
+| **M4.5-4 Shared KV Prefix ($C_{\text{KV}}^{(0)}$)** | Shared 2K system prompt across $S = 100$ sessions | **2.58×** (8B), **2.49×** (70B), **2.42×** (400B `8×H100 B=24`) vs. uncached | Workload-dependent (requires shared prefix across sessions); preserves full 3-pillar ZK + every-turn finality. |
+| **M4.5-1 Event-Driven Barrier Batching (`BarrierBatch`)** | Relaxed finality: $m < N$ irreversible turns ($m = 1$ shown) | `400B 1×H100 B=1`: `526.63 → 60.91 s` (`8.65×`); `400B 8×H100 B=1`: `5.74 → 1.72 s` (`3.34×`); `8B`: `5.45 → 4.77 s` | Relaxes per-turn finality to per-irreversible-barrier finality ($m < N$); useful for single-tenant or bursty workloads, not apples-to-apples with strict every-turn `m = N`. |
+
+---
+
 ## 2. Protocol Requirements & Design
 
 ### Overall Requirements & Trade-Offs
