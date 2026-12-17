@@ -1,0 +1,11 @@
+NVIDIA L4 (sm_89, 58 SMs, 24 GB VRAM, Driver/CUDA 13.2)
+Experiment: Run #7b — 100% Steady-State Real cuBLAS FP16 Decode + FlashProve Goldilocks Ext3 Sumcheck (96 MB working set, inner_rounds=60, 24 background launches = 144 ms > 92 ms decode window)
+
+=== L4 Run #7: Real cuBLAS FP16 Decode + FlashProve Ext3 Sumcheck Green Contexts (SMs=58) ===
+--- Sumcheck Stage: Decode=12 SMs / Prover=46 SMs ---
+  B= 1 | cuBLAS Full=21.64ms | Ext3-SC Full=3.60ms | Conc: dec=30.93ms (a=1.429x) sc=6.81ms (e=0.529x) | Eff=1.228x
+  B=16 | cuBLAS Full=22.87ms | Ext3-SC Full=3.50ms | Conc: dec=26.20ms (a=1.145x) sc=6.09ms (e=0.575x) | Eff=1.448x
+--- Sumcheck Stage: Decode=16 SMs / Prover=42 SMs ---
+  B= 1 | cuBLAS Full=21.68ms | Ext3-SC Full=3.83ms | Conc: dec=24.80ms (a=1.144x) sc=5.96ms (e=0.643x) | Eff=1.518x
+  B=16 | cuBLAS Full=22.87ms | Ext3-SC Full=3.51ms | Conc: dec=24.49ms (a=1.071x) sc=5.93ms (e=0.591x) | Eff=1.525x
+SUMCHECK_RUN7_DONE
