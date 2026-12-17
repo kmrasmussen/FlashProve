@@ -1,0 +1,140 @@
+set -e
+cd /workspace/FlashProve/prover
+# Replace EVERY occurrence of sm_90a / compute_90 with sm_89 / compute_89 in build_sm89.sh
+sed 's/sm_90a/sm_89/g; s/sm_90/sm_89/g; s/compute_90/compute_89/g' build.sh > build_sm89.sh
+chmod +x build_sm89.sh
+echo "=== 1. Compiling & Running FlashProve tree_hash_test on sm_89 ==="
+./build_sm89.sh tree_hash_test 2>&1 | tail -n 8
+./build/tree_hash_test 2>&1 | tail -n 10
+echo "=== 2. Compiling & Running FlashProve attention_sumchecks_test on sm_89 ==="
+./build_sm89.sh attention_sumchecks_test 2>&1 | tail -n 8
+./build/attention_sumchecks_test 2>&1 | tail -n 10
+echo "=== 3. Compiling FlashProve full cp_prove on sm_89 ==="
+./build_sm89.sh cp_prove 2>&1 | tail -n 15
+ls -lh ./build/cp_prove || true
+echo "SM89_FULL_CHECK_DONE"
+exit
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+set -e
+cd /workspace/FlashProve/prover
+# Replace EVERY occurrence of sm_90a / compute_90 with sm_89 / compute_89 in build_sm89.sh
+sed 's/sm_90a/sm_89/g; s/sm_90/sm_89/g; s/compute_90/compute_89/g' build.sh > build_sm89.sh
+chmod +x build_sm89.sh
+echo "=== 1. Compiling & Running FlashProve tree_hash_test on sm_89 ==="
+./build_sm89.sh tree_hash_test 2>&1 | tail -n 8
+./build/tree_hash_test 2>&1 | tail -n 10
+echo "=== 2. Compiling & Running FlashProve attention_sumchecks_test on sm_89 ==="
+./build_sm89.sh attention_sumchecks_test 2>&1 | tail -n 8
+./build/attention_sumchecks_test 2>&1 | tail -n 10
+echo "=== 3. Compiling FlashProve full cp_prove on sm_89 ==="
+./build_sm89.sh cp_prove 2>&1 | tail -n 15
+ls -lh ./build/cp_prove || true
+echo "SM89_FULL_CHECK_DONE"
+exit
+
+-- RUNPOD.IO --
+Enjoy your Pod #3lor7td6zfyzvb ^_^
+
+set -e
+cd /workspace/FlashProve/prover
+# Replace EVERY occurrence of sm_90a / compute_90 with sm_89 / compute_89 in build_sm89.sh
+sed 's/sm_90a/sm_89/g; s/sm_90/sm_89/g; s/compute_90/compute_89/g' build.sh > build_sm89.sh
+chmod +x build_sm89.sh
+echo "=== 1. Compiling & Running FlashProve tree_hash_test on sm_89 ==="
+./build_sm89.sh tree_hash_test 2>&1 | tail -n 8
+./build/tree_hash_test 2>&1 | tail -n 10
+echo "=== 2. Compiling & Running FlashProve attention_sumchecks_test on sm_89 ==="
+./build_sm89.sh attention_sumchecks_test 2>&1 | tail -n 8
+./build/attention_sumchecks_test 2>&1 | tail -n 10
+echo "=== 3. Compiling FlashProve full cp_prove on sm_89 ==="
+./build_sm89.sh cp_prove 2>&1 | tail -n 15
+ls -lh ./build/cp_prove || true
+echo "SM89_FULL_CHECK_DONE"
+exit
+^@set -e
+cd /workspace/FlashProve/prover
+# Replace EVERY occurrence of sm_90a / compute_90 with sm_89 / compute_89 in build_sm89.sh
+sed 's/sm_90a/sm_89/g; s/sm_90/sm_89/g; s/compute_90/compute_89/g' build.sh > build_sm89.sh
+chmod +x build_sm89.sh
+echo "=== 1. Compiling & Running FlashProve tree_hash_test on sm_89 ==="
+./build_sm89.sh tree_hash_test 2>&1 | tail -n 8
+./build/tree_hash_test 2>&1 | tail -n 10
+echo "=== 2. Compiling & Running FlashProve attention_sumchecks_test on sm_89 ==="
+./build_sm89.sh attention_sumchecks_test 2>&1 | tail -n 8
+./build/attention_sumchecks_test 2>&1 | tail -n 10
+echo "=== 3. Compiling FlashProve full cp_prove on sm_89 ==="
+./build_sm89.sh cp_prove 2>&1 | tail -n 15
+ls -lh ./build/cp_prove || true
+echo "SM89_FULL_CHECK_DONE"
+exit
+^@groups: cannot find name for group ID 109
+ _____                             _ 
+|  __ \                           | |
+| |__) |   _ _ __  _ __   ___   __| |
+|  _  / | | | '_ \| '_ \ / _ \ / _` |
+| | \ \ |_| | | | | |_) | (_) | (_| |
+|_|  \_\__,_|_| |_| .__/ \___/ \__,_|
+                  | |                
+                  |_|                
+For detailed documentation and guides, please visit:
+https://docs.runpod.io/
+and https://blog.runpod.io
+
+root@0efcdcd0f9fb:/# set -e
+root@0efcdcd0f9fb:/# cd /workspace/FlashProve/prover
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# # Replace EVERY occurrence of sm__90a / compute_90 with sm_89 / compute_89 in build_sm89.sh
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# sed 's/sm_90a/sm_89/g; s/sm_90/smm_89/g; s/compute_90/compute_89/g' build.sh > build_sm89.sh
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# chmod +x build_sm89.sh
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# echo "=== 1. Compiling & Running  FlashProve tree_hash_test on sm_89 ==="
+=== 1. Compiling & Running FlashProve tree_hash_test on sm_89 ===
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# ./build_sm89.sh tree_hash_test 2>>&1 | tail -n 8
+./common/zeroing_heap.h(90): warning #20011-D: calling a __host__ function("zeroing_heap_give(void *)") from a __host__ __device__ function("operator delete[] ") is not allowed
+
+./common/zeroing_heap.h(93): warning #20011-D: calling a __host__ function("zeroing_heap_give(void *)") from a __host__ __device__ function("operator delete ") is not allowed
+
+./common/zeroing_heap.h(96): warning #20011-D: calling a __host__ function("zeroing_heap_give(void *)") from a __host__ __device__ function("operator delete[] ") is not allowed
+
+Compiled by /usr/local/cuda/bin/nvcc, release 13.2, V13.2.86
+build.sh: the compiler passed the check by value on this machine's GPU (compiler_sample: 324 values are the same on the GPU and on the CPU; the kernel has 80 bytes of local memory per thread)
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# ./build/tree_hash_test 2>&1 | taiil -n 10
+tree_hash_test: 13 vectors, 18 further lengths, two implementations: passes
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# echo "=== 2. Compiling & Running  FlashProve attention_sumchecks_test on sm_89 ==="
+=== 2. Compiling & Running FlashProve attention_sumchecks_test on sm_89 ===
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# ./build_sm89.sh attention_sumcheccks_test 2>&1 | tail -n 8
+                                      ^
+
+./field/lazy_gl64.cuh(438): warning #550-D: variable "o3" was set but never used
+      u32 e0, e1, e2, e3, e4, o0, o1, o2, o3;
+                                          ^
+
+Compiled by /usr/local/cuda/bin/nvcc, release 13.2, V13.2.86
+build.sh: the compiler passed the check by value on this machine's GPU (compiler_sample: 324 values are the same on the GPU and on the CPU; the kernel has 80 bytes of local memory per thread)
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# ./build/attention_sumchecks_test  2>&1 | tail -n 10
+ok: 137 of 137 checks hold, at field 2
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# echo "=== 3. Compiling FlashProvee full cp_prove on sm_89 ==="
+=== 3. Compiling FlashProve full cp_prove on sm_89 ===
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# ./build_sm89.sh cp_prove 2>&1 | ttail -n 15
+
+./common/zeroing_heap.h(81): warning #20011-D: calling a __host__ function("zeroing_heap_give(void *)") from a __host__ __device__ function("operator delete ") is not allowed
+
+./common/zeroing_heap.h(84): warning #20011-D: calling a __host__ function("zeroing_heap_give(void *)") from a __host__ __device__ function("operator delete[] ") is not allowed
+
+./common/zeroing_heap.h(87): warning #20011-D: calling a __host__ function("zeroing_heap_give(void *)") from a __host__ __device__ function("operator delete ") is not allowed
+
+./common/zeroing_heap.h(90): warning #20011-D: calling a __host__ function("zeroing_heap_give(void *)") from a __host__ __device__ function("operator delete[] ") is not allowed
+
+./common/zeroing_heap.h(93): warning #20011-D: calling a __host__ function("zeroing_heap_give(void *)") from a __host__ __device__ function("operator delete ") is not allowed
+
+./common/zeroing_heap.h(96): warning #20011-D: calling a __host__ function("zeroing_heap_give(void *)") from a __host__ __device__ function("operator delete[] ") is not allowed
+
+ptxas error   : Entry function '_Z4k_wsILi4ELi32EEvPKxiiPx' uses too much shared data (0xe700 bytes, 0xc000 max)
+build.sh: cp_prove failed with status 255; not installed: cp_prove. This call has replaced and removed nothing in /workspace/FlashProve/prover/build.
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# ls -lh ./build/cp_prove || true
+ls: cannot access './build/cp_prove': No such file or directory
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# echo "SM89_FULL_CHECK_DONE"
+SM89_FULL_CHECK_DONE
+root@0efcdcd0f9fb:/workspace/FlashProve/prover# exit
+exit
+Connection to ssh.runpod.io closed.
