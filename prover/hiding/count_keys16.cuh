@@ -41,11 +41,30 @@
 // page "C/C++ Language Extensions", "#pragma unroll",
 // https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/cpp-language-extensions.html;
 // the block-stride loop: shown in a listing on the page "Writing SIMT Kernels", cited above.
-__global__ void k_count_keys16(const uint4 *keys, size_t nvb, int bpi, u32 *outAll) {
+__global__ void k_count_keys16(const uint4 *keys, size_t nvb, int bpi, u32 *outAll, u32 key_mask) {
   extern __shared__ u32 bins[];
   const int b = blockIdx.x / bpi, w = blockIdx.x % bpi;
   const uint4 *kb = keys + (size_t)b * nvb;
   u32 *out = outAll + ((size_t)b << 16);
+#ifdef FP_COMPACT_SMEM_96K
+  // 4 passes of 16384 u32 counters = 64 KiB dynamic SMEM (fits sm_89 99 KiB limit, bit-identical)
+  for (u32 part = 0; part < 4; part++) {
+    for (int i = threadIdx.x; i < 16384; i += blockDim.x) bins[i] = 0;
+    __syncthreads();
+    for (size_t i = w * (size_t)blockDim.x + threadIdx.x; i < nvb; i += (size_t)bpi * blockDim.x) {
+      uint4 v = kb[i];
+      u32 x[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+      for (int a = 0; a < 8; a++) {
+        const u32 k = ((x[a >> 1] >> (16 * (a & 1))) & 65535u) & key_mask;
+        if ((k >> 14) == part) atomicAdd(&bins[k & 16383u], 1u);
+      }
+    }
+    __syncthreads();
+    for (int c = threadIdx.x; c < 16384; c += blockDim.x) atomicAdd(&out[part * 16384u + c], bins[c]);
+    __syncthreads();
+  }
+#else
   for (u32 half = 0; half < 2; half++) {
     for (int i = threadIdx.x; i < 32768; i += blockDim.x) bins[i] = 0;
     __syncthreads();
@@ -54,7 +73,7 @@ __global__ void k_count_keys16(const uint4 *keys, size_t nvb, int bpi, u32 *outA
       u32 x[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
       for (int a = 0; a < 8; a++) {
-        const u32 k = (x[a >> 1] >> (16 * (a & 1))) & 65535u;
+        const u32 k = ((x[a >> 1] >> (16 * (a & 1))) & 65535u) & key_mask;
         if (k >> 15 == half) atomicAdd(&bins[k & 32767u], 1u);
       }
     }
@@ -62,15 +81,21 @@ __global__ void k_count_keys16(const uint4 *keys, size_t nvb, int bpi, u32 *outA
     for (int c = threadIdx.x; c < 32768; c += blockDim.x) atomicAdd(&out[half * 32768u + c], bins[c]);
     __syncthreads();
   }
+#endif
 }
 // Launches k_count_keys16(); exits if the launch is rejected. `out`: the kernel's outAll; zero it
-// first. The 131072-byte limit is set at the first call only, for the device then current.
-static inline void count_keys16(const uint4 *keys, size_t nvb, int bpi, int identities, u32 *out, cudaStream_t stream) {
+// first.
+static inline void count_keys16(const uint4 *keys, size_t nvb, int bpi, int identities, u32 *out, cudaStream_t stream, u32 key_mask = 65535u) {
+#ifdef FP_COMPACT_SMEM_96K
+  constexpr int CK16_SMEM = 65536;
+#else
+  constexpr int CK16_SMEM = 131072;
+#endif
   static const bool once = [] {
-    CK_ATTRIBUTE(k_count_keys16, cudaFuncAttributeMaxDynamicSharedMemorySize, 131072);
+    CK_ATTRIBUTE(k_count_keys16, cudaFuncAttributeMaxDynamicSharedMemorySize, CK16_SMEM);
     return true;
   }();
   (void)once;
-  k_count_keys16<<<identities * bpi, 1024, 131072, stream>>>(keys, nvb, bpi, out);
+  k_count_keys16<<<identities * bpi, 1024, CK16_SMEM, stream>>>(keys, nvb, bpi, out, key_mask);
   CK(cudaGetLastError());
 }

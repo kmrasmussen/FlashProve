@@ -1396,9 +1396,14 @@ private:
     // A pitch of 4 words past a multiple of 32: eight rows' words meet no shared-memory bank twice.
     const u32 n = (u32)narrow_.size(), padded = (n + 7) / 8 * 8, pitch = (4 * padded + 127) / 128 * 128 + 16;
     const size_t room = fold_bytes_room(pitch, padded);
-    if (room > (size_t)100 << 10) return false; // (two blocks on a multiprocessor)
+#ifdef FP_COMPACT_SMEM_96K
+    constexpr size_t FOLD_BYTES_MAX_ROOM = (size_t)96 << 10; // fits sm_89 99 KiB dynamic SMEM limit
+#else
+    constexpr size_t FOLD_BYTES_MAX_ROOM = (size_t)100 << 10; // (two blocks on a multiprocessor)
+#endif
+    if (room > FOLD_BYTES_MAX_ROOM) return false;
     static const bool set = [] {
-      ENGINE_CK_ATTRIBUTE(k_fold_combine_bytes, cudaFuncAttributeMaxDynamicSharedMemorySize, 100 << 10);
+      ENGINE_CK_ATTRIBUTE(k_fold_combine_bytes, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)FOLD_BYTES_MAX_ROOM);
       return true;
     }();
     (void)set;

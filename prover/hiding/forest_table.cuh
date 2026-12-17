@@ -478,7 +478,11 @@ struct ForestTable {
     PA(et.Gcb, (((nlo << (kT - 5)) >> 14) + 2) * 1024, 2);
     PA(et.X, 32ull << lmid, 2);
     et.solo = solo;
+#ifdef FP_COMPACT_SMEM_96K
+    CK_ATTRIBUTE(h_idk<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536);
+#else
     CK_ATTRIBUTE(h_idk<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 131072);
+#endif
   }
   // prove() needs this many elements of T at `room`, 256-byte aligned. Level l starts at element
   // nlo (2^l - 1). Nothing there is needed between two calls.
@@ -494,8 +498,13 @@ struct ForestTable {
     const uint4 *kk = (const uint4 *)from;
     u32 *to = cnt + ((size_t)c << kT);
     CK(cudaMemsetAsync(to, 0, (size_t)4 << kT, g_st));
+#ifdef FP_COMPACT_SMEM_96K
+    if (k >= 15)
+      count_keys16(kk, words, g_sms, 1, to, g_st, (1u << k) - 1u);
+#else
     if (k == 16)
       count_keys16(kk, words, g_sms, 1, to, g_st);
+#endif
     else if (k <= 10)
       h_idk<8><<<g_sms * 2, 512, (size_t)32 << k, g_st>>>(kk, words, g_sms * 2, k, to);
     else
