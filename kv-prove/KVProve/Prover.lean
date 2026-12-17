@@ -504,4 +504,214 @@ def proveTurnM32 (s : Settings) (t : Tables) (w : Weights) (pw : ProverZKRSWeigh
             warmKVTables := ps.warmKVTables.push newKVTable }
         (.accepted proof, nextPS)
 
+/-! ## 5. Milestone 4.6 — Live Flagship Prover (`proveTurnM46`) -/
+
+/-- **Milestone 4.6 Live Prover (`proveTurnM46`):**
+    Strict every-turn, full 3-pillar FlashProve ZK-RS security, supporting BOTH dense GQA
+    (`s.experts = 0`) and hidden MoE (`s.experts > 0`):
+    1. Enforces `ps.session.budget.withinBudget`, `chunkConditionsHold`,
+       `matrixInSignedGoldilocksRange`, receipt MAC, and output policy — returning
+       `(.refusedEmpty, ps)` (`0` bytes, `refusedHandsOutNoProofM46`) on any refusal.
+    2. Packs ALL Turn-`t` intermediate activations & hidden MoE routing tensors into ONE
+       per-turn rate-`1/4` ZK-RS `TraceCommitment` (`C_trace^(t)`), `0` clear activation bytes.
+    3. Batches ALL `L` layers' masked Sumchecks via Fiat–Shamir RLC into **ONE** `dimVars s.width`-round
+       `CrossLayerBatchProof` (`proveCrossLayerBatch`) — exact `L×` reduction in layer Sumcheck
+       rounds & `8× H100` NVLink sync barriers.
+    4. Collapses ALL turn-level & per-layer Trace PCS slice openings into **ONE** single
+       cross-layer RLC-folded `TraceOpeningProof` (`proveTraceOpening`) against `C_trace^(t)`
+       (opening `q ≤ r` columns once per turn instead of `O(L)` times). -/
+def proveTurnM46 (s : Settings) (t : Tables) (w : Weights) (pw : ProverZKRSWeights)
+    (ps : ProverStateM32) (turn : Turn) (spans : Array PolicySpan)
+    (receipt? : Option InputReceipt) (macKey : ByteArray)
+    (numQueries : Nat := 8) : TurnVerdictM46 × ProverStateM32 :=
+  let st := ps.session
+  -- Hard Budget Gate (enforces `withinBudget` + `refusedHandsOutNoProofM46`)
+  if !st.budget.withinBudget then
+    (.refusedEmpty, ps)
+  else
+    let tokens := turn.tokens
+    let m := tokens.size
+    let receiptOk : Bool :=
+      match receipt? with
+      | none => true
+      | some rcpt =>
+        rcpt.turnIndex == st.turnsVerified &&
+        verifyReceipt (verifyReceiptMAC macKey) rcpt turn.externalInput
+    if !(wellFormed s t w && pw.commitment.matchesSettings s &&
+         pw.commitment.root == st.weightRoot &&
+         0 < turn.externalInput.size &&
+         st.totalTokens + m ≤ s.positions &&
+         (tokens.all fun tok => tok < s.vocabulary) &&
+         isValidPartition spans.toList turn.modelOutput.size && receiptOk) then
+      (.refusedEmpty, ps)
+    else
+      -- 1. Execute exact integer model chunk (supports BOTH dense GQA and hidden MoE!)
+      let embNew := tokens.map fun tok => w.embedding.entry tok
+      let (chunkLayers, newBlocks) := firstLayersChunk s t w ps.kv embNew s.layers
+      let lastNew := streamAbove embNew chunkLayers
+      let chunkFinalNorm := lastNew.map fun row => rmsNorm s.finalBits s.finalShift s.finalEps row
+      let logits := chunkFinalNorm.map fun nm => product nm.out w.head s.vocabulary
+      let choices := logits.map fun lam => firstArgmax (fun v => lam.entry v) s.vocabulary
+      let chunkOk := chunkConditionsHold s chunkLayers chunkFinalNorm m
+      let rangeSafe := matrixInSignedGoldilocksRange embNew && matrixInSignedGoldilocksRange logits
+      let policyOk := spans.toList.all (spanMatchesProvedLogits s.vocabulary logits turn)
+      if !(chunkOk && rangeSafe && policyOk) then
+        (.refusedEmpty, ps)
+      else
+        -- 2. Pack ALL Turn-t intermediate activations into ONE ZK-RS `TraceTableBuilder`
+        let turnSeed := blake2bHash "KVProve/Turn46"
+          (ps.baseSeed ++ u64ToLEBytes st.turnsVerified.toUInt64)
+        let tb0 := TraceTableBuilder.init (traceMessageWidth s)
+        let (tb1, embSlice) := tb0.addMatrix .embedded 0 embNew s.width
+        let (tb2, layerLayouts) := Id.run do
+          let mut tb := tb1
+          let mut layouts : Array LayerTraceLayout := #[]
+          for l in List.range s.layers do
+            let (tb', layL) := packLayerTrace s l (chunkLayers.entry l) tb
+            tb := tb'
+            layouts := layouts.push layL
+          return (tb, layouts)
+        let finalNormQuots := chunkFinalNorm.map fun nm => nm.quotient
+        let finalNormOuts := chunkFinalNorm.map fun nm => nm.out
+        let (tb3, fnInSlice) := tb2.addMatrix .attnNormIn s.layers lastNew s.width
+        let (tb4, fnQuotSlice) := tb3.addMatrix .attnNormIn s.layers finalNormQuots s.width
+        let (tb5, fnOutSlice) := tb4.addMatrix .finalNormOut s.layers finalNormOuts s.width
+        let (tb6, logitsSlice) := tb5.addMatrix .logits s.layers logits s.vocabulary
+        let (tb7, turnMaskSlice) := tb6.addIntVec .sumcheckMaskPoly s.layers #[0]
+        -- Commit `C_trace^(t)` (single per-turn rate-1/4 ZK-RS commitment)
+        let (traceCommit, pt) :=
+          commitTrace st.turnsVerified m numQueries tb7 (blake2bHash "KVProve/TrSeed46" turnSeed)
+        -- 3. Commit new ZK-RS KV block `C_KV^(t)` with repeated-opening mask budget
+        let (newKVCommit, newKVTable) :=
+          commitZKRSKVBlock newBlocks s.keyValueWidth st.budget.kvBlockMaskBudget
+            (blake2bHash "KVProve/KVSeed46" turnSeed)
+        -- 4. Initialize Fiat–Shamir transcript chained from `st.transcriptSeal`
+        let tr0 := (Transcript.init "KVProve.FullTurn.M46.v1")
+          |>.absorbBytes "session.weightRoot" pw.commitment.root
+          |>.absorbBytes "session.prevSeal" st.transcriptSeal
+          |>.absorbBytes "turn.traceRoot" traceCommit.zkrsCommit.merkleRoot
+          |>.absorbBytes "turn.newKVRoot" newKVCommit.merkleRoot
+          |>.absorbBytes "turn.tokens" (natArrayToBytes tokens)
+          |>.absorbBytes "turn.choices" (natArrayToBytes choices)
+        -- 5. Prove ZK-RS embedding openings against `pw.embTable`
+        let embCwW := pw.commitment.embCommit.encoding.codewordWidth
+        let (embOpenings, tr1) := Id.run do
+          let mut ops : Array ZKRSColOpening := #[]
+          let mut tr := tr0
+          for _ in List.range m do
+            let (qIdxs, tr') := deriveZKRSQueryCols tr embCwW numQueries
+            ops := ops.push (pw.embTable.openCols qIdxs)
+            tr := tr'
+          return (ops, tr)
+        -- 6. Collect per-layer witnesses, weight-slot bindings, and folded past-KV openings
+        let kvColVars := dimVars s.keyValueWidth
+        let (layerSummaries, layerWitnesses, tr2) := Id.run do
+          let mut summaries : Array LayerSummaryM46 := #[]
+          let mut witnesses : Array LayerSumcheckWitness := #[]
+          let mut tr := tr1
+          for l in List.range s.layers do
+            let layout := layerLayouts.getD l default
+            let isMix := s.isMixture l
+            let qkvWRoot := layerWeightSlotDigest pw.commitment l "qkv"
+            let ffnWRoot := layerWeightSlotDigest pw.commitment l (if isMix then "moe.router" else "dense.gu")
+            let trA := tr
+              |>.absorbBytes "m46.qkvWRoot" qkvWRoot
+              |>.absorbBytes "m46.ffnWRoot" ffnWRoot
+            let (rhoL, trB) := trA.challengeE "m46.rhoLayer"
+            let (rColQKV, trC) := challengeVecE trB "m46.rColQKV" (dimVars s.queryWidth)
+            let ffnColDim := if isMix && 0 < s.experts then max 1 s.experts else max 1 s.hidden
+            let (rColFFN, trD) := challengeVecE trC "m46.rColFFN" (dimVars ffnColDim)
+            let (betaMix, trE) := trD.challengeE "m46.betaMix"
+            let lw := w.perLayer.entry l
+            let lay := chunkLayers.entry l
+            let wit := buildLayerSumcheckWitnessM46 s l lw lay rhoL rColQKV rColFFN betaMix
+            let claim : LayerSumcheckClaim :=
+              { layerIdx := l, claimedSum := innerProdE wit.a wit.b }
+            let (rKV, trF) := challengeVecE trE "m46.rKV" kvColVars
+            let pastRowIdxs := ps.warmKVTables.map fun blk =>
+              min (l * 2) (blk.commitment.numRealRows - 1)
+            let (pastKVOpen, _, trG) :=
+              proveZKRSFoldedKVOpening trF ps.warmKVTables pastRowIdxs rKV numQueries
+            let summary : LayerSummaryM46 :=
+              { layerIdx := l
+                isMixture := isMix
+                attnNormInSlice := layout.attnNormIn
+                attnNormOutSlice := layout.attnNormOut
+                qSlice := layout.qSlice
+                kSlice := layout.kSlice
+                vSlice := layout.vSlice
+                attnOutSlice := layout.attnOutSlice
+                ffnNormOutSlice := layout.ffnNormOut
+                layerOutSlice := layout.layerOutSlice
+                moeSelectorSlice := if isMix then some layout.moeSelectorMask else none
+                layerClaim := claim
+                pastKVOpening := pastKVOpen }
+            summaries := summaries.push summary
+            witnesses := witnesses.push wit
+            tr := trG
+          return (summaries, witnesses, tr)
+        -- 7. Prove SINGLE Cross-Layer Batched Masked Sumcheck across ALL `L` layers (`L×` win!)
+        let vLayer := dimVars s.width
+        let sharedMask := deriveSumcheckMaskPoly (blake2bHash "KVProve/CLBMsk46" turnSeed) vLayer
+        let (crossLayerSC, _, _, tr3) :=
+          proveCrossLayerBatch tr2 vLayer layerWitnesses sharedMask turnMaskSlice
+        -- 8. Prove Hidden `W_head` MatMul Sumcheck + Masked Policy Sumcheck
+        let headWRoot := layerWeightSlotDigest pw.commitment s.layers "head"
+        let (headSC, tr4) :=
+          proveHiddenMaskedMatMul tr3 headWRoot (matrixToE finalNormOuts) w.head
+            s.width s.vocabulary turnMaskSlice (blake2bHash "KVProve/Head46" turnSeed)
+        let (rhoPol, tr5) := tr4.challengeE "turn46.policy.rho"
+        let vPol := dimVars m
+        let paddedM := dimPadded m
+        let powVec : Array E := Array.ofFn (n := paddedM) fun ⟨i, _⟩ =>
+          if i < m then powE rhoPol i else zeroE
+        let choiceVec : Array E := Array.ofFn (n := paddedM) fun ⟨i, _⟩ =>
+          if i < m then natToE (choices.getD i 0 + 1) else zeroE
+        let polMask := deriveSumcheckMaskPoly (blake2bHash "KVProve/Pol46" turnSeed) vPol
+        let (policySC, _, _, tr6) :=
+          proveMaskedSumcheck tr5 powVec choiceVec polMask turnMaskSlice
+        -- 9. Prove SINGLE Batched Cross-Layer Trace PCS Opening against `C_trace^(t)` (1 opening!)
+        let msgVars := dimVars traceCommit.zkrsCommit.encoding.messageWidth
+        let (rBatch, tr7) := challengeVecE tr6 "turn46.batchTrace.r" msgVars
+        let allSlices :=
+          collectAllTurnSlicesM46 embSlice fnInSlice fnQuotSlice fnOutSlice logitsSlice
+            layerSummaries
+        let (batchedTraceOpen, tr8) := proveTraceOpening tr7 pt allSlices rBatch numQueries
+        let sealVal := tr8.seal
+        let proof : BatchedTurnProofM46 :=
+          { turnIndex := st.turnsVerified
+            pastLen := st.totalTokens
+            chunkLen := m
+            publicTokens := tokens
+            publicChoices := choices
+            traceCommit := traceCommit
+            newKVCommit := newKVCommit
+            embeddedSlice := embSlice
+            embOpenings := embOpenings
+            layerSummaries := layerSummaries
+            crossLayerSumcheck := crossLayerSC
+            finalNormInSlice := fnInSlice
+            finalNormQuotSlice := fnQuotSlice
+            finalNormOutSlice := fnOutSlice
+            logitsSlice := logitsSlice
+            headSumcheck := headSC
+            policySumcheck := policySC
+            batchedTraceOpening := batchedTraceOpen
+            turnSeal := sealVal }
+        let newKVBlock : KVCache := { len := m, layers := newBlocks, pastOk := chunkOk }
+        let nextKV := KVCache.append ps.kv newKVBlock chunkOk
+        let nextSession : SessionStateM32 :=
+          { st with
+            turnsVerified := st.turnsVerified + 1
+            totalTokens := st.totalTokens + m
+            kvCommits := st.kvCommits.push newKVCommit
+            transcriptSeal := sealVal
+            budget := st.budget.consumeTurn }
+        let nextPS : ProverStateM32 :=
+          { ps with
+            session := nextSession
+            kv := nextKV
+            warmKVTables := ps.warmKVTables.push newKVTable }
+        (.accepted proof, nextPS)
+
 end KVProve

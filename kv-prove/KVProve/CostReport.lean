@@ -370,19 +370,20 @@ def printFormalAblationTable : IO Unit := do
   IO.println "9. FORMAL ABLATION TABLE (Layer 1 Attribution + Layer 2 Roofline Interactions)"
   IO.println "================================================================================"
   IO.println "  (a) Step-by-Step Optimization Ladder (Llama-3.1 8B, N=10, c=128, 1xH100 B=1, q=128):"
-  IO.println ("  " ++ padR 28 "Optimization Step" ++ padL 7 "Roots" ++ padL 6 "Leaf" ++
-    padL 5 "MM" ++ padL 12 "KVOpen(MB)" ++ padL 13 "ClearAct(MB)" ++
-    padL 9 "ActRed" ++ padL 11 "Wall(s)" ++ padL 9 "Speedup" ++ padL 11 "Bottleneck")
+  IO.println ("  " ++ padR 29 "Optimization Step" ++ padL 6 "Roots" ++ padL 5 "Leaf" ++
+    padL 4 "MM" ++ padL 7 "Rounds" ++ padL 9 "Barriers" ++ padL 10 "Turn(MB)" ++
+    padL 11 "Clear(MB)" ++ padL 9 "Wall(s)" ++ padL 9 "Speedup" ++ padL 11 "Bottleneck")
   for (label, cfg) in ablationLadderSteps do
     let r := evalAblationRow label "Llama-3.1 8B" llama8BSettings hw8B 10 128 1 .everyTurn cfg 128
-    IO.println ("  " ++ padR 28 r.stepLabel ++
-      padL 7 s!"{r.activeKVRoots}" ++
-      padL 6 s!"{r.kvLeafBytes}B" ++
-      padL 5 s!"{r.matmulsPerLayer}" ++
-      padL 12 (fmtBytesAsMB r.kvOpenBytes) ++
-      padL 13 (fmtBytesAsMB r.clearActBytes) ++
-      padL 9 (fmtActReduction r.actReductionX) ++
-      padL 11 (fmtUsAsSec r.rooflineWallUs) ++
+    IO.println ("  " ++ padR 29 r.stepLabel ++
+      padL 6 s!"{r.activeKVRoots}" ++
+      padL 5 s!"{r.kvLeafBytes}B" ++
+      padL 4 s!"{r.matmulsPerLayer}" ++
+      padL 7 s!"{r.sumcheckRoundsPerTurn}" ++
+      padL 9 s!"{r.nvlinkBarriers}" ++
+      padL 10 (fmtBytesAsMB r.turnProofBytes) ++
+      padL 11 (fmtBytesAsMB r.clearActBytes) ++
+      padL 9 (fmtUsAsSec r.rooflineWallUs) ++
       padL 9 (fmtRatio r.naiveWallUs r.rooflineWallUs) ++
       padL 11 r.bottleneck.label)
   IO.println ""
@@ -420,6 +421,26 @@ def printFormalAblationTable : IO Unit := do
       padL 11 r.bottleneck.label)
   IO.println ""
 
+def printFiveRegimeScoreboard : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "10. APPLES-TO-APPLES 5-REGIME SCOREBOARD (One-Shot vs. M3.2b vs. M4.6 vs. Naive)"
+  IO.println "    Strict Every-Turn (Zero Policy Relaxation), N=10, c=128, q=128"
+  IO.println "================================================================================"
+  IO.println ("  " ++ padR 28 "Regime" ++ padL 11 "OneShot(s)" ++ padL 10 "M3.2b(s)" ++
+    padL 10 "M4.6(s)" ++ padL 10 "Naive(s)" ++ padL 12 "M4.6/OneSh" ++
+    padL 12 "Naive/M4.6" ++ padL 13 "Proof(MB)" ++ padL 12 "Barriers")
+  for row in evalFiveRegimeScoreboard 10 128 128 do
+    IO.println ("  " ++ padR 28 row.regimeLabel ++
+      padL 11 (fmtUsAsSec row.oneShotWallUs) ++
+      padL 10 (fmtUsAsSec row.m32WallUs) ++
+      padL 10 (fmtUsAsSec row.m46WallUs) ++
+      padL 10 (fmtUsAsSec row.naiveWallUs) ++
+      padL 12 (fmtRatio row.m46WallUs row.oneShotWallUs) ++
+      padL 12 (fmtRatio row.naiveWallUs row.m46WallUs) ++
+      padL 13 s!"{fmtBytesAsMB row.m32TurnProofBytes}->{fmtBytesAsMB row.m46TurnProofBytes}" ++
+      padL 12 s!"{row.m32Barriers}->{row.m46Barriers}")
+  IO.println ""
+
 def runReport : IO UInt32 := do
   let calOk ← runCalibrationCheck
   if !calOk then
@@ -440,6 +461,7 @@ def runReport : IO UInt32 := do
   printLockedBaselineTable
   printRooflineClusterTable
   printFormalAblationTable
+  printFiveRegimeScoreboard
   return 0
 
 end KVProveReport

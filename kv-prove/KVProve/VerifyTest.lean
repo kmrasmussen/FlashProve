@@ -53,6 +53,24 @@ open KVProve
 #print axioms KVProve.commitTrace_soundness_distance_ge_two
 #print axioms KVProve.commitZKRSKVBlock_hides_session
 #print axioms KVProve.commitZKRSKVBlock_soundness_distance_ge_two
+-- Milestone 4.6 Extrinsic Cost, Roofline & Asymptotics Axioms
+#print axioms KVProve.proveTurnM46_refusedHandsOutNoProof
+#print axioms KVProve.proveTurnM46_zero_clear_activations
+#print axioms KVProve.proveTurnM46_refused_when_budget_exhausted
+#print axioms KVProve.verifyTurnM46_rejects_refusedEmpty
+#print axioms KVProve.verifyTurnM46_rejects_exhausted_budget
+#print axioms KVProve.exec_m46_sumcheckRounds_strict_lt_m32
+#print axioms KVProve.exec_m46_traceOpenings_strict_lt_m32
+#print axioms KVProve.exec_m46_proofBytes_le_costModel_lt_m32
+#print axioms KVProve.prod_m46_turnProofBytes_strict_lt_m32
+#print axioms KVProve.roofline_m46_strict_lt_m32_8xH100_B24
+#print axioms KVProve.roofline_m46_strict_lt_m32_8B
+#print axioms KVProve.roofline_m46_strict_lt_m32_70B
+#print axioms KVProve.roofline_m46_nvlinkBarriers_div_L
+#print axioms KVProve.m46_sumcheckRounds_asymptotic_depth_L
+#print axioms KVProve.m46_nvlinkBarriers_asymptotic_depth_L
+#print axioms KVProve.m46_batchedTracePCS_depth_asymptotic
+#print axioms KVProve.exec_proveTurnM46_asymptotic_composition
 
 namespace KVProveVerifyTest
 
@@ -818,9 +836,207 @@ def runM32Tests : IO UInt32 := do
   IO.println "\nALL MILESTONE 3b + 3.1b + 3.2b TESTS PASSED (Dense GQA + Hidden MoE + Refusal Discipline + 11/11 Adversarial Rejections)!"
   return 0
 
+/-! ## 6. Milestone 4.6 Flagship End-to-End Live Test Suite (Dense GQA + Hidden MoE + Attack 12) -/
+
+def runM46Tests : IO UInt32 := do
+  IO.println "\n================================================================================"
+  IO.println "MILESTONE 4.6: FLAGSHIP END-TO-END LIVE TEST (Cross-Layer Batched SC + Trace PCS)"
+  IO.println "================================================================================"
+  let s := mkSettings
+  let tables := mkTables 16 4
+  let weights := mkWeights s
+  let macKey : ByteArray := blake2bHash "KVProve/TestKey" "m46-test-mac-key".toUTF8
+  let extInputs : Array (Array Nat) := #[#[1, 2], #[3, 4], #[5, 6]]
+  let mut genKV := KVCache.empty s.layers
+  let mut honestTurns : Array Turn := #[]
+  for idx in List.range extInputs.size do
+    match generateGreedyTurn s tables weights genKV extInputs[idx]! 2 with
+    | none =>
+      IO.println s!"FAIL: generateGreedyTurn (Dense M4.6) failed on turn {idx + 1}"
+      return 1
+    | some (turn, nextKV) =>
+      honestTurns := honestTurns.push turn
+      genKV := nextKV
+  let (wcD, pwD) := commitZKRSWeights s weights 24
+
+  -- [6a] Dense GQA: Live Side-by-Side M3.2b (Before) vs. M4.6 (After)
+  IO.println "\n[6a] Dense GQA (L=2, d=8): Live M3.2b (Before) vs. M4.6 (After)"
+  let mut ps32D := ProverStateM32.init s wcD 4 4
+  let mut st32D := SessionStateM32.init wcD.root 4 4
+  let mut ps46D := ProverStateM32.init s wcD 4 4
+  let mut st46D := SessionStateM32.init wcD.root 4 4
+  let mut savedM46Proof : BatchedTurnProofM46 := default
+  let mut savedM46StBefore : SessionStateM32 := st46D
+  let mut savedM46Turn : Turn := default
+  let mut savedM46Spans : Array PolicySpan := #[]
+  for idx in List.range honestTurns.size do
+    let turn := honestTurns[idx]!
+    let spans : Array PolicySpan := (PolicySpan.allExact turn.modelOutput.size).toArray
+    let (v32, ps32Next) := proveTurnM32 s tables weights pwD ps32D turn spans none macKey 4
+    let (v46, ps46Next) := proveTurnM46 s tables weights pwD ps46D turn spans none macKey 4
+    match v32, v46 with
+    | .accepted p32, .accepted p46 =>
+      let (ok32, st32Next) := verifyTurnM32 s wcD st32D turn spans none macKey 4 v32
+      let (ok46, st46Next) := verifyTurnM46 s wcD st46D turn spans none macKey 4 v46
+      if !ok32 || !ok46 then
+        IO.println s!"FAIL: Dense M4.6/M3.2b verification failed on Turn {idx + 1} (ok32={ok32}, ok46={ok46})"
+        return 1
+      let b32 := succinctTurnProofFullBytes p32
+      let b46 := batchedTurnProofM46Bytes p46
+      let r32 := m32LayerSumcheckRounds p32
+      let r46 := m46LayerSumcheckRounds p46
+      let t32 := m32TurnTraceOpeningCount p32
+      let t46 := m46TurnTraceOpeningCount p46
+      if !(b46 < b32 && r46 < r32 && t46 < t32 && m46TurnExplicitActivationBytes p46 == 0) then
+        IO.println s!"FAIL: M4.6 Dense did not strictly dominate M3.2b on Turn {idx + 1}"
+        return 1
+      if idx == 1 then
+        savedM46Proof := p46
+        savedM46StBefore := st46D
+        savedM46Turn := turn
+        savedM46Spans := spans
+      IO.println s!"  Dense T{idx + 1}: accept={ok46} | bytes: {b32} -> {b46} B | layerSC rounds: {r32} -> {r46} | traceOpenings: {t32} -> {t46} | clearAct={m46TurnExplicitActivationBytes p46} B -> PASS"
+      ps32D := ps32Next
+      st32D := st32Next
+      ps46D := ps46Next
+      st46D := st46Next
+    | _, _ =>
+      IO.println s!"FAIL: Unexpected refusal on honest Dense Turn {idx + 1}"
+      return 1
+
+  -- [6b] Hidden MoE: Live Side-by-Side M3.2b (Before) vs. M4.6 (After)
+  IO.println "\n[6b] Hidden MoE (L=2, experts=2): Live M3.2b (Before) vs. M4.6 (After)"
+  let sMoE : Settings := { s with experts := 2, expertHidden := 8 }
+  let mkMoELw (l seed : Nat) : LayerWeights :=
+    let isMix := sMoE.isMixture l
+    let shH := if isMix then sMoE.expertHidden else sMoE.hidden
+    { query := mkMatrix sMoE.width sMoE.queryWidth (seed + 10)
+      key := mkMatrix sMoE.width sMoE.keyValueWidth (seed + 20)
+      value := mkMatrix sMoE.width sMoE.keyValueWidth (seed + 30)
+      output := mkMatrix sMoE.queryWidth sMoE.width (seed + 40)
+      shared := mkGatedWeights sMoE.width shH (seed + 50)
+      router := if isMix then mkMatrix sMoE.width sMoE.experts (seed + 60) else #[]
+      routed := if isMix then
+          tabulate sMoE.experts fun e =>
+            mkGatedWeights sMoE.width sMoE.expertHidden (seed + 70 + e * 10)
+        else #[] }
+  let weightsMoE : Weights :=
+    { embedding := mkMatrix sMoE.vocabulary sMoE.width 1
+      perLayer := tabulate sMoE.layers fun l => mkMoELw l (100 * (l + 1))
+      head := mkMatrix sMoE.width sMoE.vocabulary 999 }
+  let mut genKVMoE := KVCache.empty sMoE.layers
+  let mut moeTurns : Array Turn := #[]
+  for idx in List.range 2 do
+    match generateGreedyTurn sMoE tables weightsMoE genKVMoE extInputs[idx]! 2 with
+    | none =>
+      IO.println s!"FAIL: generateGreedyTurn (MoE M4.6) failed on turn {idx + 1}"
+      return 1
+    | some (turn, nextKV) =>
+      moeTurns := moeTurns.push turn
+      genKVMoE := nextKV
+  let (wcM, pwM) := commitZKRSWeights sMoE weightsMoE 24
+  let mut ps32M := ProverStateM32.init sMoE wcM 4 4
+  let mut st32M := SessionStateM32.init wcM.root 4 4
+  let mut ps46M := ProverStateM32.init sMoE wcM 4 4
+  let mut st46M := SessionStateM32.init wcM.root 4 4
+  for idx in List.range moeTurns.size do
+    let turn := moeTurns[idx]!
+    let spans : Array PolicySpan := (PolicySpan.allExact turn.modelOutput.size).toArray
+    let (v32, ps32Next) := proveTurnM32 sMoE tables weightsMoE pwM ps32M turn spans none macKey 4
+    let (v46, ps46Next) := proveTurnM46 sMoE tables weightsMoE pwM ps46M turn spans none macKey 4
+    match v32, v46 with
+    | .accepted p32, .accepted p46 =>
+      let (ok32, st32Next) := verifyTurnM32 sMoE wcM st32M turn spans none macKey 4 v32
+      let (ok46, st46Next) := verifyTurnM46 sMoE wcM st46M turn spans none macKey 4 v46
+      let ls1 := p46.layerSummaries.getD 1 default
+      if !ok32 || !ok46 || !ls1.isMixture || ls1.moeSelectorSlice.isNone then
+        IO.println s!"FAIL: MoE M4.6 verification failed on Turn {idx + 1}"
+        return 1
+      let b32 := succinctTurnProofFullBytes p32
+      let b46 := batchedTurnProofM46Bytes p46
+      let r32 := m32LayerSumcheckRounds p32
+      let r46 := m46LayerSumcheckRounds p46
+      let t32 := m32TurnTraceOpeningCount p32
+      let t46 := m46TurnTraceOpeningCount p46
+      if !(b46 < b32 && r46 < r32 && t46 < t32 && m46TurnExplicitActivationBytes p46 == 0) then
+        IO.println s!"FAIL: M4.6 MoE did not strictly dominate M3.2b on Turn {idx + 1}"
+        return 1
+      IO.println s!"  MoE   T{idx + 1}: accept={ok46} | bytes: {b32} -> {b46} B | layerSC rounds: {r32} -> {r46} | traceOpenings: {t32} -> {t46} | clearAct={m46TurnExplicitActivationBytes p46} B -> PASS"
+      ps32M := ps32Next
+      st32M := st32Next
+      ps46M := ps46Next
+      st46M := st46Next
+    | _, _ =>
+      IO.println s!"FAIL: Unexpected refusal on honest MoE Turn {idx + 1}"
+      return 1
+
+  -- [6c] M4.6 Refusal Discipline (`refusedHandsOutNoProofM46`)
+  let exhaustedBudget46 : BudgetState :=
+    { st46D.budget with kvBlockUsedQueries := st46D.budget.kvBlockMaskBudget }
+  let psEx46 : ProverStateM32 :=
+    { ps46D with session := { ps46D.session with budget := exhaustedBudget46 } }
+  let stEx46 : SessionStateM32 := { st46D with budget := exhaustedBudget46 }
+  let (refV46, _) := proveTurnM46 s tables weights pwD psEx46 savedM46Turn savedM46Spans none macKey 4
+  let (verRef46, _) := verifyTurnM46 s wcD stEx46 savedM46Turn savedM46Spans none macKey 4 refV46
+  let (verAccEx46, _) := verifyTurnM46 s wcD stEx46 savedM46Turn savedM46Spans none macKey 4 (.accepted savedM46Proof)
+  if turnVerdictM46Bytes refV46 != 0 || verRef46 || verAccEx46 then
+    IO.println "FAIL: M4.6 refusal discipline check failed"
+    return 1
+  IO.println s!"\n[6c] M4.6 Refusal Discipline: bytes={turnVerdictM46Bytes refV46}, verifyRefused={verRef46}, verifyExhausted={verAccEx46} -> PASS"
+
+  -- [6d] Attack 12: Cross-Layer RLC Tampering & Batched Trace PCS Opening Forgery
+  IO.println "\n[6d] Attack 12 (Completing 12/12 Adversarial Rejection Suite)"
+  -- 12a: Tamper with `crossLayerSumcheck.combinedClaim`
+  let badCL12a : CrossLayerBatchProof :=
+    { savedM46Proof.crossLayerSumcheck with
+      combinedClaim := addE savedM46Proof.crossLayerSumcheck.combinedClaim oneE }
+  let badProof12a : BatchedTurnProofM46 := { savedM46Proof with crossLayerSumcheck := badCL12a }
+  let (ok12a, st12a) :=
+    verifyTurnM46 s wcD savedM46StBefore savedM46Turn savedM46Spans none macKey 4 (.accepted badProof12a)
+  -- 12b: Tamper with `crossLayerSumcheck.finalLayerEvalsA[0]`
+  let badEvalA := savedM46Proof.crossLayerSumcheck.finalLayerEvalsA.set! 0
+    (addE (savedM46Proof.crossLayerSumcheck.finalLayerEvalsA[0]!) oneE)
+  let badCL12b : CrossLayerBatchProof :=
+    { savedM46Proof.crossLayerSumcheck with finalLayerEvalsA := badEvalA }
+  let badProof12b : BatchedTurnProofM46 := { savedM46Proof with crossLayerSumcheck := badCL12b }
+  let (ok12b, st12b) :=
+    verifyTurnM46 s wcD savedM46StBefore savedM46Turn savedM46Spans none macKey 4 (.accepted badProof12b)
+  -- 12c: Tamper with `batchedTraceOpening.maskedCombinedRow[0]`
+  let badComb12c := savedM46Proof.batchedTraceOpening.maskedCombinedRow.set! 0
+    (addE (savedM46Proof.batchedTraceOpening.maskedCombinedRow[0]!) oneE)
+  let badOpen12c : TraceOpeningProof :=
+    { savedM46Proof.batchedTraceOpening with maskedCombinedRow := badComb12c }
+  let badProof12c : BatchedTurnProofM46 := { savedM46Proof with batchedTraceOpening := badOpen12c }
+  let (ok12c, st12c) :=
+    verifyTurnM46 s wcD savedM46StBefore savedM46Turn savedM46Spans none macKey 4 (.accepted badProof12c)
+  -- 12d: Tamper with `batchedTraceOpening.colOpening.codewordColLeaves[0][0]`
+  let leaf12 := savedM46Proof.batchedTraceOpening.colOpening.codewordColLeaves[0]!
+  let badLeaf12 := leaf12.set! 0 (addF (leaf12[0]!) 1)
+  let badCol12d : ZKRSColOpening :=
+    { savedM46Proof.batchedTraceOpening.colOpening with
+      codewordColLeaves := savedM46Proof.batchedTraceOpening.colOpening.codewordColLeaves.set! 0 badLeaf12 }
+  let badOpen12d : TraceOpeningProof :=
+    { savedM46Proof.batchedTraceOpening with colOpening := badCol12d }
+  let badProof12d : BatchedTurnProofM46 := { savedM46Proof with batchedTraceOpening := badOpen12d }
+  let (ok12d, st12d) :=
+    verifyTurnM46 s wcD savedM46StBefore savedM46Turn savedM46Spans none macKey 4 (.accepted badProof12d)
+  let ok12 := ok12a || ok12b || ok12c || ok12d
+  let unchanged12 :=
+    st12a.turnsVerified == savedM46StBefore.turnsVerified &&
+    st12b.turnsVerified == savedM46StBefore.turnsVerified &&
+    st12c.turnsVerified == savedM46StBefore.turnsVerified &&
+    st12d.turnsVerified == savedM46StBefore.turnsVerified
+  IO.println s!"  Attack 12 (Cross-Layer RLC & Batched Trace PCS forgery): accept={ok12} (badRLC={ok12a}, badEval={ok12b}, badComb={ok12c}, badLeaf={ok12d}), stateUnchanged={unchanged12} -> {if !ok12 && unchanged12 then "REJECTED (PASS)" else "FAIL"}"
+  if ok12 || !unchanged12 then return 1
+
+  IO.println "\nALL MILESTONE 4.6 TESTS PASSED (Live Dense GQA + Hidden MoE + Refusal Discipline + 12/12 Adversarial Rejections)!"
+  return 0
+
 end KVProveVerifyTest
 
 def main : IO UInt32 := do
   let rc1 ← KVProveVerifyTest.runVerifyTests
   if rc1 != 0 then return rc1
-  KVProveVerifyTest.runM32Tests
+  let rc2 ← KVProveVerifyTest.runM32Tests
+  if rc2 != 0 then return rc2
+  KVProveVerifyTest.runM46Tests
