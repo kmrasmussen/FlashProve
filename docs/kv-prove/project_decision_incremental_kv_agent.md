@@ -655,6 +655,30 @@ Closed the **entire** Golden Chain end-to-end in one flagship PR (**PR #28**, **
 
 #### 10G. Post-Optimization Finishing Sequence — Harsh Self-Review & Real Academic LaTeX Paper (Upgraded Milestone 5)
 
+---
+
+#### 10H. Milestone 5.5 — End-to-End Agentic Verifiable Inference Benchmark Harness (Reusable Across Paper #1 & Paper #2)
+
+##### Why This Milestone Is Genuinely Needed (Not Already Done)
+Right now, our Lean 4 prover/verifier (`kv-prove/`) and 450-theorem formal security layer (`kv-prove-soundness/`) run on synthetic token ID arrays (`tinyGQASettings`), and our CUDA kernels run as isolated microbenchmarks. We do **not** yet have a **full end-to-end software harness** exercising the realistic agent loop from raw text to gated tool execution — which is essential to surface real-world seams (tokenizer boundaries, signed `InputReceipt` chaining, `<tool_call>` `SpanPolicy` tagging, refusal/rollback handling) and locks in a **single reusable benchmark harness** for both Paper #1 (Milestone 6 GPU silicon validation) and Paper #2 (real `vLLM` + `KV-Prove` Green Contexts).
+
+##### Exact 6-Stage End-to-End Pipeline
+1. **Real Prompt & Tokenizer Layer:** Takes real multi-turn agent tasks (e.g., math/calculator, file/code search, structured JSON API tool calls) and tokenizes with a real tokenizer (Llama-3.1 BPE or deterministic test tokenizer), explicitly handling BPE boundary alignment around `<tool_call>...</tool_call>` spans.
+2. **Pluggable Inference + Prover Backend Interface (`Backend`):**
+   - `LeanToyBackend` (runs today on CPU via compiled `kv-prove-cli` with real M4.7a/b proofs & 13/13 tamper checks),
+   - `FlashProveCUDABackend` (plugs directly into `cp_prove` on `sm_89` / `sm_90a` for Paper #1 Milestone 6),
+   - `VLLMGreenCtxBackend` (plugs directly into real `vLLM` + `KV-Prove` via `torch.cuda.ExternalStream` for Paper #2).
+3. **SpanPolicy Tagger (`exact` vs. `clippedGap`):** Automatically parses generated output tokens, tagging prose spans as `.clippedGap` and `<tool_call>` action spans as strict `.exact` (`cap = 0`), verifying zero BPE split-token escape hatches.
+4. **Pre-Action Cryptographic Verifier Gate & Rollback:** Runs the live verifier (`verifyTurnM47a` / `verifyTurnM47b` / `OnBytes`) **before** any tool executes. If verification fails or budget is exhausted (`refusedEmpty`), **blocks tool execution** and rolls back `SessionState` cleanly.
+5. **Real Sandboxed Tool Executor & Signed `InputReceipt` Chain:** Executes deterministic real tools (calculator, key-value store, sandboxed read/query), computes `args_hash = BLAKE2b(tool_args)` and `result_hash = BLAKE2b(result_bytes)`, signs `InputReceipt = MAC/Sig(turn_id, args_hash, result_hash)` and feeds the receipt + tokenized tool output into Turn $t+1$'s `externalInput` (verifying receipt-to-previous-tool-call binding!).
+6. **Accumulated Session Proof Archive & Telemetry Emitter:** Saves the full multi-turn proof bundle (`session_bundle.json` / binary stream) and emits exact per-turn telemetry (`input_toks`, `output_toks`, `decode_ms`, `tok_per_s`, `prove_ms`, `verify_ms`, `post_answer_wait_ms`, `tool_ms`, `proof_bytes`) directly matching our Paper #1 & Paper #2 KPIs.
+
+##### Acceptance Criteria
+- Runs a full 5–10 turn realistic tool-calling agent session end-to-end on CPU (`LeanToyBackend`) with real text, real tool calls, real signed `InputReceipt`s, SpanPolicy gating, and an adversarial end-to-end test confirming a tampered tool argument or forged receipt **physically blocks tool execution**.
+- Clean backend adapter ready to drop `cp_prove` (Milestone 6) and `vLLM + GreenCtx` (Project 2) straight in with zero harness changes.
+
+---
+
 1. **Step 1 — Complete Flagship Golden Chain Wins (`M4.7a`, `M4.7b`) + Sensitivity Sweep:**
    - Merge both parallel flagship PRs (`M4.7a` + `M4.7b`) with full 3-pillar & `OnBytes` proofs on ThinkPad, verify the stacked `M4.6 + M4.7a + M4.7b` Living Benchmark Scoreboard, and add a reviewer-proof Sensitivity Sweep (`c ∈ {16, 32, 64, 128, 256}`, `N ∈ {1, 5, 10, 50, 100, 256}`) to `CostReport.lean`.
 2. **Step 2 — Brutally Harsh Reviewer Self-Audit:**
