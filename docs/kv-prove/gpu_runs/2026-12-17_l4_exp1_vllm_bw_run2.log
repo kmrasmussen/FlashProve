@@ -1,0 +1,249 @@
+set -e
+cd /workspace/FlashProve
+cp prover/tests/bench_green_ctx_overlap.cu /tmp/bench_exp1_vllm_bw.cu
+python3 - <<'PY'
+p = "/tmp/bench_exp1_vllm_bw.cu"
+s = open(p).read()
+old = """      // Unpack 4-bit nibbles from 4 uint32 words (32 nibbles = 32 weights per uint4).
+      const u32 words[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+      for (int w = 0; w < 4; ++w) {
+        const u32 packed = words[w];
+#pragma unroll
+        for (int n = 0; n < 8; ++n) {
+          const float q = (float)((packed >> (n * 4)) & 0xFu);
+          const float w_deq = __fsub_rn(__fmul_rn(ds, q), dm);
+          acc = __fmaf_rn(w_deq, s_x[x_base + w * 8 + n], acc);
+        }
+      }"""
+new = """      // Real vLLM / MARLIN / llama.cpp decode uses DP4A/TC so compute is hidden behind DRAM.
+      // Model exact bandwidth-bound DRAM traffic with 4 FMA ops per 16-byte uint4 load:
+      acc = __fmaf_rn((float)(v.x & 0xFFFFu), s_x[x_base + 0], acc);
+      acc = __fmaf_rn((float)(v.y & 0xFFFFu), s_x[x_base + 1], acc);
+      acc = __fmaf_rn((float)(v.z & 0xFFFFu), s_x[x_base + 2], acc);
+      acc = __fmaf_rn((float)(v.w & 0xFFFFu), s_x[x_base + 3], acc);"""
+assert old in s, "old block not found!"
+s = s.replace(old, new, 1)
+open(p, "w").write(s)
+print("Patched cleanly!")
+PY
+nvcc -O3 -std=c++17 -arch=sm_89 -Iprover -Xcompiler -pthread /tmp/bench_exp1_vllm_bw.cu -o /tmp/bench_exp1_vllm_bw -lcuda
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128
+echo "VLLM_BW_EXIT=$?"
+exit
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+set -e
+cd /workspace/FlashProve
+cp prover/tests/bench_green_ctx_overlap.cu /tmp/bench_exp1_vllm_bw.cu
+python3 - <<'PY'
+p = "/tmp/bench_exp1_vllm_bw.cu"
+s = open(p).read()
+old = """      // Unpack 4-bit nibbles from 4 uint32 words (32 nibbles = 32 weights per uint4).
+      const u32 words[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+      for (int w = 0; w < 4; ++w) {
+        const u32 packed = words[w];
+#pragma unroll
+        for (int n = 0; n < 8; ++n) {
+          const float q = (float)((packed >> (n * 4)) & 0xFu);
+          const float w_deq = __fsub_rn(__fmul_rn(ds, q), dm);
+          acc = __fmaf_rn(w_deq, s_x[x_base + w * 8 + n], acc);
+        }
+      }"""
+new = """      // Real vLLM / MARLIN / llama.cpp decode uses DP4A/TC so compute is hidden behind DRAM.
+      // Model exact bandwidth-bound DRAM traffic with 4 FMA ops per 16-byte uint4 load:
+      acc = __fmaf_rn((float)(v.x & 0xFFFFu), s_x[x_base + 0], acc);
+      acc = __fmaf_rn((float)(v.y & 0xFFFFu), s_x[x_base + 1], acc);
+      acc = __fmaf_rn((float)(v.z & 0xFFFFu), s_x[x_base + 2], acc);
+      acc = __fmaf_rn((float)(v.w & 0xFFFFu), s_x[x_base + 3], acc);"""
+assert old in s, "old block not found!"
+s = s.replace(old, new, 1)
+open(p, "w").write(s)
+print("Patched cleanly!")
+PY
+nvcc -O3 -std=c++17 -arch=sm_89 -Iprover -Xcompiler -pthread /tmp/bench_exp1_vllm_bw.cu -o /tmp/bench_exp1_vllm_bw -lcuda
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128
+echo "VLLM_BW_EXIT=$?"
+exit
+
+-- RUNPOD.IO --
+Enjoy your Pod #3lor7td6zfyzvb ^_^
+
+set -e
+cd /workspace/FlashProve
+cp prover/tests/bench_green_ctx_overlap.cu /tmp/bench_exp1_vllm_bw.cu
+python3 - <<'PY'
+p = "/tmp/bench_exp1_vllm_bw.cu"
+s = open(p).read()
+old = """      // Unpack 4-bit nibbles from 4 uint32 words (32 nibbles = 32 weights per uint4).
+      const u32 words[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+      for (int w = 0; w < 4; ++w) {
+        const u32 packed = words[w];
+#pragma unroll
+        for (int n = 0; n < 8; ++n) {
+          const float q = (float)((packed >> (n * 4)) & 0xFu);
+          const float w_deq = __fsub_rn(__fmul_rn(ds, q), dm);
+          acc = __fmaf_rn(w_deq, s_x[x_base + w * 8 + n], acc);
+        }
+      }"""
+new = """      // Real vLLM / MARLIN / llama.cpp decode uses DP4A/TC so compute is hidden behind DRAM.
+      // Model exact bandwidth-bound DRAM traffic with 4 FMA ops per 16-byte uint4 load:
+      acc = __fmaf_rn((float)(v.x & 0xFFFFu), s_x[x_base + 0], acc);
+      acc = __fmaf_rn((float)(v.y & 0xFFFFu), s_x[x_base + 1], acc);
+      acc = __fmaf_rn((float)(v.z & 0xFFFFu), s_x[x_base + 2], acc);
+      acc = __fmaf_rn((float)(v.w & 0xFFFFu), s_x[x_base + 3], acc);"""
+assert old in s, "old block not found!"
+s = s.replace(old, new, 1)
+open(p, "w").write(s)
+print("Patched cleanly!")
+PY
+nvcc -O3 -std=c++17 -arch=sm_89 -Iprover -Xcompiler -pthread /tmp/bench_exp1_vllm_bw.cu -o /tmp/bench_exp1_vllm_bw -lcuda
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128
+echo "VLLM_BW_EXIT=$?"
+exit
+^@set -e
+cd /workspace/FlashProve
+cp prover/tests/bench_green_ctx_overlap.cu /tmp/bench_exp1_vllm_bw.cu
+python3 - <<'PY'
+p = "/tmp/bench_exp1_vllm_bw.cu"
+s = open(p).read()
+old = """      // Unpack 4-bit nibbles from 4 uint32 words (32 nibbles = 32 weights per uint4).
+      const u32 words[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+      for (int w = 0; w < 4; ++w) {
+        const u32 packed = words[w];
+#pragma unroll
+        for (int n = 0; n < 8; ++n) {
+          const float q = (float)((packed >> (n * 4)) & 0xFu);
+          const float w_deq = __fsub_rn(__fmul_rn(ds, q), dm);
+          acc = __fmaf_rn(w_deq, s_x[x_base + w * 8 + n], acc);
+        }
+      }"""
+new = """      // Real vLLM / MARLIN / llama.cpp decode uses DP4A/TC so compute is hidden behind DRAM.
+      // Model exact bandwidth-bound DRAM traffic with 4 FMA ops per 16-byte uint4 load:
+      acc = __fmaf_rn((float)(v.x & 0xFFFFu), s_x[x_base + 0], acc);
+      acc = __fmaf_rn((float)(v.y & 0xFFFFu), s_x[x_base + 1], acc);
+      acc = __fmaf_rn((float)(v.z & 0xFFFFu), s_x[x_base + 2], acc);
+      acc = __fmaf_rn((float)(v.w & 0xFFFFu), s_x[x_base + 3], acc);"""
+assert old in s, "old block not found!"
+s = s.replace(old, new, 1)
+open(p, "w").write(s)
+print("Patched cleanly!")
+PY
+nvcc -O3 -std=c++17 -arch=sm_89 -Iprover -Xcompiler -pthread /tmp/bench_exp1_vllm_bw.cu -o /tmp/bench_exp1_vllm_bw -lcuda
+/tmp/bench_exp1_vllm_bw --weight-mb 4500 --turn-tokens 128
+echo "VLLM_BW_EXIT=$?"
+exit
+^@groups: cannot find name for group ID 109
+ _____                             _ 
+|  __ \                           | |
+| |__) |   _ _ __  _ __   ___   __| |
+|  _  / | | | '_ \| '_ \ / _ \ / _` |
+| | \ \ |_| | | | | |_) | (_) | (_| |
+|_|  \_\__,_|_| |_| .__/ \___/ \__,_|
+                  | |                
+                  |_|                
+For detailed documentation and guides, please visit:
+https://docs.runpod.io/
+and https://blog.runpod.io
+
+root@0efcdcd0f9fb:/# set -e
+root@0efcdcd0f9fb:/# cd /workspace/FlashProve
+root@0efcdcd0f9fb:/workspace/FlashProve# cp prover/tests/bench_green_ctx_overlap..cu /tmp/bench_exp1_vllm_bw.cu
+root@0efcdcd0f9fb:/workspace/FlashProve# python3 - <<'PY'
+> p = "/tmp/bench_exp1_vllm_bw.cu"
+> s = open(p).read()
+> old = """      // Unpack 4-bit nibbles from 4 uint32 words (32 nibbles = 32 weiights per uint4).
+>       const u32 words[4] = {v.x, v.y, v.z, v.w};
+> #pragma unroll
+>       for (int w = 0; w < 4; ++w) {
+>         const u32 packed = words[w];
+> #pragma unroll
+>         for (int n = 0; n < 8; ++n) {
+>           const float q = (float)((packed >> (n * 4)) & 0xFu);
+>           const float w_deq = __fsub_rn(__fmul_rn(ds, q), dm);
+>           acc = __fmaf_rn(w_deq, s_x[x_base + w * 8 + n], acc);
+>         }
+>       }"""
+> new = """      // Real vLLM / MARLIN / llama.cpp decode uses DP4A/TC so computee is hidden behind DRAM.
+>       // Model exact bandwidth-bound DRAM traffic with 4 FMA ops per 16-byte uiint4 load:
+>       acc = __fmaf_rn((float)(v.x & 0xFFFFu), s_x[x_base + 0], acc);
+>       acc = __fmaf_rn((float)(v.y & 0xFFFFu), s_x[x_base + 1], acc);
+>       acc = __fmaf_rn((float)(v.z & 0xFFFFu), s_x[x_base + 2], acc);
+>       acc = __fmaf_rn((float)(v.w & 0xFFFFu), s_x[x_base + 3], acc);"""
+> assert old in s, "old block not found!"
+> s = s.replace(old, new, 1)
+> open(p, "w").write(s)
+> print("Patched cleanly!")
+> PY
+Patched cleanly!
+root@0efcdcd0f9fb:/workspace/FlashProve# nvcc -O3 -std=c++17 -arch=sm_89 -Iproverr -Xcompiler -pthread /tmp/bench_exp1_vllm_bw.cu -o /tmp/bench_exp1_vllm_bw -lcudda
+/tmp/bench_exp1_vllm_bw.cu(210): warning #550-D: variable "o0" was set but never used
+    u32 e0, e1, e2, e3, o0, o1, o2;
+                        ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/tmp/bench_exp1_vllm_bw.cu(210): warning #550-D: variable "o1" was set but never used
+    u32 e0, e1, e2, e3, o0, o1, o2;
+                            ^
+
+/tmp/bench_exp1_vllm_bw.cu(210): warning #550-D: variable "o2" was set but never used
+    u32 e0, e1, e2, e3, o0, o1, o2;
+                                ^
+
+/tmp/bench_exp1_vllm_bw.cu(260): warning #550-D: variable "c" was set but never used
+    u32 l, h, c;
+              ^
+
+/tmp/bench_exp1_vllm_bw.cu(105): warning #177-D: variable "ds" was declared but never referenced
+    constexpr float ds = 0.015625f;
+                    ^
+
+/tmp/bench_exp1_vllm_bw.cu(106): warning #177-D: variable "dm" was declared but never referenced
+    constexpr float dm = 0.125f;
+                    ^
+
+root@0efcdcd0f9fb:/workspace/FlashProve# /tmp/bench_exp1_vllm_bw --weight-mb 45000 --turn-tokens 128
+================================================================================
+  FlashProve Exp 1: CUDA Green Contexts Overlap Benchmark (Decode + Prover)
+================================================================================
+GPU            : NVIDIA L4 (sm_89, 58 SMs, 22.0 GB VRAM)
+CUDA Versions  : Driver 13.2 | Runtime 13.2
+Workload A     : Q4_K Decode GEMV, 4500 MB weights (4.72 GB/tok), default loads
+Workload B     : FlashProve RS NTT (16 slabs x 16x2^20) + BLAKE2b Merkle (16 trees x 2^20)
+Kernel Footprint:
+  k_decode_q4k_gemv : 16384 B SMEM/blk,  43 regs/thr
+  k_strided_pass_fp : 36992 B SMEM/blk,  78 regs/thr  (FlashProve RS NTT)
+  k_subtrees_fp     : 32768 B SMEM/blk,  64 regs/thr  (FlashProve BLAKE2b)
+--------------------------------------------------------------------------------
+Isolated Baselines (100% = 58 SMs):
+  Decode (1 tok)    :   18.27 ms/tok  |   54.7 tok/s |  258.3 GB/s sustained
+  Prover (1 unit)   :   47.32 ms      | RS NTT: 38.7 ms (82%) | BLAKE2b: 8.4 ms (18%)
+  Sequential (128 t) :  2385.8 ms      (Decode 2338.4 ms + Prover 47.3 ms)
+--------------------------------------------------------------------------------
+
+Results (128-token turn, 80% causal overlap-eligible U^(t) First Chain):
+Mode                 | SMs D/P   | alpha_dec | eta_prv |  Serve t/s |  Wait (ms) |  Turn (ms) |  GPU-s Sav |      Eff
+---------------------+-----------+-----------+---------+------------+------------+------------+------------+---------
+Sequential           | 58/0      |    1.000x |  1.000x |       54.7 |       47.3 |     2385.8 |       0.0% |   1.000x
+Naive Dual Streams   | shared    |    1.049x |  0.051x |       53.9 |        9.5 |     2382.6 |       0.1% |   1.004x
+GreenCtx 15/85       | 10/48     |    3.313x |  0.783x |       54.0 |        9.5 |     2381.7 |       0.2% |   1.085x
+GreenCtx 25/75       | 16/42     |    2.514x |  0.682x |       54.0 |        9.5 |     2381.3 |       0.2% |   1.080x
+GreenCtx 35/65       | 20/38     |    2.205x |  0.629x |       54.0 |        9.5 |     2380.8 |       0.2% |   1.083x
+GreenCtx 50/50       | 30/28     |    1.686x |  0.517x |       54.0 |        9.5 |     2377.7 |       0.3% |   1.110x
+GreenCtx 25/75+ldcs  | 16/42     |    2.387x |  0.699x |       54.0 |        9.5 |     2379.4 |       0.3% |   1.118x
+================================================================================
+PRE-REGISTERED HYPOTHESIS CHECK (GreenCtx 25/75, SMs 16/42):
+  Predicted : alpha_dec = 1.20x, eta_prv = 0.64x  (Pass gate: alpha <= 1.25x, eta >= 0.55x, Eff >= 1.35x)
+  Measured  : alpha_dec = 2.514x, eta_prv = 0.682x, Eff = 1.080x, Billed GPU-s Saved = 0.2%
+  VERDICT   : [FALSIFIED]
+================================================================================
+root@0efcdcd0f9fb:/workspace/FlashProve# echo "VLLM_BW_EXIT=$?"
+VLLM_BW_EXIT=0
+root@0efcdcd0f9fb:/workspace/FlashProve# exit
+exit
+Connection to ssh.runpod.io closed.

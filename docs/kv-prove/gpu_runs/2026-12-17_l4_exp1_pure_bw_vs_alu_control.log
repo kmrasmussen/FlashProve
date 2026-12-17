@@ -1,0 +1,6 @@
+NVIDIA L4 (sm_89, 58 SMs, 24 GB VRAM, Driver/CUDA 13.2)
+Experiment: Pure Memory-Bandwidth Decode (16 SMs, 260.6 GB/s) vs. Pure Goldilocks INT64 ALU (42 SMs) under CUDA Green Contexts
+Device SMs = 58
+FULL GPU (58 SMs): PureBW = 4.12 ms (260.6 GB/s) | PureALU = 3.42 ms
+ISOLATED GREEN CTX: PureBW(16 SMs alone) = 4.19 ms (256.2 GB/s, alpha=1.017x) | PureALU(42 SMs alone) = 3.26 ms (eta=1.049x)
+CONCURRENT GREEN CTX (16 BW + 42 ALU): PureBW = 4.19 ms (256.3 GB/s, alpha=1.017x) | PureALU = 4.37 ms (eta=0.783x) | Eff = 1.766x
