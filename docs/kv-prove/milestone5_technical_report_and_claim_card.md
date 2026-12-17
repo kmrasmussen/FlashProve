@@ -138,19 +138,19 @@ All numbers below come directly from the compiled Lean binary `lake exe kv-cost-
 
 *(At Turn 65 with `past = 64 → 1` LSM root, `c = 128, q = 128`: `KVOpen` drops **151.7×** across all scales—`96.60 → 0.64 MB` on 8B, `241.49 → 1.59 MB` on 70B, `144.90 → 0.96 MB` on 400B—while `ClearAct` drops to `0.00 MB`, a **4,523× / 8,863× / 5,994×** reduction.)*
 
-### 6.2 Apples-to-Apples One-Shot vs. Strict Every-Turn Incremental vs. Naive ($N=10, c=128, q=128$)
+### 6.2 Apples-to-Apples One-Shot vs. Strict Every-Turn Incremental vs. Naive ($N=10, c=128, q=128$, `kv-cost-report` §10)
 
-Every row below compares **One-Shot Post-Hoc**, **Strict Every-Turn Incremental (`everyTurn`, $m = N$, full 3-pillar ZK-RS + M4.5-3 Cross-Layer Batching)**, and **Naive Repeated FlashProve** on the **exact same hardware and batch size $B$** with zero policy relaxation.
+Every row below compares **One-Shot Post-Hoc**, **M3.2b Before**, **M4.6 After (Strict Every-Turn, $m = N$, full 3-pillar ZK-RS + Cross-Layer Batched Sumchecks + Batched Trace PCS Openings)**, and **Naive Repeated FlashProve** on the **exact same hardware and batch size $B$** with zero policy relaxation.
 
-| # | Model / Hardware Regime | `B` | Real-World Role | One-Shot (s) | Strict Every-Turn Incr. (s) | Naive Repeated (s) | Incr. / One-Shot | Speedup vs. Naive | Bottleneck |
-|---|---|---:|---|---:|---:|---:|---:|---:|---|
-| **1** | **Llama-3.1 8B (`1×H100`, VRAM)** | 1 | Production small-model serving | 5.07 | **5.45** | 26.78 | **1.07×** | **4.92×** | `compute` (RS 29% / Merkle 28% / SC 26% / Wt 14%) |
-| **2** | **Llama-3.1 70B (`1×H100`, VRAM)** | 1 | Production mid-size serving | 23.50 | **28.62** | 133.74 | **1.22×** | **4.67×** | `compute` (RS 28% / Merkle 27% / SC 24% / Wt 20%) |
-| **3** | Maverick 400B (`1×H100`, PCIe) | 1 | *Pathological single-GPU PCIe baseline* | 61.50 | 526.63 | 568.59 | 8.56× | 1.08× | `pcie` (`517.47 s` = 98.2% weight stream) |
-| **4** | Maverick 400B (`8×H100`, VRAM) | 1 | *Unbatched single-user diagnostic* | 1.66 | 5.69 | 11.00 | 3.43× | 1.93× | `compute` (`weightOpen` 78%, zero PCIe) |
-| **5** | **★ Maverick 400B (`8×H100`, VRAM)** | **24** | **Primary production frontier serving** | **1.23** | **1.41** *(1.46 pre-M4.5-3)* | **6.72** | **1.14×** | **4.77×** *(~8× at $N=20$)* | `compute` (weights amortized $24\times$; M4.5-3 cuts NVLink barriers `9,600→200`) |
+| # | Model / Hardware Regime | `B` | Real-World Role | One-Shot (s) | M3.2b (s) | **M4.6 (s)** | Naive (s) | **M4.6 / One-Shot** | **Naive / M4.6** | Turn Proof (MB) | NVLink Barriers |
+|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **1** | **Llama-3.1 8B (`1×H100`, VRAM)** | 1 | Production small-model serving | 4.98 | 5.45 | **5.23** | 26.78 | **1.05×** | **5.12×** | `11.60 → 9.19` | `6,400 → 200` |
+| **2** | **Llama-3.1 70B (`1×H100`, VRAM)** | 1 | Production mid-size serving | 24.73 | 28.62 | **27.54** | 133.74 | **1.11×** | **4.86×** | `26.75 → 20.66` | `16,000 → 200` |
+| **3** | Maverick 400B (`1×H100`, PCIe) | 1 | *Pathological single-GPU PCIe baseline* | 61.33 | 526.63 | 526.21 | 568.59 | 8.58× | 1.08× | `16.65 → 13.02` | `9,600 → 200` |
+| **4** | Maverick 400B (`8×H100`, VRAM) | 1 | *Unbatched single-user diagnostic* | 1.66 | 5.74 | 5.57 | 11.00 | 3.36× | 1.98× | `16.65 → 13.02` | `9,600 → 200` |
+| **5** | **★ Maverick 400B (`8×H100`, VRAM)** | **24** | **Primary production frontier serving** | **1.23** | 1.46 | **1.29** | **6.72** | **1.05×** | **5.22×** | **`16.65 → 13.02`** | **`9,600 → 200`** |
 
-In production multi-tenant serving (**Row 5**, where an `8× H100` node serves `B = 24` concurrent agent turns with VRAM-resident weights) as well as VRAM-resident 8B/70B serving (**Rows 1–2**), strict every-turn Incremental sits within **`1.07×–1.22×`** of post-hoc One-Shot while outperforming Naive Repeated FlashProve by **`4.67×–4.92×`** at $N = 10$.
+In production multi-tenant serving (**Row 5**, `8× H100` serving `B = 24` concurrent agent turns with VRAM-resident weights) as well as VRAM-resident 8B/70B serving (**Rows 1–2**), Milestone 4.6 strict every-turn Incremental lands within **`1.05×–1.11×`** of post-hoc One-Shot while outperforming Naive Repeated FlashProve by **`4.86×–5.22×`** at $N = 10$, shrinking turn proofs by **20.8%–22.8%**, and cutting NVLink synchronization barriers by **$32\times\text{--}80\times$**.
 
 #### Separate Optional / Workload-Specific Extensions *(Not Mixed Into Primary Every-Turn Numbers)*
 - **M4.5-4 Shared KV Prefix ($C_{\text{KV}}^{(0)}$, $S=100, T_0=2{,}048$):** Preserves strict every-turn finality and adds **2.58×** (8B), **2.49×** (70B), and **2.42×** (`400B 8×H100 B=24`) speedup over uncached sessions when agents share a common system prompt.

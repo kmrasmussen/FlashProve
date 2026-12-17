@@ -19,17 +19,17 @@
 >
 > **Apples-to-Apples Discipline:** Every row below compares **One-Shot Post-Hoc**, **Naive Repeated FlashProve**, and **Strict Every-Turn Incremental (`everyTurn`, $m = N$)** on the **exact same hardware and batch size $B$**, with **zero policy relaxation** (full 3-pillar ZK-RS cryptographic finality before every single turn). Optional relaxed-finality modes (like M4.5-1 Barrier Batching) are kept strictly separate below.
 
-### Primary Apples-to-Apples Comparison ($N = 10$ turns, $c = 128$ tokens/turn, $T = 1{,}280$, $q = 128$)
+### Primary Apples-to-Apples Comparison ($N = 10$ turns, $c = 128$ tokens/turn, $T = 1{,}280$, $q = 128$, `lake exe kv-cost-report` §10)
 
-| # | Serving Regime (Model / Hardware / Batch) | Real-World Role | One-Shot (s) *(same HW & $B$)* | Strict Every-Turn Incr. (s) *(M3.2b + M4.5-3)* | Naive Repeated (s) | Incr. / One-Shot | Speedup vs. Naive | Bottleneck | M6 Silicon (s) |
-|---|---|---|---|---:|---:|---:|---:|---|---|
-| **1** | **Llama-3.1 8B**, `1×H100` (VRAM), `B = 1` | Production small-model serving | 5.07 | **5.45** | 26.78 | **1.07×** | **4.92×** | `compute` | *TBD (M6)* |
-| **2** | **Llama-3.1 70B**, `1×H100` (VRAM), `B = 1` | Production mid-size serving | 23.50 | **28.62** | 133.74 | **1.22×** | **4.67×** | `compute` | *TBD (M6)* |
-| **3** | Maverick 400B, `1×H100` (PCIe), `B = 1` | *Pathological single-GPU PCIe baseline* | 61.50 | 526.63 | 568.59 | 8.56× *(fail)* | 1.08× | `pcie` (98.2% weight stream) | *N/A* |
-| **4** | Maverick 400B, `8×H100` (VRAM), `B = 1` | *Unbatched single-user diagnostic* | 1.66 | 5.69 | 11.00 | 3.43× | 1.93× | `compute` (78% weight open) | *TBD (M6)* |
-| **5** | **★ Maverick 400B, `8×H100` (VRAM), `B = 24`** | **Primary production frontier serving** *(multi-tenant continuous batching)* | **1.23** | **1.41** *(1.46 pre-M4.5-3)* | **6.72** | **1.14×** | **4.77×** *(~8× at $N=20$)* | `compute` (weights amortized $24\times$) | *TBD (M6)* |
+| # | Serving Regime (Model / Hardware / Batch) | Real-World Role | One-Shot (s) *(same HW & $B$)* | M3.2b Before (s) | **M4.6 After (s)** *(Strict Every-Turn)* | Naive Repeated (s) | **M4.6 / One-Shot** | **Speedup vs. Naive** | Turn Proof (MB) | NVLink Barriers | M6 Silicon (s) |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **1** | **Llama-3.1 8B**, `1×H100` (VRAM), `B = 1` | Production small-model serving | 4.98 | 5.45 | **5.23** | 26.78 | **1.05×** | **5.12×** | `11.60 → 9.19` | `6,400 → 200` | *TBD (M6)* |
+| **2** | **Llama-3.1 70B**, `1×H100` (VRAM), `B = 1` | Production mid-size serving | 24.73 | 28.62 | **27.54** | 133.74 | **1.11×** | **4.86×** | `26.75 → 20.66` | `16,000 → 200` | *TBD (M6)* |
+| **3** | Maverick 400B, `1×H100` (PCIe), `B = 1` | *Pathological single-GPU PCIe baseline* | 61.33 | 526.63 | 526.21 | 568.59 | 8.58× *(fail)* | 1.08× | `16.65 → 13.02` | `9,600 → 200` | *N/A* |
+| **4** | Maverick 400B, `8×H100` (VRAM), `B = 1` | *Unbatched single-user diagnostic* | 1.66 | 5.74 | 5.57 | 11.00 | 3.36× | 1.98× | `16.65 → 13.02` | `9,600 → 200` | *TBD (M6)* |
+| **5** | **★ Maverick 400B, `8×H100` (VRAM), `B = 24`** | **Primary production frontier serving** *(multi-tenant continuous batching)* | **1.23** | 1.46 | **1.29** | **6.72** | **1.05×** | **5.22×** *(~8.5× at $N=20$)* | **`16.65 → 13.02`** | **`9,600 → 200`** | *TBD (M6)* |
 
-**Why Row 5 (plus Rows 1–2) is the real-world production scheme:** Real inference providers do not serve a 400B frontier model to 1 user at a time over PCIe (Row 3) or on an idle 8-GPU node (Row 4). Production providers serve **concurrent batches of active users/agents (`B = 24+`) on VRAM-resident multi-GPU nodes (`8× H100`, Row 5)**—and smaller 8B/70B models directly in H100 VRAM (Rows 1–2). In all three real-world production regimes (Rows 1, 2, and 5), **strict every-turn Incremental lands within `1.07×–1.22×` of post-hoc One-Shot** while beating Naive Repeated FlashProve by **`4.67×–4.92×`** at $N = 10$ (and scaling as $\Theta(N)$ as sessions grow longer).
+**Why Row 5 (plus Rows 1–2) is the real-world production scheme:** Real inference providers do not serve a 400B frontier model to 1 user at a time over PCIe (Row 3) or on an idle 8-GPU node (Row 4). Production providers serve **concurrent batches of active users/agents (`B = 24+`) on VRAM-resident multi-GPU nodes (`8× H100`, Row 5)**—and smaller 8B/70B models directly in H100 VRAM (Rows 1–2). In all three real-world production regimes (Rows 1, 2, and 5), **Milestone 4.6 strict every-turn Incremental lands within `1.05×–1.11×` of post-hoc One-Shot** (`1.05×` on both 8B and 400B `8×H100 B=24`!) while beating Naive Repeated FlashProve by **`4.86×–5.22×`** at $N = 10$ and cutting turn proof size by **20.8%–22.8%** and NVLink barriers by **$32\times\text{--}80\times$**.
 
 ### Separate Optional / Workload-Specific Extensions *(Not Mixed Into Primary Numbers)*
 
@@ -627,6 +627,22 @@ Once Milestones 3.3 and 4c have locked down our full 3-pillar (Soundness + Compl
 3. **M4.5-3 — Cross-Layer Batched Sumchecks & NVLink Sync-Barrier Reduction (`KVProve/CrossLayerBatch.lean`, DONE — PR #26 @ `84e90ec6`):** *Online-Asymptotic Win in Depth $L$* ($L\times$ fewer rounds & NVLink sync barriers: `9,600 → 200` on Maverick 400B `8×H100`, `-26.0%` sumcheck time, `-90.3%` total comm, **`1.55 s → 1.41 s` (-9.1%)** at `B=24`); `5.60 s` build, 7 Full Golden Chain theorems (`0 sorry`), `runCrossLayerSelfTests = true`.
 4. **M4.5-4 — Shared System-Prompt / Forked KV Prefix ($C_{\text{KV}}^{(0)}$) (`KVProve/SharedPrefix.lean`, DONE — PR #27 @ `962be3fe`):** $\Theta(S \cdot T_0) \to \Theta(T_0)$ across $S$ sessions (**2.58×** on `8B`, **2.49×** on `70B`, **2.42×** on `400B 8×H100 B=24` at $S=100, T_0=2{,}048$), `2.79 s` build, 11 Full Golden Chain theorems (`0 sorry`), `runSharedPrefixSelfTests = true`.
 - *(Explicitly rejected Pareto trap:)* Closing $O(\log t) \to O(1)$ LSM roots via eager single-tree compaction regresses prover KV work $O(N \log N) \to \Theta(N^2)$ for negligible gain (`0.64–1.59 MB` at Turn 65). *(Deferred hygiene:)* Buffered Fiat–Shamir (`<0.1%` GPU impact).
+
+---
+
+#### 10E. Milestone 4.6 — End-to-End Flagship Optimization PR: Cross-Layer Batched Masked Sumchecks & Batched Trace PCS Openings (`kv-prove/` + `kv-prove-soundness/`)
+
+##### Purpose
+Close the **entire** Golden Chain end-to-end in **one single, flagship, textbook-quality PR** (`kv-prove-m4-6` → `main`) for a general, **strict every-turn** optimization (zero policy relaxation, applies to all 5 hardware/batching regimes and directly accelerates Row 5 `8× H100 B = 24`):
+1. **Cross-Layer Batched Masked Sumchecks (M4.5-3):** Fold all $L$ layers' identical-shape masked Sumcheck instances via Fiat–Shamir RLC ($\gamma^0, \dots, \gamma^{L-1}$) into one batched masked Sumcheck per turn, reducing rounds and `8× H100` NVLink synchronization barriers from $O(N L \log d) \to O(N \log d)$ ($L\times$ reduction: `9,600 → 200` on Maverick 400B).
+2. **Batched Cross-Layer Trace PCS Openings (Gap E):** Collapse $14 L + 4$ separate per-layer Trace PCS slice openings into a single cross-layer RLC-folded opening against $C_{\text{trace}}^{(t)}$, cutting Trace PCS opening proof bytes and verifier work from $O(L \log(L c d)) \to O(\log(L c d) + L)$ (~15–25% smaller turn proofs and $L\times$ faster verifier) while opening only $q \le r$ columns once per turn.
+
+##### Mandatory 5-Part End-to-End Acceptance Criteria (Zero `sorry`, Standard Axioms Only)
+1. **Live Executable Prover & Verifier (`Prover.lean`, `Verifier.lean`, `SuccinctLayer.lean`, `TraceCommit.lean`, `VerifyTest.lean`):** Wired directly into `proveTurnM32` / `verifyTurnM32` (toggleable via `ProverConfig.m46CrossLayerBatched`), passing Dense GQA + Hidden MoE + **12/12 adversarial rejections** (adding Attack 12: cross-layer RLC / batched trace opening forgery).
+2. **Exact Before → After `CostModel` + `CostReport` (`CostModel.lean`, `CostReport.lean`):** Compiled binary `lake exe kv-cost-report` directly prints BOTH the **Before (`M3.2b`) → After (`M4.6`)** ablation rows AND the full **5-Regime Apples-to-Apples One-Shot vs. Strict Every-Turn Incremental vs. Naive** scoreboard.
+3. **Extrinsic Layer 1 + Layer 2 Roofline Proofs (`CostProofs.lean`, `M32CostProofs.lean`):** Proves directly on the live executable prover that `newProverCost ≤ newCostModel < oldCostModel = oldProverCost` (strict reduction in Sumcheck rounds, Trace PCS openings, proof bytes, and `8× H100` NVLink barriers) and proves strict Layer 2 Roofline wall-clock dominance on `8× H100 B = 24`, `8B`, and `70B`.
+4. **Formal Asymptotics (`Asymptotics.lean`):** Proves $O(N L \log d) \to O(N \log d)$ rounds/barriers and $O(L \log(Lcd)) \to O(\log(Lcd) + L)$ Trace PCS openings, composed directly with the live executable prover.
+5. **Full 3-Pillar + `OnBytes` Formal Security (`kv-prove-soundness/Soundness/CrossLayerSound.lean` on `kasper-thinkpad-2`):** Proves Soundness (Schwartz–Zippel RLC error $+\frac{L-1}{|E|}$), Completeness, Zero-Knowledge (`SC.Prover.masked_sc_on` shared mask + single $q \le r$ Trace PCS column query set via `Enc.Props.hides_table`), and end-to-end raw-byte `Rom.OComp` verifier equivalence (`verifyTurnM46BytesROM_eq_structured`, `multiTurnSoundBytes_m46_exact`, `multiTurnSoundBytes_m46_spanAdaptive`).
 
 ---
 
