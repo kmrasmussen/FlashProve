@@ -1,0 +1,14 @@
+=== Run #18 (P2-M4): Exact-Integer Q4_K 4-Bit __dp4a GEMV vs Scalar + GreenCtx BLAKE2b (L4, 58 SMs) ===
+Date: 2026-12-17T19:53:51Z (20:53 CET)
+Script: prover/tests/bench_q4k_exact_int_decode_p2m4_l4.cu (branch exp1-green-ctx-bench @ 86e42a58)
+GPU: NVIDIA L4 (58 SMs)
+Exact-Integer Bit-for-Bit Verification (k_q4_gemv_dp4a_fast == k_q4_gemv_naive): PASS (100% EXACT) (mismatches=0/32768)
+ISOLATED (58 SMs): k_q4_gemv_naive = 1.615 ms (103.9 GB/s) | k_q4_gemv_dp4a_fast = 0.639 ms (262.6 GB/s) => Speedup = 2.53x!
+ISOLATED (58 SMs): 120x Q4_K Fast Decode = 76.7 ms | 24x FlashProve BLAKE2b = 84.2 ms
+
+Split (SMs) |  DecConc |  alpha |  PrvConc |    eta | Combined Eff (1/a + e)
+ 8/50 SMs   |   96.3ms | 1.257x |  122.0ms | 0.690x |  1.486x
+12/46 SMs   |   93.5ms | 1.219x |  136.0ms | 0.619x |  1.439x
+16/42 SMs   |   91.2ms | 1.190x |  146.6ms | 0.574x |  1.415x
+24/34 SMs   |   87.6ms | 1.143x |  168.8ms | 0.499x |  1.374x
+P2M4_Q4K_DP4A_RUN18_DONE
