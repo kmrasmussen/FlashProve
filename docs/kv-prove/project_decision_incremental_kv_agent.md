@@ -630,19 +630,24 @@ Once Milestones 3.3 and 4c have locked down our full 3-pillar (Soundness + Compl
 
 ---
 
-#### 10E. Milestone 4.6 — End-to-End Flagship Optimization PR: Cross-Layer Batched Masked Sumchecks & Batched Trace PCS Openings (`kv-prove/` + `kv-prove-soundness/`)
+#### 10E. Milestone 4.6 — End-to-End Flagship Optimization PR: Cross-Layer Batched Masked Sumchecks & Batched Trace PCS Openings — DONE (PR #28 Merged)
 
 ##### Purpose
-Close the **entire** Golden Chain end-to-end in **one single, flagship, textbook-quality PR** (`kv-prove-m4-6` → `main`) for a general, **strict every-turn** optimization (zero policy relaxation, applies to all 5 hardware/batching regimes and directly accelerates Row 5 `8× H100 B = 24`):
-1. **Cross-Layer Batched Masked Sumchecks (M4.5-3):** Fold all $L$ layers' identical-shape masked Sumcheck instances via Fiat–Shamir RLC ($\gamma^0, \dots, \gamma^{L-1}$) into one batched masked Sumcheck per turn, reducing rounds and `8× H100` NVLink synchronization barriers from $O(N L \log d) \to O(N \log d)$ ($L\times$ reduction: `9,600 → 200` on Maverick 400B).
-2. **Batched Cross-Layer Trace PCS Openings (Gap E):** Collapse $14 L + 4$ separate per-layer Trace PCS slice openings into a single cross-layer RLC-folded opening against $C_{\text{trace}}^{(t)}$, cutting Trace PCS opening proof bytes and verifier work from $O(L \log(L c d)) \to O(\log(L c d) + L)$ (~15–25% smaller turn proofs and $L\times$ faster verifier) while opening only $q \le r$ columns once per turn.
+Closed the **entire** Golden Chain end-to-end in one flagship PR (**PR #28**, **81 new machine-checked theorems**, 0 `sorry`, strictly standard axioms) for a general, **strict every-turn** optimization:
+- **Row 5 (`400B 8×H100 B=24`):** `1.46 s → 1.29 s` (**1.05×** vs. One-Shot, **5.22×** vs. Naive), proof `16.65 → 13.02 MB`, NVLink barriers `9,600 → 200` (**48×**).
+- **Row 1 (`8B`) & Row 2 (`70B`):** `5.45 → 5.23 s` (**1.05×** vs. One-Shot) and `28.62 → 27.54 s` (**1.11×** vs. One-Shot).
+- **3-Pillar + `OnBytes` Security:** `Soundness/CrossLayerSound.lean` (64 theorems, 6.6 s ThinkPad build).
 
-##### Mandatory 5-Part End-to-End Acceptance Criteria (Zero `sorry`, Standard Axioms Only)
-1. **Live Executable Prover & Verifier (`Prover.lean`, `Verifier.lean`, `SuccinctLayer.lean`, `TraceCommit.lean`, `VerifyTest.lean`):** Wired directly into `proveTurnM32` / `verifyTurnM32` (toggleable via `ProverConfig.m46CrossLayerBatched`), passing Dense GQA + Hidden MoE + **12/12 adversarial rejections** (adding Attack 12: cross-layer RLC / batched trace opening forgery).
-2. **Exact Before → After `CostModel` + `CostReport` (`CostModel.lean`, `CostReport.lean`):** Compiled binary `lake exe kv-cost-report` directly prints BOTH the **Before (`M3.2b`) → After (`M4.6`)** ablation rows AND the full **5-Regime Apples-to-Apples One-Shot vs. Strict Every-Turn Incremental vs. Naive** scoreboard.
-3. **Extrinsic Layer 1 + Layer 2 Roofline Proofs (`CostProofs.lean`, `M32CostProofs.lean`):** Proves directly on the live executable prover that `newProverCost ≤ newCostModel < oldCostModel = oldProverCost` (strict reduction in Sumcheck rounds, Trace PCS openings, proof bytes, and `8× H100` NVLink barriers) and proves strict Layer 2 Roofline wall-clock dominance on `8× H100 B = 24`, `8B`, and `70B`.
-4. **Formal Asymptotics (`Asymptotics.lean`):** Proves $O(N L \log d) \to O(N \log d)$ rounds/barriers and $O(L \log(Lcd)) \to O(\log(Lcd) + L)$ Trace PCS openings, composed directly with the live executable prover.
-5. **Full 3-Pillar + `OnBytes` Formal Security (`kv-prove-soundness/Soundness/CrossLayerSound.lean` on `kasper-thinkpad-2`):** Proves Soundness (Schwartz–Zippel RLC error $+\frac{L-1}{|E|}$), Completeness, Zero-Knowledge (`SC.Prover.masked_sc_on` shared mask + single $q \le r$ Trace PCS column query set via `Enc.Props.hides_table`), and end-to-end raw-byte `Rom.OComp` verifier equivalence (`verifyTurnM46BytesROM_eq_structured`, `multiTurnSoundBytes_m46_exact`, `multiTurnSoundBytes_m46_spanAdaptive`).
+---
+
+#### 10F. Milestones 4.7a & 4.7b — Parallel End-to-End Flagship Golden Chain PRs (Orthogonal & Composable)
+
+1. **Milestone 4.7a (`kv-prove-m4-7a`) — End-to-End Explicit LSM Re-Blinding for Unbounded-Horizon Streaming ($N \to \infty$):**
+   - **Live `kv-prove/`:** Wires explicit binary-merge re-blinding (fresh uniform RS mask + blinded `LinkVMasked` merge consistency) directly into `KVCommit.lean` / `Prover.lean` / `Verifier.lean` (`proveTurnM47a` / `verifyTurnM47a` on top of M4.6) + `ProverConfig.m47aReblindedLSM` + `CostReport` **Section 11 Long-Horizon Scaling ($N = 10, 65, 256, 512$)** + `M47aCostProofs.lean` + `Asymptotics.lean` ($\Theta(N^2 q/k) \to O(N q \log N)$ & $O(1)$ constant mask ratio) + **Attack 13a** (stale-mask / forged LSM merge).
+   - **Formal Security (`kv-prove-soundness/Soundness/LSMReblindSound.lean`):** 3-pillar Soundness (`LinkVMasked` merge binding), Completeness, unbounded-$N$ Zero-Knowledge (`kvBlock_hides_across_turns` with zero $N_{\max}$ cap), and `OnBytes` `Rom.OComp` equivalence.
+2. **Milestone 4.7b (`kv-prove-m4-7b`) — End-to-End Virtualized Residual Additions & `(K, V)` Trace Deduplication in $C_{\text{trace}}^{(t)}$:**
+   - **Live `kv-prove/`:** Eliminates redundant RS encoding and Merkle hashing of linear residual additions (`attnRes = x + attnOut`, `layerOut = attnRes + ffnOut`, evaluated virtually inside Sumcheck as `MLE(a+b)(r) = MLE(a)(r) + MLE(b)(r)`) and deduplicates `(K, V)` (reading `K, V` directly from $C_{\text{KV}}^{(t)}$ instead of committing them twice in $C_{\text{trace}}^{(t)}$) — wired directly into `TraceCommit.lean` / `SuccinctLayer.lean` / `Prover.lean` / `Verifier.lean` (`proveTurnM47b` / `verifyTurnM47b` on top of M4.6) + `ProverConfig.m47bVirtualTrace` + `CostReport` **Step 7** & updated **Section 10 5-Regime Scoreboard** + `M47bCostProofs.lean` + `Asymptotics.lean` + **Attack 13b** (forged virtual residual sum / cross-commitment `(K, V)` substitution).
+   - **Formal Security (`kv-prove-soundness/Soundness/VirtualTraceSound.lean`):** 3-pillar Soundness (MLE linearity binding for virtual residuals + cross-commitment `(K, V)` binding to $C_{\text{KV}}^{(t)}$), Completeness, Zero-Knowledge (strictly fewer committed trace elements, zero extra queries), and `OnBytes` `Rom.OComp` equivalence.
 
 ---
 
