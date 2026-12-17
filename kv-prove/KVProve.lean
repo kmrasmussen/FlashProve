@@ -31,3 +31,4 @@ import KVProve.M47bCostProofs
 import KVProve.LSMReblind
 import KVProve.BarrierBatch
 import KVProve.CoDesignModel
+import KVProve.DiffTest
