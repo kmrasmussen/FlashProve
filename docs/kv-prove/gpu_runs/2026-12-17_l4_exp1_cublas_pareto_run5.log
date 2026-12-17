@@ -1,0 +1,93 @@
+[exp1-green-ctx-bench f1569afd] fix: extra closing brace in Pareto loop
+ 1 file changed, 1 deletion(-)
+Enumerating objects: 9, done.
+Counting objects:  11% (1/9)Counting objects:  22% (2/9)Counting objects:  33% (3/9)Counting objects:  44% (4/9)Counting objects:  55% (5/9)Counting objects:  66% (6/9)Counting objects:  77% (7/9)Counting objects:  88% (8/9)Counting objects: 100% (9/9)Counting objects: 100% (9/9), done.
+Delta compression using up to 16 threads
+Compressing objects:  20% (1/5)Compressing objects:  40% (2/5)Compressing objects:  60% (3/5)Compressing objects:  80% (4/5)Compressing objects: 100% (5/5)Compressing objects: 100% (5/5), done.
+Writing objects:  20% (1/5)Writing objects:  40% (2/5)Writing objects:  60% (3/5)Writing objects:  80% (4/5)Writing objects: 100% (5/5)Writing objects: 100% (5/5), 431 bytes | 431.00 KiB/s, done.
+Total 5 (delta 4), reused 0 (delta 0), pack-reused 0 (from 0)
+remote: Resolving deltas:   0% (0/4)        remote: Resolving deltas:  25% (1/4)        remote: Resolving deltas:  50% (2/4)        remote: Resolving deltas:  75% (3/4)        remote: Resolving deltas: 100% (4/4)        remote: Resolving deltas: 100% (4/4), completed with 4 local objects.        
+To https://github.com/kmrasmussen/FlashProve.git
+   c248cd04..f1569afd  exp1-green-ctx-bench -> exp1-green-ctx-bench
+cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+nvcc -O3 -std=c++17 -arch=sm_89 -Iprover prover/tests/bench_cublas_green_ctx.cu -o /tmp/bench_cublas_pareto -lcublas -lcuda
+/tmp/bench_cublas_pareto
+echo "PARETO_RUN5_DONE"
+exit
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+nvcc -O3 -std=c++17 -arch=sm_89 -Iprover prover/tests/bench_cublas_green_ctx.cu -o /tmp/bench_cublas_pareto -lcublas -lcuda
+/tmp/bench_cublas_pareto
+echo "PARETO_RUN5_DONE"
+exit
+
+-- RUNPOD.IO --
+Enjoy your Pod #3lor7td6zfyzvb ^_^
+
+cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+nvcc -O3 -std=c++17 -arch=sm_89 -Iprover prover/tests/bench_cublas_green_ctx.cu -o /tmp/bench_cublas_pareto -lcublas -lcuda
+/tmp/bench_cublas_pareto
+echo "PARETO_RUN5_DONE"
+exit
+^@cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+nvcc -O3 -std=c++17 -arch=sm_89 -Iprover prover/tests/bench_cublas_green_ctx.cu -o /tmp/bench_cublas_pareto -lcublas -lcuda
+/tmp/bench_cublas_pareto
+echo "PARETO_RUN5_DONE"
+exit
+^@groups: cannot find name for group ID 109
+ _____                             _ 
+|  __ \                           | |
+| |__) |   _ _ __  _ __   ___   __| |
+|  _  / | | | '_ \| '_ \ / _ \ / _` |
+| | \ \ |_| | | | | |_) | (_) | (_| |
+|_|  \_\__,_|_| |_| .__/ \___/ \__,_|
+                  | |                
+                  |_|                
+For detailed documentation and guides, please visit:
+https://docs.runpod.io/
+and https://blog.runpod.io
+
+root@0efcdcd0f9fb:/# cd /workspace/FlashProve
+root@0efcdcd0f9fb:/workspace/FlashProve# git fetch origin exp1-green-ctx-bench
+remote: Enumerating objects: 9, done.
+remote: Counting objects:  11% (1/9)remote: Counting objects:  22% (2/9)remote: Counting objects:  33% (3/9)remote: Counting objects:  44% (4/9)remote: Counting objects:  55% (5/9)remote: Counting objects:  66% (6/9)remote: Counting objects:  77% (7/9)remote: Counting objects:  88% (8/9)remote: Counting objects: 100% (9/9)remote: Counting objects: 100% (9/9), done.
+remote: Compressing objects: 100% (1/1)remote: Compressing objects: 100% (1/1), done.
+remote: Total 5 (delta 4), reused 5 (delta 4), pack-reused 0 (from 0)
+Unpacking objects:  20% (1/5)Unpacking objects:  40% (2/5)Unpacking objects:  60% (3/5)Unpacking objects:  80% (4/5)Unpacking objects: 100% (5/5)Unpacking objects: 100% (5/5), 411 bytes | 205.00 KiB/s, done.
+From https://github.com/kmrasmussen/FlashProve
+ * branch              exp1-green-ctx-bench -> FETCH_HEAD
+root@0efcdcd0f9fb:/workspace/FlashProve# git checkout -B exp1-green-ctx-bench FETTCH_HEAD
+Reset branch 'exp1-green-ctx-bench'
+root@0efcdcd0f9fb:/workspace/FlashProve# nvcc -O3 -std=c++17 -arch=sm_89 -Iproverr prover/tests/bench_cublas_green_ctx.cu -o /tmp/bench_cublas_pareto -lcublas -lccuda
+root@0efcdcd0f9fb:/workspace/FlashProve# /tmp/bench_cublas_pareto
+=== L4 Real cuBLAS FP16 Decode + Real FlashProve BLAKE2b Green Contexts (SMs=58) ===
+--- Pareto Point: Decode=8 SMs / Prover=50 SMs ---
+B= 1 | cuBLAS Full=21.64ms (260.5GB/s) | 16SM-Alone=29.87ms (1.38x) | BLAKE2b Full=3.30ms | Conc 16/42: dec=33.94ms (a=1.569x) prv=3.83ms (e=0.863x) | Eff=1.501x
+B=16 | cuBLAS Full=22.89ms (246.3GB/s) | 16SM-Alone=24.90ms (1.09x) | BLAKE2b Full=3.24ms | Conc 16/42: dec=28.77ms (a=1.257x) prv=3.88ms (e=0.835x) | Eff=1.631x
+--- Pareto Point: Decode=12 SMs / Prover=46 SMs ---
+B= 1 | cuBLAS Full=21.67ms (260.1GB/s) | 16SM-Alone=21.83ms (1.01x) | BLAKE2b Full=3.38ms | Conc 16/42: dec=27.93ms (a=1.289x) prv=4.22ms (e=0.801x) | Eff=1.577x
+B=16 | cuBLAS Full=22.89ms (246.2GB/s) | 16SM-Alone=23.13ms (1.01x) | BLAKE2b Full=3.15ms | Conc 16/42: dec=25.19ms (a=1.100x) prv=4.62ms (e=0.681x) | Eff=1.590x
+--- Pareto Point: Decode=16 SMs / Prover=42 SMs ---
+B= 1 | cuBLAS Full=21.68ms (260.0GB/s) | 16SM-Alone=21.26ms (0.98x) | BLAKE2b Full=3.38ms | Conc 16/42: dec=24.03ms (a=1.109x) prv=5.36ms (e=0.632x) | Eff=1.534x
+B=16 | cuBLAS Full=22.90ms (246.1GB/s) | 16SM-Alone=22.96ms (1.00x) | BLAKE2b Full=3.24ms | Conc 16/42: dec=24.63ms (a=1.076x) prv=5.14ms (e=0.630x) | Eff=1.560x
+--- Pareto Point: Decode=24 SMs / Prover=34 SMs ---
+B= 1 | cuBLAS Full=21.67ms (260.1GB/s) | 16SM-Alone=21.33ms (0.98x) | BLAKE2b Full=3.38ms | Conc 16/42: dec=23.37ms (a=1.078x) prv=7.51ms (e=0.450x) | Eff=1.377x
+B=16 | cuBLAS Full=22.90ms (246.2GB/s) | 16SM-Alone=22.91ms (1.00x) | BLAKE2b Full=3.26ms | Conc 16/42: dec=24.89ms (a=1.087x) prv=6.70ms (e=0.487x) | Eff=1.407x
+--- Pareto Point: Decode=32 SMs / Prover=26 SMs ---
+B= 1 | cuBLAS Full=21.67ms (260.1GB/s) | 16SM-Alone=21.44ms (0.99x) | BLAKE2b Full=3.41ms | Conc 16/42: dec=23.78ms (a=1.097x) prv=10.65ms (e=0.320x) | Eff=1.231x
+B=16 | cuBLAS Full=22.90ms (246.1GB/s) | 16SM-Alone=22.86ms (1.00x) | BLAKE2b Full=3.24ms | Conc 16/42: dec=25.17ms (a=1.099x) prv=9.54ms (e=0.340x) | Eff=1.250x
+root@0efcdcd0f9fb:/workspace/FlashProve# echo "PARETO_RUN5_DONE"
+PARETO_RUN5_DONE
+root@0efcdcd0f9fb:/workspace/FlashProve# exit
+exit
+Connection to ssh.runpod.io closed.
