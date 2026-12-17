@@ -593,12 +593,12 @@ Once Milestones 3.3 and 4c have locked down our full 3-pillar (Soundness + Compl
 > 2. **Extrinsic Layer 1 Proof:** Proves directly on the executable prover code that `newProverCost ≤ newCostModel < oldCostModel = oldProverCost`.
 > 3. **Layer 2 Roofline Cluster Proof:** Proves `evalRooflineSession newConfig hw < evalRooflineSession oldConfig hw` under our `1× H100` / `8× H100` cluster model, and adds a row to `kv-cost-report`'s Formal Ablation Table.
 
-##### Pre-Identified Optimization Targets
-1. **Shared System-Prompt / Forked KV Prefix ($C_{\text{KV}}^{(0)}$):** Commit common system prompts and tool schemas once and reuse across sessions/forks (>50% savings on 2K–8K prefixes), with explicit cross-session mask-budget accounting & rotation ($r_{\text{prefix}} \ge M \cdot N \cdot q$).
-2. **Executable `temporalBatch k`:** Implement deferred weight-opening amortization across $k$ non-destructive turns in `Prover.lean` / `Verifier.lean` (5.0×–9.25× speedup on Maverick 400B `1× H100`).
-3. **Cross-Layer Weight-Opening Batching & Cross-Head/Layer Attention Sumcheck Batching:** Unify weight openings across all $L$ layers at one shared column query set and batch attention Sumchecks across $L \cdot H$ heads.
-4. **Buffered Fiat–Shamir Transcript Absorption:** Pack small field absorbs into full BLAKE2b blocks (10×–50× fewer `blake2bF` calls in the Lean verified verifier).
-5. **Explicit LSM Re-Blinding in `ZKRS.lean`:** Reset per-block repeated-opening mask counters on binary compaction merges, keeping KV mask overhead `< 0.2%` of total prover time even at $N = 100$ turns.
+##### Ranked Execution Roadmap (From Milestone 4.5-0 Online-vs-Offline Optimality Audit, `m45_online_optimality_and_ideation.md`)
+1. **M4.5-1 — Event-Driven Irreversible-Barrier Batching (`KVProve/BarrierBatch.lean`, IN PROGRESS):** *Online-Asymptotic Win* ($\Theta(m)$ weight openings for $m \ll N$ irreversible barriers vs. $\Theta(N)$ every-turn); folds deferred linear weight claims via RLC on barrier turns (`8.65×` on `400B 1×H100`, `3.34×` on `400B 8×H100`, `1.22×` on `70B`, `1.14×` on `8B`).
+2. **M4.5-2 — Explicit LSM Re-Blinding on Binary Merges (`KVProve/LSMReblind.lean`, IN PROGRESS):** *Online-Asymptotic Win* ($O(1)$ KV mask ratio $\le 2\text{--}5\%$ for unbounded $N \to \infty$ instead of static $O(Nq/k)$ blowup; $r_\ell = 2^\ell q$ matches level-$\ell$ payload $2^\ell D_0$).
+3. **M4.5-3 — Cross-Layer Batched Sumchecks & Trace/KV Openings:** *Online-Asymptotic Win in Depth $L$* ($L\times$ fewer rounds, verifier work, and `8× H100` NVLink sync barriers; ~10% wall-clock on `400B 8×H100 B=24`, ~15–25% smaller turn proofs).
+4. **M4.5-4 — Shared System-Prompt / Forked KV Prefix ($C_{\text{KV}}^{(0)}$):** $\Theta(S \cdot T_0) \to \Theta(T_0)$ across $S$ sessions (~2.5× on `8B`/`70B`, ~1.8× on `400B 8×H100` for $T_0 = 2{,}048$), with explicit cross-session mask-budget rotation ($r_{\text{prefix}} \ge M \cdot N \cdot q$).
+- *(Explicitly rejected Pareto trap:)* Closing $O(\log t) \to O(1)$ LSM roots via eager single-tree compaction regresses prover KV work $O(N \log N) \to \Theta(N^2)$ for negligible gain (`0.64–1.59 MB` at Turn 65). *(Deferred hygiene:)* Buffered Fiat–Shamir (`<0.1%` GPU impact).
 
 ---
 
