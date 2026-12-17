@@ -1060,4 +1060,242 @@ def verifyTurnM46 (s : Settings) (wc : ZKRSWeightCommitment) (st : SessionStateM
                               budget := st.budget.consumeTurn }
                           (true, stNext)
 
+/-! ## 7. Milestone 4.7a — Live Unbounded-Horizon Explicit LSM Re-Blinding Verifier (`verifyTurnM47a`) -/
+
+/-- Live verifier session state for Milestone 4.7a (**Explicit LSM Re-Blinding, Unbounded `N → ∞`**):
+    Replaces flat `kvCommits` and static Turn-1 `N_max` hard cap with a compacted binary LSM stack
+    `lsmState : ReblindedLSMState` (`popcount t` active blocks, each carrying only `r_ℓ = 2^ℓ * q`
+    mask symbols, reset to `usedQueries = 0` on every binary LSM merge). -/
+structure SessionStateM47a where
+  weightRoot : Digest
+  turnsVerified : Nat
+  totalTokens : Nat
+  lsmState : ReblindedLSMState
+  transcriptSeal : Digest
+  leafTableMaxBatches : Nat := 688127
+  leafTableUsedBatches : Nat := 0
+  queriesPerTurn : Nat := 8
+  deriving Inhabited
+
+/-- Initialize a fresh Milestone 4.7a `SessionStateM47a` bound to `weightRoot` (`C_M`) with
+    **NO Turn-1 `N_max` hard cap** (unbounded horizon `N → ∞`). -/
+def SessionStateM47a.init (weightRoot : Digest) (payloadElemsPerTurn : Nat := 64)
+    (numQueries : Nat := 8) (leafTableMaxBatches : Nat := 688127) : SessionStateM47a :=
+  let q := max 1 numQueries
+  { weightRoot := weightRoot
+    turnsVerified := 0
+    totalTokens := 0
+    lsmState := ReblindedLSMState.empty q (max 1 payloadElemsPerTurn)
+    transcriptSeal := blake2bHash "KVProve/Init47a" weightRoot
+    leafTableMaxBatches := leafTableMaxBatches
+    leafTableUsedBatches := 0
+    queriesPerTurn := q }
+
+/-- Whether FlashProve's Leaf-Table batch budget has not been exhausted. -/
+def SessionStateM47a.withinLeafBudget (st : SessionStateM47a) : Bool :=
+  decide (st.leafTableUsedBatches < st.leafTableMaxBatches)
+
+/-- Active compacted ZK-RS KV block commitments (`size = popcount turnsVerified`). -/
+def SessionStateM47a.activeKVCommits (st : SessionStateM47a) : Array ZKRSRowCommitment :=
+  st.lsmState.blocks.map (·.commitment)
+
+/-- Whether every currently active re-blinded LSM KV block has remaining column-axis mask budget
+    `usedQueries + queriesPerTurn ≤ maskBudget = 2^ℓ * q` (guaranteed to hold for ALL `N → ∞`!). -/
+def SessionStateM47a.allBlocksWithinMaskBudget (st : SessionStateM47a) : Bool :=
+  st.lsmState.blocks.all fun b => decide (b.usedQueries + b.queriesPerTurn ≤ b.maskBudget)
+
+/-- **Milestone 4.7a Live Verifier (`verifyTurnM47a`):**
+    Strict every-turn, full 3-pillar FlashProve ZK-RS security with **unbounded-horizon**
+    explicit LSM re-blinding (`N → ∞`), taking **ONLY**
+    `(s, wc, st, turn, spans, receipt?, macKey, numQueries, verdict)` —
+    **ZERO `Weights`, ZERO `KVCache`, ZERO `Trace`, ZERO clear intermediate activations!**
+    Enforces:
+    1. All M4.6 checks (refusal discipline, mod-`pGold` logit range guard, Cross-Layer Batched
+       Masked Sumcheck, single Batched Cross-Layer Trace PCS opening, `0` bytes clear activations).
+    2. Heterogeneous-level past-KV openings against all `popcount(t)` active re-blinded LSM blocks.
+    3. Verification of EVERY `ReblindMergeProof` emitted during this turn's binary LSM carry-chain
+       via `verifyAndReblindLSM` (fresh-mask re-commitment root, blinded linear consistency with
+       both input level-`ℓ` roots, `usedQueries == 0`, and bounded query budget `q ≤ r_ℓ`).
+    4. Chained 32-byte Fiat–Shamir `turnSeal` (`"KVProve.FullTurn.M47a.v1"`), advancing
+       `SessionStateM47a` ONLY on accept. -/
+def verifyTurnM47a (s : Settings) (wc : ZKRSWeightCommitment) (st : SessionStateM47a)
+    (turn : Turn) (spans : Array PolicySpan)
+    (receipt? : Option InputReceipt) (macKey : ByteArray)
+    (numQueries : Nat := 8) (verdict : TurnVerdictM47a) : Bool × SessionStateM47a :=
+  match verdict with
+  | .refusedEmpty => (false, st)
+  | .accepted proof =>
+    if !(st.withinLeafBudget && st.allBlocksWithinMaskBudget) then
+      (false, st)
+    else
+      let core := proof.coreProof
+      let tokens := turn.tokens
+      let m := tokens.size
+      let extLen := turn.externalInput.size
+      let q := max 1 numQueries
+      let headerOk : Bool :=
+        wc.matchesSettings s &&
+        wc.root == st.weightRoot &&
+        st.queriesPerTurn == q &&
+        0 < extLen &&
+        s.vocabulary < goldilocksP &&
+        m < goldilocksP &&
+        st.totalTokens + m ≤ s.positions &&
+        (tokens.all fun tok => tok < s.vocabulary) &&
+        core.turnIndex == st.turnsVerified &&
+        core.pastLen == st.totalTokens &&
+        core.chunkLen == m &&
+        core.publicTokens == tokens &&
+        core.publicChoices.size == m &&
+        (core.publicChoices.all fun c => c < s.vocabulary) &&
+        core.traceCommit.turnIndex == st.turnsVerified &&
+        core.traceCommit.chunkLen == m &&
+        core.traceCommit.zkrsCommit.encoding.rsBlowup == 4 &&
+        core.newKVCommit.encoding.rsBlowup == 4 &&
+        core.layerSummaries.size == s.layers &&
+        core.embOpenings.size == m &&
+        proof.newLevel0Block.level == 0 &&
+        proof.newLevel0Block.turnSpan == 1 &&
+        proof.newLevel0Block.startTurn == st.turnsVerified &&
+        proof.newLevel0Block.queriesPerTurn == q &&
+        proof.newLevel0Block.usedQueries == 0 &&
+        proof.newLevel0Block.maskBudget == lsmLevelMaskBudget 0 q &&
+        proof.newLevel0Block.maskBudget ≤
+          proof.newLevel0Block.commitment.encoding.maskSymbolsPerRow &&
+        proof.newLevel0Block.commitment.merkleRoot == core.newKVCommit.merkleRoot &&
+        proof.newLevel0Block.commitment.encoding.rsBlowup == 4 &&
+        isValidPartition spans.toList turn.modelOutput.size
+      if !headerOk then
+        (false, st)
+      else
+        let exactOutOk : Bool :=
+          spans.toList.all fun sp =>
+            match sp.policy with
+            | .exact =>
+              (List.range sp.len).all fun d =>
+                let outPos := sp.start + d
+                let predPos := extLen - 1 + outPos
+                core.publicChoices.getD predPos 0 == turn.modelOutput.getD outPos 0
+            | .clippedGap _ _ _ => true
+        let receiptOk : Bool :=
+          match receipt? with
+          | none => true
+          | some rcpt =>
+            rcpt.turnIndex == st.turnsVerified &&
+            verifyReceipt (verifyReceiptMAC macKey) rcpt turn.externalInput
+        if !(exactOutOk && receiptOk) then
+          (false, st)
+        else
+          -- 1. Chain Fiat–Shamir transcript (`"KVProve.FullTurn.M47a.v1"`)
+          let tr0 := (Transcript.init "KVProve.FullTurn.M47a.v1")
+            |>.absorbBytes "session.weightRoot" wc.root
+            |>.absorbBytes "session.prevSeal" st.transcriptSeal
+            |>.absorbBytes "turn.traceRoot" core.traceCommit.zkrsCommit.merkleRoot
+            |>.absorbBytes "turn.newKVRoot" core.newKVCommit.merkleRoot
+            |>.absorbBytes "turn.tokens" (natArrayToBytes tokens)
+            |>.absorbBytes "turn.choices" (natArrayToBytes core.publicChoices)
+          -- 2. Verify ZK-RS embedding openings against `wc.embCommit`
+          let embCwW := wc.embCommit.encoding.codewordWidth
+          let embRes : Option Transcript :=
+            (List.range m).foldl (fun accOpt u =>
+              match accOpt with
+              | none => none
+              | some tr =>
+                let (qIdxs, tr') := deriveZKRSQueryCols tr embCwW numQueries
+                let expectedSorted := (sortDedupNat qIdxs.toList).toArray
+                let op := core.embOpenings.getD u default
+                if op.colIndices == expectedSorted && zkrsVerifyColOpening wc.embCommit op then
+                  some tr'
+                else
+                  none)
+              (some tr0)
+          match embRes with
+          | none => (false, st)
+          | some tr1 =>
+            -- 3. Verify per-layer metadata, weight-slot binding, and re-blinded LSM past-KV openings
+            let kvColVars := dimVars s.keyValueWidth
+            let activeCommits := st.activeKVCommits
+            let layersRes : Option Transcript :=
+              (List.range s.layers).foldl (fun accOpt l =>
+                match accOpt with
+                | none => none
+                | some tr =>
+                  let ls := core.layerSummaries.getD l default
+                  let isMix := s.isMixture l
+                  if ls.layerIdx != l || ls.isMixture != isMix ||
+                     ls.moeSelectorSlice.isSome != isMix ||
+                     ls.layerClaim.layerIdx != l then
+                    none
+                  else
+                    let qkvWRoot := layerWeightSlotDigest wc l "qkv"
+                    let ffnWRoot := layerWeightSlotDigest wc l (if isMix then "moe.router" else "dense.gu")
+                    let trA := tr
+                      |>.absorbBytes "m47a.qkvWRoot" qkvWRoot
+                      |>.absorbBytes "m47a.ffnWRoot" ffnWRoot
+                    let (_rhoL, trB) := trA.challengeE "m47a.rhoLayer"
+                    let (_rColQKV, trC) := challengeVecE trB "m47a.rColQKV" (dimVars s.queryWidth)
+                    let ffnColDim := if isMix && 0 < s.experts then max 1 s.experts else max 1 s.hidden
+                    let (_rColFFN, trD) := challengeVecE trC "m47a.rColFFN" (dimVars ffnColDim)
+                    let (_betaMix, trE) := trD.challengeE "m47a.betaMix"
+                    let (_rKV, trF) := challengeVecE trE "m47a.rKV" kvColVars
+                    verifyReblindedLSMKVOpening trF activeCommits numQueries ls.pastKVOpening)
+                (some tr1)
+            match layersRes with
+            | none => (false, st)
+            | some tr2 =>
+              -- 4. Verify SINGLE Cross-Layer Batched Masked Sumcheck across ALL `L` layers
+              let vLayer := dimVars s.width
+              let layerClaims := core.layerSummaries.map (·.layerClaim)
+              match verifyCrossLayerBatch tr2 vLayer layerClaims core.crossLayerSumcheck with
+              | none => (false, st)
+              | some (_, _, tr3) =>
+                -- 5. Verify Hidden `W_head` MatMul Sumcheck + Masked Policy Sumcheck
+                let headWRoot := layerWeightSlotDigest wc s.layers "head"
+                match verifyHiddenMaskedMatMul tr3 headWRoot s.width s.vocabulary core.headSumcheck with
+                | none => (false, st)
+                | some tr4 =>
+                  let (rhoPol, tr5) := tr4.challengeE "turn47a.policy.rho"
+                  let vPol := dimVars m
+                  let expectedPolSum := expectedPolicyCheckSum rhoPol core.publicChoices
+                  match verifyMaskedSumcheck tr5 vPol expectedPolSum core.policySumcheck with
+                  | none => (false, st)
+                  | some (_, _, tr6) =>
+                    -- 6. Verify SINGLE Batched Cross-Layer Trace PCS Opening against `C_trace^(t)`
+                    let msgVars := dimVars core.traceCommit.zkrsCommit.encoding.messageWidth
+                    let (_rBatch, tr7) := challengeVecE tr6 "turn47a.batchTrace.r" msgVars
+                    let expectedAllSlices :=
+                      collectAllTurnSlicesM46 core.embeddedSlice core.finalNormInSlice
+                        core.finalNormQuotSlice core.finalNormOutSlice core.logitsSlice
+                        core.layerSummaries
+                    if core.batchedTraceOpening.slices != expectedAllSlices then
+                      (false, st)
+                    else
+                      match verifyTraceOpening tr7 core.traceCommit numQueries core.batchedTraceOpening with
+                      | none => (false, st)
+                      | some tr8 =>
+                        -- 7. Verify EVERY binary-LSM re-blinding merge proof in this turn's carry-chain
+                        match verifyAndReblindLSM tr8 st.lsmState proof.newLevel0Block
+                                proof.lsmMergeProofs numQueries with
+                        | none => (false, st)
+                        | some (nextLSM, tr9) =>
+                          let expectedLevels := nextLSM.blocks.map (·.level)
+                          let expectedMaskSyms :=
+                            proof.newLevel0Block.maskBudget +
+                            proof.lsmMergeProofs.foldl
+                              (fun acc mp => acc + mp.mergedBlock.maskBudget) 0
+                          let sealVal := tr9.seal
+                          if proof.activeLSMLevels != expectedLevels ||
+                             proof.kvMaskSymbolsThisTurn != expectedMaskSyms ||
+                             core.turnSeal != sealVal then
+                            (false, st)
+                          else
+                            let stNext : SessionStateM47a :=
+                              { st with
+                                turnsVerified := st.turnsVerified + 1
+                                totalTokens := st.totalTokens + m
+                                lsmState := nextLSM
+                                transcriptSeal := sealVal
+                                leafTableUsedBatches := st.leafTableUsedBatches + 1 }
+                            (true, stNext)
+
 end KVProve

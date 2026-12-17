@@ -714,4 +714,259 @@ def proveTurnM46 (s : Settings) (t : Tables) (w : Weights) (pw : ProverZKRSWeigh
             warmKVTables := ps.warmKVTables.push newKVTable }
         (.accepted proof, nextPS)
 
+/-! ## 6. Milestone 4.7a — Live Unbounded-Horizon Explicit LSM Re-Blinding Prover (`proveTurnM47a`) -/
+
+/-- Alice's multi-turn prover state for Milestone 4.7a (**Explicit LSM Re-Blinding, Unbounded `N → ∞`**).
+    Holds `SessionStateM47a` (with zero Turn-1 `N_max` cap), plaintext `KVCache`, warm compacted
+    `Array ProverReblindedLSMBlock`s (`size = popcount turnsVerified`), and per-session seed. -/
+structure ProverStateM47a where
+  session : SessionStateM47a
+  kv : KVCache
+  warmLSMBlocks : Array ProverReblindedLSMBlock
+  baseSeed : ByteArray
+  deriving Inhabited
+
+/-- Initialize a fresh Milestone 4.7a `ProverStateM47a` bound to `wc : ZKRSWeightCommitment`
+    with **NO Turn-1 `N_max` hard cap** (unbounded horizon `N → ∞`). -/
+def ProverStateM47a.init (s : Settings) (wc : ZKRSWeightCommitment)
+    (payloadElemsPerTurn : Nat := 64) (numQueries : Nat := 8)
+    (leafTableMaxBatches : Nat := 688127)
+    (baseSeed : ByteArray := blake2bHash "KVProve/SessSeed47a" "default-m47a-session-seed-v1".toUTF8) :
+    ProverStateM47a :=
+  { session := SessionStateM47a.init wc.root payloadElemsPerTurn numQueries leafTableMaxBatches
+    kv := KVCache.empty s.layers
+    warmLSMBlocks := #[]
+    baseSeed := baseSeed }
+
+/-- **Milestone 4.7a Live Prover (`proveTurnM47a`):**
+    Strict every-turn, full 3-pillar FlashProve ZK-RS security with **unbounded-horizon**
+    explicit LSM re-blinding (`N → ∞`, zero Turn-1 `N_max` hard cap), supporting BOTH dense GQA
+    (`s.experts = 0`) and hidden MoE (`s.experts > 0`):
+    1. Enforces `st.withinLeafBudget`, `st.allBlocksWithinMaskBudget`, `chunkConditionsHold`,
+       `matrixInSignedGoldilocksRange`, receipt MAC, and output policy — returning
+       `(.refusedEmpty, ps)` (`0` bytes, `refusedHandsOutNoProofM47a`) on any refusal.
+    2. Packs ALL Turn-`t` intermediate activations & hidden MoE routing tensors into ONE per-turn
+       rate-`1/4` ZK-RS `TraceCommitment` (`C_trace^(t)`), `0` clear activation bytes.
+    3. Commits Turn-`t`'s new KV rows as a fresh level-0 `ReblindedLSMBlock` with only
+       `r_0 = 2^0 * q = q` mask symbols (constant ratio `q / D0`, NOT static `(N_max - 1) * q`).
+    4. Runs Cross-Layer Batched Masked Sumcheck (`proveCrossLayerBatch`) + single Batched
+       Cross-Layer Trace PCS opening (`proveTraceOpening`) + heterogeneous-level past-KV openings
+       against the `popcount(t)` active re-blinded LSM blocks.
+    5. Runs `appendAndReblindLSM` to cascade equal-level binary LSM merges with **brand-new
+       uniform RS randomness** (`r_{ℓ+1} = 2^(ℓ+1) * q`, `usedQueries := 0`) and emit blinded
+       `ReblindMergeProof`s bound into the final Fiat–Shamir `turnSeal` (`"KVProve.FullTurn.M47a.v1"`). -/
+def proveTurnM47a (s : Settings) (t : Tables) (w : Weights) (pw : ProverZKRSWeights)
+    (ps : ProverStateM47a) (turn : Turn) (spans : Array PolicySpan)
+    (receipt? : Option InputReceipt) (macKey : ByteArray)
+    (numQueries : Nat := 8) : TurnVerdictM47a × ProverStateM47a :=
+  let st := ps.session
+  let q := max 1 numQueries
+  -- Hard Budget Gate (leaf-table cap + per-block re-blinded LSM mask budget; NO Turn-1 N_max cap!)
+  if !(st.withinLeafBudget && st.allBlocksWithinMaskBudget && st.queriesPerTurn == q) then
+    (.refusedEmpty, ps)
+  else
+    let tokens := turn.tokens
+    let m := tokens.size
+    let receiptOk : Bool :=
+      match receipt? with
+      | none => true
+      | some rcpt =>
+        rcpt.turnIndex == st.turnsVerified &&
+        verifyReceipt (verifyReceiptMAC macKey) rcpt turn.externalInput
+    if !(wellFormed s t w && pw.commitment.matchesSettings s &&
+         pw.commitment.root == st.weightRoot &&
+         0 < turn.externalInput.size &&
+         s.vocabulary < goldilocksP &&
+         m < goldilocksP &&
+         st.totalTokens + m ≤ s.positions &&
+         (tokens.all fun tok => tok < s.vocabulary) &&
+         isValidPartition spans.toList turn.modelOutput.size && receiptOk) then
+      (.refusedEmpty, ps)
+    else
+      -- 1. Execute exact integer model chunk (supports BOTH dense GQA and hidden MoE!)
+      let embNew := tokens.map fun tok => w.embedding.entry tok
+      let (chunkLayers, newBlocks) := firstLayersChunk s t w ps.kv embNew s.layers
+      let lastNew := streamAbove embNew chunkLayers
+      let chunkFinalNorm := lastNew.map fun row => rmsNorm s.finalBits s.finalShift s.finalEps row
+      let logits := chunkFinalNorm.map fun nm => product nm.out w.head s.vocabulary
+      let choices := logits.map fun lam => firstArgmax (fun v => lam.entry v) s.vocabulary
+      let chunkOk := chunkConditionsHold s chunkLayers chunkFinalNorm m
+      let rangeSafe := matrixInSignedGoldilocksRange embNew && matrixInSignedGoldilocksRange logits
+      let policyOk := spans.toList.all (spanMatchesProvedLogits s.vocabulary logits turn)
+      if !(chunkOk && rangeSafe && policyOk) then
+        (.refusedEmpty, ps)
+      else
+        -- 2. Pack ALL Turn-t intermediate activations into ONE ZK-RS `TraceTableBuilder`
+        let turnSeed := blake2bHash "KVProve/Turn47a"
+          (ps.baseSeed ++ u64ToLEBytes st.turnsVerified.toUInt64)
+        let tb0 := TraceTableBuilder.init (traceMessageWidth s)
+        let (tb1, embSlice) := tb0.addMatrix .embedded 0 embNew s.width
+        let (tb2, layerLayouts) := Id.run do
+          let mut tb := tb1
+          let mut layouts : Array LayerTraceLayout := #[]
+          for l in List.range s.layers do
+            let (tb', layL) := packLayerTrace s l (chunkLayers.entry l) tb
+            tb := tb'
+            layouts := layouts.push layL
+          return (tb, layouts)
+        let finalNormQuots := chunkFinalNorm.map fun nm => nm.quotient
+        let finalNormOuts := chunkFinalNorm.map fun nm => nm.out
+        let (tb3, fnInSlice) := tb2.addMatrix .attnNormIn s.layers lastNew s.width
+        let (tb4, fnQuotSlice) := tb3.addMatrix .attnNormIn s.layers finalNormQuots s.width
+        let (tb5, fnOutSlice) := tb4.addMatrix .finalNormOut s.layers finalNormOuts s.width
+        let (tb6, logitsSlice) := tb5.addMatrix .logits s.layers logits s.vocabulary
+        let (tb7, turnMaskSlice) := tb6.addIntVec .sumcheckMaskPoly s.layers #[0]
+        let (traceCommit, pt) :=
+          commitTrace st.turnsVerified m numQueries tb7 (blake2bHash "KVProve/TrSeed47a" turnSeed)
+        -- 3. Commit new level-0 re-blinded LSM KV block (`r_0 = q`, NO static `(N_max - 1) * q`!)
+        let kvRows := flattenLayerKVRows newBlocks s.keyValueWidth
+        let d0 := max 1 st.lsmState.payloadElemsPerTurn
+        let (newLvl0Pub, newLvl0Warm) :=
+          commitReblindedLevel0Block kvRows st.turnsVerified s.keyValueWidth d0 q
+            (blake2bHash "KVProve/KVSeed47a" turnSeed)
+        let newKVCommit := newLvl0Pub.commitment
+        -- 4. Initialize Fiat–Shamir transcript (`"KVProve.FullTurn.M47a.v1"`)
+        let tr0 := (Transcript.init "KVProve.FullTurn.M47a.v1")
+          |>.absorbBytes "session.weightRoot" pw.commitment.root
+          |>.absorbBytes "session.prevSeal" st.transcriptSeal
+          |>.absorbBytes "turn.traceRoot" traceCommit.zkrsCommit.merkleRoot
+          |>.absorbBytes "turn.newKVRoot" newKVCommit.merkleRoot
+          |>.absorbBytes "turn.tokens" (natArrayToBytes tokens)
+          |>.absorbBytes "turn.choices" (natArrayToBytes choices)
+        -- 5. Prove ZK-RS embedding openings against `pw.embTable`
+        let embCwW := pw.commitment.embCommit.encoding.codewordWidth
+        let (embOpenings, tr1) := Id.run do
+          let mut ops : Array ZKRSColOpening := #[]
+          let mut tr := tr0
+          for _ in List.range m do
+            let (qIdxs, tr') := deriveZKRSQueryCols tr embCwW numQueries
+            ops := ops.push (pw.embTable.openCols qIdxs)
+            tr := tr'
+          return (ops, tr)
+        -- 6. Collect per-layer witnesses, weight-slot bindings, and re-blinded LSM past-KV openings
+        let kvColVars := dimVars s.keyValueWidth
+        let (layerSummaries, layerWitnesses, tr2) := Id.run do
+          let mut summaries : Array LayerSummaryM46 := #[]
+          let mut witnesses : Array LayerSumcheckWitness := #[]
+          let mut tr := tr1
+          for l in List.range s.layers do
+            let layout := layerLayouts.getD l default
+            let isMix := s.isMixture l
+            let qkvWRoot := layerWeightSlotDigest pw.commitment l "qkv"
+            let ffnWRoot := layerWeightSlotDigest pw.commitment l (if isMix then "moe.router" else "dense.gu")
+            let trA := tr
+              |>.absorbBytes "m47a.qkvWRoot" qkvWRoot
+              |>.absorbBytes "m47a.ffnWRoot" ffnWRoot
+            let (rhoL, trB) := trA.challengeE "m47a.rhoLayer"
+            let (rColQKV, trC) := challengeVecE trB "m47a.rColQKV" (dimVars s.queryWidth)
+            let ffnColDim := if isMix && 0 < s.experts then max 1 s.experts else max 1 s.hidden
+            let (rColFFN, trD) := challengeVecE trC "m47a.rColFFN" (dimVars ffnColDim)
+            let (betaMix, trE) := trD.challengeE "m47a.betaMix"
+            let lw := w.perLayer.entry l
+            let lay := chunkLayers.entry l
+            let wit := buildLayerSumcheckWitnessM46 s l lw lay rhoL rColQKV rColFFN betaMix
+            let claim : LayerSumcheckClaim :=
+              { layerIdx := l, claimedSum := innerProdE wit.a wit.b }
+            let (rKV, trF) := challengeVecE trE "m47a.rKV" kvColVars
+            let pastRowIdxs := ps.warmLSMBlocks.map fun pb =>
+              min (l * 2) (pb.block.commitment.numRealRows - 1)
+            let (pastKVOpen, _, trG) :=
+              proveReblindedLSMKVOpening trF ps.warmLSMBlocks pastRowIdxs rKV numQueries
+            let summary : LayerSummaryM46 :=
+              { layerIdx := l
+                isMixture := isMix
+                attnNormInSlice := layout.attnNormIn
+                attnNormOutSlice := layout.attnNormOut
+                qSlice := layout.qSlice
+                kSlice := layout.kSlice
+                vSlice := layout.vSlice
+                attnOutSlice := layout.attnOutSlice
+                ffnNormOutSlice := layout.ffnNormOut
+                layerOutSlice := layout.layerOutSlice
+                moeSelectorSlice := if isMix then some layout.moeSelectorMask else none
+                layerClaim := claim
+                pastKVOpening := pastKVOpen }
+            summaries := summaries.push summary
+            witnesses := witnesses.push wit
+            tr := trG
+          return (summaries, witnesses, tr)
+        -- 7. Prove SINGLE Cross-Layer Batched Masked Sumcheck across ALL `L` layers (`L×` win!)
+        let vLayer := dimVars s.width
+        let sharedMask := deriveSumcheckMaskPoly (blake2bHash "KVProve/CLBMsk47a" turnSeed) vLayer
+        let (crossLayerSC, _, _, tr3) :=
+          proveCrossLayerBatch tr2 vLayer layerWitnesses sharedMask turnMaskSlice
+        -- 8. Prove Hidden `W_head` MatMul Sumcheck + Masked Policy Sumcheck
+        let headWRoot := layerWeightSlotDigest pw.commitment s.layers "head"
+        let (headSC, tr4) :=
+          proveHiddenMaskedMatMul tr3 headWRoot (matrixToE finalNormOuts) w.head
+            s.width s.vocabulary turnMaskSlice (blake2bHash "KVProve/Head47a" turnSeed)
+        let (rhoPol, tr5) := tr4.challengeE "turn47a.policy.rho"
+        let vPol := dimVars m
+        let paddedM := dimPadded m
+        let powVec : Array E := Array.ofFn (n := paddedM) fun ⟨i, _⟩ =>
+          if i < m then powE rhoPol i else zeroE
+        let choiceVec : Array E := Array.ofFn (n := paddedM) fun ⟨i, _⟩ =>
+          if i < m then natToE (choices.getD i 0 + 1) else zeroE
+        let polMask := deriveSumcheckMaskPoly (blake2bHash "KVProve/Pol47a" turnSeed) vPol
+        let (policySC, _, _, tr6) :=
+          proveMaskedSumcheck tr5 powVec choiceVec polMask turnMaskSlice
+        -- 9. Prove SINGLE Batched Cross-Layer Trace PCS Opening against `C_trace^(t)` (1 opening!)
+        let msgVars := dimVars traceCommit.zkrsCommit.encoding.messageWidth
+        let (rBatch, tr7) := challengeVecE tr6 "turn47a.batchTrace.r" msgVars
+        let allSlices :=
+          collectAllTurnSlicesM46 embSlice fnInSlice fnQuotSlice fnOutSlice logitsSlice
+            layerSummaries
+        let (batchedTraceOpen, tr8) := proveTraceOpening tr7 pt allSlices rBatch numQueries
+        -- 10. Cascade binary LSM merges with brand-new uniform RS randomness (`appendAndReblindLSM`)
+        let (nextWarmLSM, nextLSMState, mergeProofs, tr9) :=
+          appendAndReblindLSM tr8 ps.warmLSMBlocks st.lsmState newLvl0Warm numQueries turnSeed
+        let sealVal := tr9.seal
+        let activeLevels := nextLSMState.blocks.map (·.level)
+        let kvMaskSyms :=
+          newLvl0Pub.maskBudget +
+          mergeProofs.foldl (fun acc mp => acc + mp.mergedBlock.maskBudget) 0
+        let maxRatioPct := (100 * q) / d0
+        let coreProof : BatchedTurnProofM46 :=
+          { turnIndex := st.turnsVerified
+            pastLen := st.totalTokens
+            chunkLen := m
+            publicTokens := tokens
+            publicChoices := choices
+            traceCommit := traceCommit
+            newKVCommit := newKVCommit
+            embeddedSlice := embSlice
+            embOpenings := embOpenings
+            layerSummaries := layerSummaries
+            crossLayerSumcheck := crossLayerSC
+            finalNormInSlice := fnInSlice
+            finalNormQuotSlice := fnQuotSlice
+            finalNormOutSlice := fnOutSlice
+            logitsSlice := logitsSlice
+            headSumcheck := headSC
+            policySumcheck := policySC
+            batchedTraceOpening := batchedTraceOpen
+            turnSeal := sealVal }
+        let proof : ReblindedTurnProofM47a :=
+          { coreProof := coreProof
+            newLevel0Block := newLvl0Pub
+            lsmMergeProofs := mergeProofs
+            activeLSMLevels := activeLevels
+            kvMaskSymbolsThisTurn := kvMaskSyms
+            maxMaskRatioPct := maxRatioPct }
+        let newKVBlock : KVCache := { len := m, layers := newBlocks, pastOk := chunkOk }
+        let nextKV := KVCache.append ps.kv newKVBlock chunkOk
+        let nextSession : SessionStateM47a :=
+          { st with
+            turnsVerified := st.turnsVerified + 1
+            totalTokens := st.totalTokens + m
+            lsmState := nextLSMState
+            transcriptSeal := sealVal
+            leafTableUsedBatches := st.leafTableUsedBatches + 1 }
+        let nextPS : ProverStateM47a :=
+          { ps with
+            session := nextSession
+            kv := nextKV
+            warmLSMBlocks := nextWarmLSM }
+        (.accepted proof, nextPS)
+
 end KVProve

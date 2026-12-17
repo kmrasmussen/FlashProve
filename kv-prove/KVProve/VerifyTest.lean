@@ -71,6 +71,22 @@ open KVProve
 #print axioms KVProve.m46_nvlinkBarriers_asymptotic_depth_L
 #print axioms KVProve.m46_batchedTracePCS_depth_asymptotic
 #print axioms KVProve.exec_proveTurnM46_asymptotic_composition
+-- Milestone 4.7a Extrinsic Cost, Roofline & Unbounded-Horizon Asymptotics Axioms
+#print axioms KVProve.proveTurnM47a_refusedHandsOutNoProof
+#print axioms KVProve.proveTurnM47a_zero_clear_activations
+#print axioms KVProve.verifyTurnM47a_rejects_refusedEmpty
+#print axioms KVProve.proveTurnM47a_refused_when_leafBudget_exhausted
+#print axioms KVProve.verifyTurnM47a_rejects_exhausted_budget
+#print axioms KVProve.exec_m47a_maskBudget_never_exhausted
+#print axioms KVProve.exec_m47a_maskRatio_const_unbounded
+#print axioms KVProve.exec_m47a_totalMaskSymbols_strict_lt_static
+#print axioms KVProve.roofline_m47a_strict_lt_static_N512_8B
+#print axioms KVProve.roofline_m47a_strict_lt_static_N512_70B
+#print axioms KVProve.roofline_m47a_strict_lt_static_N512_400B_B24
+#print axioms KVProve.m47a_static_kvMask_quadratic
+#print axioms KVProve.m47a_reblinded_kvMask_nlogn
+#print axioms KVProve.m47a_reblinded_maskRatio_O1
+#print axioms KVProve.exec_proveTurnM47a_asymptotic_composition
 
 namespace KVProveVerifyTest
 
@@ -1032,6 +1048,178 @@ def runM46Tests : IO UInt32 := do
   IO.println "\nALL MILESTONE 4.6 TESTS PASSED (Live Dense GQA + Hidden MoE + Refusal Discipline + 12/12 Adversarial Rejections)!"
   return 0
 
+/-! ## 7. Milestone 4.7a End-to-End Live Test (Explicit LSM Re-Blinding, 5-Turn Binary Merges + Attack 13a) -/
+
+def runM47aTests : IO UInt32 := do
+  IO.println "\n================================================================================"
+  IO.println "MILESTONE 4.7a: FLAGSHIP END-TO-END LIVE TEST (Explicit LSM Re-Blinding, N -> inf)"
+  IO.println "================================================================================"
+  let s : Settings := { mkSettings with positions := 32 }
+  let tables := mkTables 32 4
+  let weights := mkWeights s
+  let macKey := "kv-prove-m47a-test-mac-key".toUTF8
+  let extInputs : Array (Array Nat) := #[#[1, 2], #[3, 4], #[5, 6], #[7, 8], #[9, 10]]
+  let q : Nat := 4
+  let d0 : Nat := s.layers * 2 * 4 * s.keyValueWidth
+
+  -- Generate 5 honest Dense GQA turns (exercising binary LSM merges at Turn 2 & Turn 4!)
+  let mut genKV := KVCache.empty s.layers
+  let mut denseTurns : Array Turn := #[]
+  for idx in List.range extInputs.size do
+    match generateGreedyTurn s tables weights genKV extInputs[idx]! 2 with
+    | none =>
+      IO.println s!"FAIL: generateGreedyTurn (Dense M4.7a) failed on turn {idx + 1}"
+      return 1
+    | some (turn, nextKV) =>
+      denseTurns := denseTurns.push turn
+      genKV := nextKV
+  let (wcD, pwD) := commitZKRSWeights s weights 24
+
+  -- [7a] 5-Turn Dense GQA with Explicit LSM Re-Blinding (merges at T2 & T4!)
+  IO.println "\n[7a] Dense GQA (L=2, d=8, 5 turns, q=4): Live M4.7a Explicit LSM Re-Blinding"
+  let mut ps47D := ProverStateM47a.init s wcD d0 q
+  let mut st47D := SessionStateM47a.init wcD.root d0 q
+  let mut savedT2Proof : ReblindedTurnProofM47a := default
+  let mut savedT2StBefore : SessionStateM47a := st47D
+  let mut savedT2Turn : Turn := default
+  let mut savedT2Spans : Array PolicySpan := #[]
+  let mut totalReblindMaskSymsD : Nat := 0
+  let mut totalMergesD : Nat := 0
+  for idx in List.range denseTurns.size do
+    let turn := denseTurns[idx]!
+    let spans : Array PolicySpan := (PolicySpan.allExact turn.modelOutput.size).toArray
+    let (v47, psNext) := proveTurnM47a s tables weights pwD ps47D turn spans none macKey q
+    match v47 with
+    | .accepted p47 =>
+      let (ok47, stNext) := verifyTurnM47a s wcD st47D turn spans none macKey q v47
+      if !ok47 || m47aTurnExplicitActivationBytes p47 != 0 then
+        IO.println s!"FAIL: Dense M4.7a verification failed on Turn {idx + 1}"
+        return 1
+      if idx == 1 then
+        savedT2Proof := p47
+        savedT2StBefore := st47D
+        savedT2Turn := turn
+        savedT2Spans := spans
+      totalReblindMaskSymsD := totalReblindMaskSymsD + m47aKVMaskSymbols p47
+      totalMergesD := totalMergesD + p47.lsmMergeProofs.size
+      let staticPerTurn := (denseTurns.size - 1) * q
+      IO.println s!"  Dense T{idx + 1}: accept={ok47} | merges={p47.lsmMergeProofs.size} | activeLevels={p47.activeLSMLevels.toList} | maskSyms(stat->reb)={staticPerTurn}->{m47aKVMaskSymbols p47} | proof={reblindedTurnProofM47aBytes p47} B | clearAct={m47aTurnExplicitActivationBytes p47} B -> PASS"
+      ps47D := psNext
+      st47D := stNext
+    | .refusedEmpty =>
+      IO.println s!"FAIL: Unexpected refusal on honest Dense M4.7a Turn {idx + 1}"
+      return 1
+  if totalMergesD != 3 || st47D.lsmState.blocks.size != 2 then
+    IO.println s!"FAIL: Expected 3 binary LSM merges (T2:1, T4:2) and 2 active blocks after T5, got merges={totalMergesD}, blocks={st47D.lsmState.blocks.size}"
+    return 1
+  IO.println s!"  Dense 5-turn summary: totalMerges={totalMergesD} (T2:1, T4:2), staticMaskSyms={staticTotalMaskSymbols 5 q}, reblindMaskSyms={totalReblindMaskSymsD} -> PASS"
+
+  -- [7b] 5-Turn Hidden MoE with Explicit LSM Re-Blinding (merges at T2 & T4!)
+  IO.println "\n[7b] Hidden MoE (L=2, experts=2, 5 turns, q=4): Live M4.7a Explicit LSM Re-Blinding"
+  let sMoE : Settings := { s with experts := 2, expertHidden := 8 }
+  let mkMoELw (l seed : Nat) : LayerWeights :=
+    let isMix := sMoE.isMixture l
+    let shH := if isMix then sMoE.expertHidden else sMoE.hidden
+    { query := mkMatrix sMoE.width sMoE.queryWidth (seed + 10)
+      key := mkMatrix sMoE.width sMoE.keyValueWidth (seed + 20)
+      value := mkMatrix sMoE.width sMoE.keyValueWidth (seed + 30)
+      output := mkMatrix sMoE.queryWidth sMoE.width (seed + 40)
+      shared := mkGatedWeights sMoE.width shH (seed + 50)
+      router := if isMix then mkMatrix sMoE.width sMoE.experts (seed + 60) else #[]
+      routed := if isMix then
+          tabulate sMoE.experts fun e =>
+            mkGatedWeights sMoE.width sMoE.expertHidden (seed + 70 + e * 10)
+        else #[] }
+  let weightsMoE : Weights :=
+    { embedding := mkMatrix sMoE.vocabulary sMoE.width 1
+      perLayer := tabulate sMoE.layers fun l => mkMoELw l (100 * (l + 1))
+      head := mkMatrix sMoE.width sMoE.vocabulary 999 }
+  let mut genKVMoE := KVCache.empty sMoE.layers
+  let mut moeTurns : Array Turn := #[]
+  for idx in List.range extInputs.size do
+    match generateGreedyTurn sMoE tables weightsMoE genKVMoE extInputs[idx]! 2 with
+    | none =>
+      IO.println s!"FAIL: generateGreedyTurn (MoE M4.7a) failed on turn {idx + 1}"
+      return 1
+    | some (turn, nextKV) =>
+      moeTurns := moeTurns.push turn
+      genKVMoE := nextKV
+  let (wcM, pwM) := commitZKRSWeights sMoE weightsMoE 24
+  let mut ps47M := ProverStateM47a.init sMoE wcM d0 q
+  let mut st47M := SessionStateM47a.init wcM.root d0 q
+  let mut totalMergesM : Nat := 0
+  for idx in List.range moeTurns.size do
+    let turn := moeTurns[idx]!
+    let spans : Array PolicySpan := (PolicySpan.allExact turn.modelOutput.size).toArray
+    let (v47, psNext) := proveTurnM47a sMoE tables weightsMoE pwM ps47M turn spans none macKey q
+    match v47 with
+    | .accepted p47 =>
+      let (ok47, stNext) := verifyTurnM47a sMoE wcM st47M turn spans none macKey q v47
+      let ls1 := p47.coreProof.layerSummaries.getD 1 default
+      if !ok47 || !ls1.isMixture || ls1.moeSelectorSlice.isNone || m47aTurnExplicitActivationBytes p47 != 0 then
+        IO.println s!"FAIL: MoE M4.7a verification failed on Turn {idx + 1}"
+        return 1
+      totalMergesM := totalMergesM + p47.lsmMergeProofs.size
+      IO.println s!"  MoE   T{idx + 1}: accept={ok47} | merges={p47.lsmMergeProofs.size} | activeLevels={p47.activeLSMLevels.toList} | maskSyms={m47aKVMaskSymbols p47} | proof={reblindedTurnProofM47aBytes p47} B | clearAct={m47aTurnExplicitActivationBytes p47} B -> PASS"
+      ps47M := psNext
+      st47M := stNext
+    | .refusedEmpty =>
+      IO.println s!"FAIL: Unexpected refusal on honest MoE M4.7a Turn {idx + 1}"
+      return 1
+  if totalMergesM != 3 || st47M.lsmState.blocks.size != 2 then
+    IO.println s!"FAIL: Expected 3 binary LSM merges on MoE, got {totalMergesM}"
+    return 1
+
+  -- [7c] M4.7a Refusal Discipline (`refusedHandsOutNoProofM47a`)
+  let stEx47 : SessionStateM47a := { st47D with leafTableUsedBatches := st47D.leafTableMaxBatches }
+  let psEx47 : ProverStateM47a := { ps47D with session := stEx47 }
+  let (refV47, _) := proveTurnM47a s tables weights pwD psEx47 savedT2Turn savedT2Spans none macKey q
+  let (verRef47, _) := verifyTurnM47a s wcD stEx47 savedT2Turn savedT2Spans none macKey q refV47
+  let (verAccEx47, _) := verifyTurnM47a s wcD stEx47 savedT2Turn savedT2Spans none macKey q (.accepted savedT2Proof)
+  if turnVerdictM47aBytes refV47 != 0 || verRef47 || verAccEx47 then
+    IO.println "FAIL: M4.7a refusal discipline check failed"
+    return 1
+  IO.println s!"\n[7c] M4.7a Refusal Discipline: bytes={turnVerdictM47aBytes refV47}, verifyRefused={verRef47}, verifyExhausted={verAccEx47} -> PASS"
+
+  -- [7d] Attack 13a: Stale-Mask Reuse & Forged LSM Merge Consistency Proof (13/13 Rejections!)
+  IO.println "\n[7d] Attack 13a (Completing 13/13 Adversarial Rejection Suite)"
+  let mp0 := savedT2Proof.lsmMergeProofs[0]!
+  -- 13a-i: Stale-mask reuse (non-zero `usedQueries` on merged block instead of fresh `0`)
+  let badMp1 := { mp0 with mergedBlock := { mp0.mergedBlock with usedQueries := q } }
+  let badP1 := { savedT2Proof with lsmMergeProofs := #[badMp1] }
+  let (ok13a1, st13a1) :=
+    verifyTurnM47a s wcD savedT2StBefore savedT2Turn savedT2Spans none macKey q (.accepted badP1)
+  -- 13a-ii: Forged LSM merge payload evaluation (`maskedEvalMerged` tampered)
+  let badMp2 := { mp0 with maskedEvalMerged := addE mp0.maskedEvalMerged oneE }
+  let badP2 := { savedT2Proof with lsmMergeProofs := #[badMp2] }
+  let (ok13a2, st13a2) :=
+    verifyTurnM47a s wcD savedT2StBefore savedT2Turn savedT2Spans none macKey q (.accepted badP2)
+  -- 13a-iii: Forged LSM merge RS codeword column leaf
+  let mLeaf := mp0.mergedOpening.codewordColLeaves[0]!
+  let badMLeaf := mLeaf.set! 0 (addF (mLeaf[0]!) 1)
+  let badMOpen : ZKRSColOpening :=
+    { mp0.mergedOpening with
+      codewordColLeaves := mp0.mergedOpening.codewordColLeaves.set! 0 badMLeaf }
+  let badMp3 := { mp0 with mergedOpening := badMOpen }
+  let badP3 := { savedT2Proof with lsmMergeProofs := #[badMp3] }
+  let (ok13a3, st13a3) :=
+    verifyTurnM47a s wcD savedT2StBefore savedT2Turn savedT2Spans none macKey q (.accepted badP3)
+  -- 13a-iv: Dropped LSM merge proof on a carry-chain merge turn
+  let badP4 := { savedT2Proof with lsmMergeProofs := #[] }
+  let (ok13a4, st13a4) :=
+    verifyTurnM47a s wcD savedT2StBefore savedT2Turn savedT2Spans none macKey q (.accepted badP4)
+  let ok13a := ok13a1 || ok13a2 || ok13a3 || ok13a4
+  let unchanged13a :=
+    st13a1.turnsVerified == savedT2StBefore.turnsVerified &&
+    st13a2.turnsVerified == savedT2StBefore.turnsVerified &&
+    st13a3.turnsVerified == savedT2StBefore.turnsVerified &&
+    st13a4.turnsVerified == savedT2StBefore.turnsVerified
+  IO.println s!"  Attack 13a (Stale-mask reuse & forged LSM merge proof): accept={ok13a} (staleMask={ok13a1}, badPayload={ok13a2}, badLeaf={ok13a3}, droppedMerge={ok13a4}), stateUnchanged={unchanged13a} -> {if !ok13a && unchanged13a then "REJECTED (PASS)" else "FAIL"}"
+  if ok13a || !unchanged13a then return 1
+
+  IO.println "\nALL MILESTONE 4.7a TESTS PASSED (5-Turn Dense GQA + 5-Turn Hidden MoE + Binary LSM Merges + Refusal Discipline + 13/13 Adversarial Rejections)!"
+  return 0
+
 end KVProveVerifyTest
 
 def main : IO UInt32 := do
@@ -1039,4 +1227,6 @@ def main : IO UInt32 := do
   if rc1 != 0 then return rc1
   let rc2 ← KVProveVerifyTest.runM32Tests
   if rc2 != 0 then return rc2
-  KVProveVerifyTest.runM46Tests
+  let rc3 ← KVProveVerifyTest.runM46Tests
+  if rc3 != 0 then return rc3
+  KVProveVerifyTest.runM47aTests

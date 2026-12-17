@@ -441,6 +441,27 @@ def printFiveRegimeScoreboard : IO Unit := do
       padL 12 s!"{row.m32Barriers}->{row.m46Barriers}")
   IO.println ""
 
+def printLongHorizonReblindTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "11. LONG-HORIZON UNBOUNDED STREAMING SCALING (N = 10, 65, 256, 512, c=128, q=128)"
+  IO.println "    Before (Static M4.6) -> After (Explicit LSM Re-Blinding M4.7a, N -> inf)"
+  IO.println "================================================================================"
+  IO.println ("  " ++ padR 26 "Model / Cluster" ++ padL 5 "N" ++
+    padL 11 "StatMask%" ++ padL 11 "RebMask%" ++
+    padL 13 "StatMaskSym" ++ padL 13 "RebMaskSym" ++
+    padL 11 "StatWall" ++ padL 11 "RebWall" ++ padL 12 "BlowupSaved")
+  for row in evalLongHorizonReblindTable 128 128 do
+    IO.println ("  " ++ padR 26 row.modelLabel ++
+      padL 5 s!"{row.turns}" ++
+      padL 11 (fmtPct1 row.staticMaskBps 10_000) ++
+      padL 11 (fmtPct1 row.reblindMaskBps 10_000) ++
+      padL 13 s!"{row.staticKVMaskSymbols}" ++
+      padL 13 s!"{row.reblindKVMaskSymbols}" ++
+      padL 11 s!"{fmtUsAsSec row.staticWallUs}s" ++
+      padL 11 s!"{fmtUsAsSec row.reblindWallUs}s" ++
+      padL 12 (fmtPct1 row.kvBlowupSavedBps 10_000))
+  IO.println ""
+
 def runReport : IO UInt32 := do
   let calOk ← runCalibrationCheck
   if !calOk then
@@ -462,6 +483,7 @@ def runReport : IO UInt32 := do
   printRooflineClusterTable
   printFormalAblationTable
   printFiveRegimeScoreboard
+  printLongHorizonReblindTable
   return 0
 
 end KVProveReport

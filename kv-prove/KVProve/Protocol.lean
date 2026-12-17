@@ -132,6 +132,10 @@ structure ProverConfig where
   /-- Milestone 4.6: collapse per-layer Trace PCS openings (`14L + 4`) into ONE cross-layer
       RLC-folded `TraceOpeningProof` against `C_trace^(t)` (`O(L log(Lcd)) → O(log(Lcd) + L)`). -/
   batchedCrossLayerTracePCS : Bool := false
+  /-- Milestone 4.7a: explicit binary-LSM re-blinding on merges (`r_ℓ = 2^ℓ · q`, constant
+      `O(1)` mask-to-data ratio `q / D0` for unbounded horizon `N → ∞`, eliminating static
+      `(N_max - 1) · q` Turn-1 KV mask blowup). -/
+  explicitLSMReblind : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- Locked Milestone 3b baseline configuration. -/
@@ -152,6 +156,13 @@ def ProverConfig.m46FullZK : ProverConfig :=
   { ProverConfig.m32FullZK with
     crossLayerBatchSumcheck := true
     batchedCrossLayerTracePCS := true }
+
+/-- Full Milestone 4.7a Flagship Unbounded-Horizon configuration: M4.6 Full ZK +
+    Explicit Binary-LSM Re-Blinding (`explicitLSMReblind = true`, `O(1)` mask ratio `q / D0`,
+    `O(N q log N)` total mask work vs. static `Θ(N² q)`, unbounded `N → ∞`). -/
+def ProverConfig.m47aFullZK : ProverConfig :=
+  { ProverConfig.m46FullZK with
+    explicitLSMReblind := true }
 
 /-- Tracks both FlashProve's Leaf-Table query budget (`batches-per-leaf-table = 688,127` in
     `docs/figures.tsv`) and per-KV-block blinding/salting parameters for multi-turn weight hiding. -/
