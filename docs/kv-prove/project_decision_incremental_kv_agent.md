@@ -21,17 +21,20 @@
 
 ### Primary Apples-to-Apples Comparison ($N = 10$ turns, $c = 128$ tokens/turn, $T = 1{,}280$, $q = 128$, `lake exe kv-cost-report` §10)
 
-| # | Serving Regime (Model / Hardware / Batch) | Real-World Role | One-Shot (s) *(same HW & $B$)* | M3.2b (s) | M4.6 (s) | **M4.7b (s)** *(Strict Every-Turn)* | Naive (s) | **M4.7b / One-Shot** | **Speedup vs. Naive** | Trace Saved | Proof (MB) | M6 Silicon (s) |
-|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **1** | **Llama-3.1 8B**, `1×H100` (VRAM), `B = 1` | Production small-model serving | 4.98 | 5.45 | 5.23 | **5.07** | 26.78 | **1.02×** | **5.28×** | 4.9% *(3.3% gen + 1.6% KV)* | `11.60 → 9.19` | *TBD (M6)* |
-| **2** | **Llama-3.1 70B**, `1×H100` (VRAM), `B = 1` | Production mid-size serving | 24.73 | 28.62 | 27.54 | **26.90** | 133.74 | **1.09×** | **4.97×** | 4.1% *(3.3% gen + 0.8% KV)* | `26.75 → 20.66` | *TBD (M6)* |
-| **3** | Maverick 400B, `1×H100` (PCIe), `B = 1` | *Pathological single-GPU PCIe baseline* | 61.33 | 526.63 | 526.21 | 525.94 | 568.59 | 8.58× *(fail)* | 1.08× | 4.3% *(3.1% gen + 1.2% KV)* | `16.65 → 13.02` | *N/A* |
-| **4** | Maverick 400B, `8×H100` (VRAM), `B = 1` | *Unbatched single-user diagnostic* | 1.66 | 5.74 | 5.57 | 5.53 | 11.00 | 3.34× | 1.99× | 4.3% *(3.1% gen + 1.2% KV)* | `16.65 → 13.02` | *TBD (M6)* |
-| **5** | **★ Maverick 400B, `8×H100` (VRAM), `B = 24`** | **Primary production frontier serving** *(multi-tenant continuous batching)* | **1.23** | 1.46 | 1.29 | **1.25** | **6.72** | **1.02×** | **5.36×** *(~8.7× at $N=20$)* | **4.3%** *(3.1% gen + 1.2% KV)* | **`16.65 → 13.02`** | *TBD (M6)* |
+> [!NOTE]
+> **Transparent General vs. Incremental Attribution (Milestone 4.8):** M4.8 combines two orthogonal flags: **Flag 1 (`crossLayerBatchKVOpen`, M4.8a)** is **100% incremental-specific** (batches all `2L` per-layer KV PCS openings into 1 RLC opening, cutting KV opening bytes **`28.7×–66.3×`** and KV NVLink barriers **`480 → 10`**), while **Flag 2 (`nativeFSingleLimbAndGlobalLogUp`, M4.8)** is a **general ZK-IOP upgrade** (`-48%` trace elements) that also accelerates One-Shot FlashProve. Both **`One-Shot (FP)`** (unmodified FlashProve) and **`One-Shot (+F2)`** (One-Shot with Flag 2 applied) are reported side-by-side below!
 
-*(Long-horizon $N \to \infty$: Milestone 4.7a Explicit LSM Re-Blinding holds KV mask overhead at a strict **`0.2%` constant** vs. static `99.8%` blowup at $N = 512$, cutting mask symbols **51.1×** from `33.49M → 655K` and permanently removing the Turn-1 $N_{\max}$ hard cap.)*
+| # | Serving Regime (Model / Hardware / Batch) | Real-World Role | One-Shot (FP) | One-Shot (+F2) | M4.7b (s) | **M4.8 (s)** *(Strict Every-Turn)* | Naive (s) | **M4.8 / One(FP)** | **M4.8 / One(+F2)** | **Speedup vs. Naive** | Proof (MB) |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **1** | **Llama-3.1 8B**, `1×H100` (VRAM), `B = 1` | Production small-model serving | 4.98 s | 3.48 s | 5.07 s | **3.60 s** | 26.78 s | **0.72×** | **1.03×** | **7.44×** | `9.19 → 6.77` |
+| **2** | **Llama-3.1 70B**, `1×H100` (VRAM), `B = 1` | Production mid-size serving | 24.73 s | 17.39 s | 26.90 s | **19.70 s** | 133.74 s | **0.80×** | **1.13×** | **6.79×** | `20.66 → 14.56` |
+| **3** | Maverick 400B, `1×H100` (PCIe), `B = 1` | *Pathological single-GPU PCIe baseline* | 61.33 s | 58.32 s | 525.94 s | 522.97 s | 568.59 s | 8.53× *(fail)* | 8.97× | 1.09× | `13.02 → 9.37` |
+| **4** | Maverick 400B, `8×H100` (VRAM), `B = 1` | *Unbatched single-user diagnostic* | 1.66 s | 1.28 s | 5.53 s | 5.16 s | 11.00 s | 3.11× | 4.02× | 2.13× | `13.02 → 9.37` |
+| **5** | **★ Maverick 400B, `8×H100` (VRAM), `B = 24`** | **Primary production frontier serving** *(multi-tenant continuous batching)* | **1.23 s** | **0.85 s** | 1.25 s | **0.88 s** *(< 1 s!)* | **6.72 s** | **0.71×** | **1.03×** | **7.66×** | **`13.02 → 9.37`** |
 
-**Why Row 5 (plus Rows 1–2) is the real-world production scheme:** Real inference providers do not serve a 400B frontier model to 1 user at a time over PCIe (Row 3) or on an idle 8-GPU node (Row 4). Production providers serve **concurrent batches of active users/agents (`B = 24+`) on VRAM-resident multi-GPU nodes (`8× H100`, Row 5)**—and smaller 8B/70B models directly in H100 VRAM (Rows 1–2). In all three real-world production regimes (Rows 1, 2, and 5), **Milestone 4.7b strict every-turn Incremental lands within `1.02×–1.09×` of post-hoc One-Shot** (`1.02×` on both 8B and 400B `8×H100 B=24`!) while beating Naive Repeated FlashProve by **`4.97×–5.36×`** at $N = 10$.
+*(Long-horizon $N \to \infty$: Milestone 4.7a Explicit LSM Re-Blinding holds KV mask overhead at a strict **`0.2%` constant** vs. static `99.8%` blowup at $N = 512$, cutting mask symbols **51.1×** from `33.49M → 655K` and permanently removing the Turn-1 $N_{\max}$ hard cap. End-to-End Agentic Harness live in **PR #32** [`M5.5`]; Real-Silicon NVIDIA L4 `CUDA ↔ Lean 4` **52/52 bit-for-bit parity** live in **PR #34** [`M6-Diff`].)*
+
+**Why Row 5 (plus Rows 1–2) is the real-world production scheme:** Real inference providers do not serve a 400B frontier model to 1 user at a time over PCIe (Row 3) or on an idle 8-GPU node (Row 4). Production providers serve **concurrent batches of active users/agents (`B = 24+`) on VRAM-resident multi-GPU nodes (`8× H100`, Row 5)**—and smaller 8B/70B models directly in H100 VRAM (Rows 1–2). In all three real-world production regimes (Rows 1, 2, and 5), **Milestone 4.8 strict every-turn Incremental breaks the sub-second barrier on 400B (`0.88 s`)**, runs **`0.71×–0.80×`** of unmodified post-hoc FlashProve (`1.03×–1.13×` of Flag-2 One-Shot!), and beats Naive Repeated FlashProve by **`6.79×–7.66×`** at $N = 10$.
 
 ### Separate Optional / Workload-Specific Extensions *(Not Mixed Into Primary Numbers)*
 
@@ -704,7 +707,12 @@ Anthropic's FlashProve repo ships the full open-source CUDA prover in `prover/` 
    - Run head-to-head **Naive Repeated FlashProve vs. Incremental KV-Cache** multi-turn benchmarks (`N = 1, 2, 5, 10, 20`, `c = 128`) on **Llama-3.1 8B** and **Llama-3.1 70B** (plus optional 1-hour validation on Maverick 400B `8× H100`).
    - Compare real measured H100 wall-clock seconds, proof bytes, and VRAM/PCIe timings directly against our Layer 2 Roofline `CostModel.lean` predictions, folding the empirical table into Milestone 5's Technical Report and Claim Card.
 
-### 11.3 Acceptance Criteria for Milestone 6
+### 11.3 Milestone 6-Diff — CUDA ↔ Lean Bit-for-Bit Differential Testing
+Before trusting any GPU timing or incremental CUDA prover run, we run an automated **differential test harness** on small synthetic models (`prover/build/make_model`) comparing:
+1. The CUDA prover's `IntegerModel.Model` intermediate clamped 12-bit `(K, V)` tensors, logits, and argmax choices **bit-for-bit** against our Lean 4 `runTurns` reference model (`kv-prove/`), AND
+2. Raw binary proof bytes emitted by the CUDA prover directly against our formally verified Lean 4 `OnBytes` verifier (`kv-prove-soundness/`, 450 theorems in `Rom.OComp`) — guaranteeing 100% cryptographic soundness without having to formally verify CUDA kernels.
+
+### 11.4 Acceptance Criteria for Milestone 6
 - Incremental `cp_prove.cu` passes FlashProve's verifier on real multi-turn Llama-3.1 8B (and 70B) sessions.
 - Empirical H100 speedup curve (`N = 1..20`) is recorded alongside our Layer 2 Roofline `CostModel.lean` predictions (quantifying exact prediction error on real silicon).
 

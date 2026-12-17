@@ -1,0 +1,8 @@
+=== Run #17: Real Qwen/Qwen2.5-7B-Instruct Witness Capture Overhead (No-Capture vs GPU-Ring vs CPU-D2H) ===
+Date: 2026-12-17T19:36:26Z (20:36 CET)
+Script: prover/tests/bench_witness_capture_overhead_l4.py (branch exp1-green-ctx-bench @ 22b887c7)
+GPU: NVIDIA L4 | PyTorch 2.8.0+cu129 | transformers 5.27.1
+Loaded Qwen/Qwen2.5-7B-Instruct: 28 layers, d=3584, VRAM=15.28 GB
+B=1 (32 tok, 6.42 MB witness): No-Capture = 1852.4 ms | GPU-Ring = 1853.4 ms (+0.05%) | CPU-D2H = 1978.1 ms (+6.78%)
+B=4 (32 tok, 25.69 MB witness): No-Capture = 1933.5 ms | GPU-Ring = 1935.7 ms (+0.11%) | CPU-D2H = 2067.2 ms (+6.91%)
+WITNESS_CAPTURE_RUN17_DONE
