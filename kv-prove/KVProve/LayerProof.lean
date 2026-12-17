@@ -724,4 +724,571 @@ def proveLayerTurn (s : Settings) (tables : Tables) (w : Weights) (pw : ProverWe
       downProducts, wDownProof, layerOut := lyr.out }
   (proof, tr16)
 
+/-! ## 7. Milestone 3.1b — RLC-Fused & LSM-Compacted `F`-Native Layer Proof (`LayerTurnProofM31`) -/
+
+/-- Cross-turn key score step proof over compacted LSM `F`-native KV blocks. -/
+structure CrossScoreStepProofM31 where
+  layer : Nat
+  queryPos : Nat
+  head : Nat
+  /-- Per-active-block `gammaSub`-folded score claims (length `kvState.blocks.size = popcount pastTurns`). -/
+  claimedScores : Array E
+  sumcheck : SumcheckProof
+  kvOpening : FLeafFoldedKVOpeningProof
+  deriving Inhabited
+
+/-- Cross-turn value-row step proof over compacted LSM `F`-native KV blocks. -/
+structure CrossValueRowStepProofM31 where
+  step : Nat
+  kvOpening : FLeafFoldedKVOpeningProof
+  deriving Inhabited
+
+/-- Milestone 3.1b optimized dense GQA layer proof:
+    - RLC-fused `RLCQKVProof` (`Wq, Wk, Wv` in 1 Sumcheck instead of 3)
+    - RLC-fused `RLCGateUpProof` (`W_gate, W_up` in 1 Sumcheck instead of 2)
+    - Total 4 MatMul Sumchecks/layer instead of 7 (42.9% reduction)
+    - `F`-native 8-byte folded KV openings over `CompactedKVState` (`popcount pastTurns` roots). -/
+structure LayerTurnProofM31 where
+  layerIdx : Nat
+  attnNorm : RMSNormProof
+  queryProducts : Matrix
+  keyProducts : Matrix
+  valueProducts : Matrix
+  qkvProof : RLCQKVProof
+  wideQuery : Matrix
+  wideKey : Matrix
+  wideValue : Matrix
+  query : Matrix
+  key : Matrix
+  value : Matrix
+  qkvFits16Proof : Fits16LogUpProof
+  qkvClampProof : ActiveTableLogUpProof
+  heads : Array (Array HeadWitness)
+  crossScoreProofs : Array CrossScoreStepProofM31
+  crossValRowProofs : Array CrossValueRowStepProofM31
+  exLogUp : LogUpProof
+  woProducts : Matrix
+  woProof : BatchMatMulProof
+  attnOut : Matrix
+  ffnNorm : RMSNormProof
+  gateProducts : Matrix
+  upProducts : Matrix
+  gateUpProof : RLCGateUpProof
+  activation : Matrix
+  up : Matrix
+  ffnFits16Proof : Fits16LogUpProof
+  siluLogUp : ActiveTableLogUpProof
+  downProducts : Matrix
+  wDownProof : BatchMatMulProof
+  layerOut : Matrix
+  deriving Inhabited
+
+/-- **Milestone 3.1b Verifier (`verifyLayerTurnM31`):** Verify layer `l` using RLC-fused MatMul
+    Sumchecks (4/layer) and `F`-native 8-byte folded KV openings against `kvState : CompactedKVState`. -/
+def verifyLayerTurnM31 (s : Settings) (tables : Tables) (wc : WeightCommitment)
+    (kvState : CompactedKVState) (pastLen : Nat) (l : Nat) (xIn : Matrix) (numQueries : Nat)
+    (tr : Transcript) (proof : LayerTurnProofM31) : Option (Matrix × LayerKV × Transcript) :=
+  let m := xIn.size
+  let p := s.perLayer.entry l
+  let dh := s.headDim
+  let gqaRatio := s.queryHeads / s.keyValueHeads
+  if proof.layerIdx != l || s.isMixture l then
+    none
+  else
+    -- Step 1: Pre-attention RMSNorm
+    match verifyRMSNormChunk tr p.attentionBits p.attentionShift p.attentionEps xIn proof.attnNorm with
+    | none => none
+    | some tr1 =>
+      let aE := matrixToE proof.attnNorm.out
+      -- Step 2: Single RLC-fused Q/K/V MatMul Sumcheck against `C_M`
+      match verifyRLCQKV tr1 wc
+              (weightMatrixIndex s.layers .wq l)
+              (weightMatrixIndex s.layers .wk l)
+              (weightMatrixIndex s.layers .wv l)
+              s.width s.queryWidth s.keyValueWidth
+              aE (matrixToE proof.queryProducts) (matrixToE proof.keyProducts)
+              (matrixToE proof.valueProducts) numQueries proof.qkvProof with
+      | none => none
+      | some tr4 =>
+        -- Step 3: RoPE rotation at absolute position `pastLen + u` + shift + fits16 + 12-bit clamp
+        let ropeShiftOk : Bool :=
+          proof.wideQuery.size == m && proof.wideKey.size == m && proof.wideValue.size == m &&
+          proof.query.size == m && proof.key.size == m && proof.value.size == m &&
+          (List.range m).all fun u =>
+            let absPos := pastLen + u
+            let cosine :=
+              if p.rotary then tables.cosine.entry absPos
+              else tabulate (dh / 2) fun _ => 2 ^ s.rotaryScale
+            let sine :=
+              if p.rotary then tables.sine.entry absPos
+              else tabulate (dh / 2) fun _ => 0
+            let rotQ := rotate cosine sine dh (proof.queryProducts.entry u)
+            let rotK := rotate cosine sine dh (proof.keyProducts.entry u)
+            let expWQ := rotQ.map fun e => roundShift e p.queryShift
+            let expWK := rotK.map fun e => roundShift e p.keyShift
+            let expWV := (proof.valueProducts.entry u).map fun e => roundShift e p.valueShift
+            proof.wideQuery.entry u == expWQ &&
+            proof.wideKey.entry u == expWK &&
+            proof.wideValue.entry u == expWV
+        if !ropeShiftOk then
+          none
+        else
+          let allWideQKV :=
+            flattenMatrix proof.wideQuery ++ flattenMatrix proof.wideKey ++ flattenMatrix proof.wideValue
+          match verifyFits16LogUp tr4 allWideQKV proof.qkvFits16Proof with
+          | none => none
+          | some tr5 =>
+            let qkvClampPairs :=
+              zipMatrices proof.wideQuery proof.query ++
+              zipMatrices proof.wideKey proof.key ++
+              zipMatrices proof.wideValue proof.value
+            match verifyClampLogUp tr5 activationBound qkvClampPairs proof.qkvClampProof with
+            | none => none
+            | some tr6 =>
+              -- Step 4: Causal Attention against `kvState : CompactedKVState`
+              if proof.heads.size != m then
+                none
+              else
+                let numBlocks := kvState.blocks.size
+                let colVars := kvColVars s.keyValueWidth
+                let paddedW := kvPaddedWidth s.keyValueWidth
+                let chunkPerTurn :=
+                  if h0 : 0 < numBlocks then
+                    let b0 := kvState.blocks[0]'h0
+                    if b0.turnSpan == 0 then 0 else b0.commitment.tokenCount / b0.turnSpan
+                  else 0
+                let turnStride := s.layers * 2 * chunkPerTurn
+                -- 4a: Verify cross-turn key scores against compacted `kvState.blocks`
+                let crossScoreRes : Option Transcript :=
+                  if numBlocks == 0 then
+                    if proof.crossScoreProofs.size == 0 then some tr6 else none
+                  else
+                    let expectedCount := m * s.queryHeads * chunkPerTurn
+                    if proof.crossScoreProofs.size != expectedCount then
+                      none
+                    else
+                      (List.range expectedCount).foldl (fun accOpt idx =>
+                        match accOpt with
+                        | none => none
+                        | some t =>
+                          let sp := proof.crossScoreProofs.getD idx default
+                          let u := idx / (s.queryHeads * chunkPerTurn)
+                          let rem := idx % (s.queryHeads * chunkPerTurn)
+                          let h := rem / chunkPerTurn
+                          let step := rem % chunkPerTurn
+                          if sp.layer != l || sp.queryPos != u || sp.head != h ||
+                             sp.claimedScores.size != numBlocks then
+                            none
+                          else
+                            let t1 := t.absorbBytes "layer31.score.meta"
+                              (u64ToLEBytes l.toUInt64 ++ u64ToLEBytes u.toUInt64 ++
+                               u64ToLEBytes h.toUInt64 ++ u64ToLEBytes step.toUInt64)
+                            let (gammaSub, t1a) := t1.challengeE "layer31.score.gammaSub"
+                            let (gammaBlk, t2) := t1a.challengeE "layer31.score.gammaBlk"
+                            let expBaseRow := kvBlockRowIndex chunkPerTurn l false step
+                            let rowsMatch := (List.range numBlocks).all fun b =>
+                              let lsm := kvState.blocks.getD b default
+                              let blk := lsm.commitment
+                              let subScores := Array.ofFn (n := lsm.turnSpan) fun ⟨sub, _⟩ =>
+                                intToE (((proof.heads.getD u #[]).getD h default).scores.entry
+                                  (blk.startPos + sub * chunkPerTurn + step))
+                              sp.kvOpening.rowIndices.getD b 0 == expBaseRow &&
+                              sp.claimedScores.getD b zeroE == foldPowersE gammaSub subScores
+                            if !rowsMatch then
+                              none
+                            else
+                              let foldedScore := foldPowersE gammaBlk sp.claimedScores
+                              match verifySumcheck t2 colVars foldedScore sp.sumcheck with
+                              | none => none
+                              | some (r, finalClaim, t3) =>
+                                match verifyFLeafSubFoldedKVOpening t3 kvState.blocks
+                                        turnStride gammaSub r numQueries sp.kvOpening with
+                                | none => none
+                                | some t4 =>
+                                  let qPad := embedQueryForKVHead s (proof.query.entry u) h
+                                  let qEval := evalMLE qPad r
+                                  let kFoldEval := foldPowersE gammaBlk sp.kvOpening.claimedEvals
+                                  if finalClaim == mulE qEval kFoldEval then some t4 else none)
+                        (some tr6)
+                match crossScoreRes with
+                | none => none
+                | some tr7 =>
+                  -- 4b: Verify cross-turn value-mix binding against compacted `kvState.blocks`
+                  let crossValRes : Option Transcript :=
+                    if numBlocks == 0 then
+                      if proof.crossValRowProofs.size != 0 then none
+                      else
+                        let zeroPastOk := (List.range m).all fun u =>
+                          (List.range s.queryHeads).all fun h =>
+                            let hw := (proof.heads.getD u #[]).getD h default
+                            hw.pastMixFull.size == s.keyValueWidth &&
+                            hw.pastMixFull.all fun v => v == 0
+                        if zeroPastOk then some tr7 else none
+                    else
+                      if proof.crossValRowProofs.size != chunkPerTurn then
+                        none
+                      else
+                        let tr7a := (List.range m).foldl (fun t u =>
+                          (List.range s.queryHeads).foldl (fun t' h =>
+                            let hw := (proof.heads.getD u #[]).getD h default
+                            t'.absorbBytes "layer31.valMix"
+                              (eArrayToBytes (hw.pastMixFull.map intToE))) t) tr7
+                        let (rValCol, tr7b) := challengeVecE tr7a "layer31.val.rCol" colVars
+                        let valOpenRes : Option (Array (Array E) × Transcript) :=
+                          (List.range chunkPerTurn).foldl (fun accOpt step =>
+                            match accOpt with
+                            | none => none
+                            | some (evalsByStep, t) =>
+                              let vp := proof.crossValRowProofs.getD step default
+                              if vp.step != step then none
+                              else
+                                let baseRow := kvBlockRowIndex chunkPerTurn l true step
+                                match verifyFLeafMultiSubKVOpening t kvState.blocks baseRow
+                                        turnStride rValCol numQueries vp.kvOpening with
+                                | none => none
+                                | some t' => some (evalsByStep.push vp.kvOpening.claimedEvals, t'))
+                            (some (#[], tr7b))
+                        match valOpenRes with
+                        | none => none
+                        | some (vEvalsByStep, tr7c) =>
+                          let mixCheckOk := (List.range m).all fun u =>
+                            (List.range s.queryHeads).all fun h =>
+                              let hw := (proof.heads.getD u #[]).getD h default
+                              if hw.pastMixFull.size != s.keyValueWidth then false
+                              else
+                                let pmPad := Array.ofFn (n := paddedW) fun ⟨c, _⟩ =>
+                                  if c < s.keyValueWidth then intToE (hw.pastMixFull.entry c) else zeroE
+                                let lhs := evalMLE pmPad rValCol
+                                let (rhs, _) := (List.range numBlocks).foldl (fun (accB, flatIdx) b =>
+                                  let lsm := kvState.blocks.getD b default
+                                  let blk := lsm.commitment
+                                  (List.range lsm.turnSpan).foldl (fun (accS, fIdx) sub =>
+                                    let accT := (List.range chunkPerTurn).foldl (fun accStep step =>
+                                      let pos := blk.startPos + sub * chunkPerTurn + step
+                                      let eVal := intToE (hw.exponentials.entry pos)
+                                      let vEval := (vEvalsByStep.getD step #[]).getD fIdx zeroE
+                                      addE accStep (mulE eVal vEval)) accS
+                                    (accT, fIdx + 1)) (accB, flatIdx)) (zeroE, 0)
+                                lhs == rhs
+                          if mixCheckOk then some tr7c else none
+                  match crossValRes with
+                  | none => none
+                  | some tr8 =>
+                    -- 4c: Verify intra-turn scores, softmax, intra-turn value mix, and head out
+                    let exPairsAndOk : Option (Array (Int × Int)) := Id.run do
+                      let mut exPairs : Array (Int × Int) := #[]
+                      let exCap : Int := Int.ofNat tables.exponential.size
+                      for u in List.range m do
+                        let hsAtU := proof.heads.getD u #[]
+                        if hsAtU.size != s.queryHeads then return none
+                        let seqLen := pastLen + u + 1
+                        for h in List.range s.queryHeads do
+                          let hw := hsAtU.getD h default
+                          let g := h / gqaRatio
+                          if hw.scores.size != seqLen || hw.distances.size != seqLen ||
+                             hw.exponentials.size != seqLen || hw.mix.size != dh ||
+                             hw.out.size != dh then
+                            return none
+                          for du in List.range (u + 1) do
+                            let expS := sumOver dh fun c =>
+                              (proof.query.entry u).entry (h * dh + c) *
+                              (proof.key.entry du).entry (g * dh + c)
+                            if hw.scores.entry (pastLen + du) != expS then return none
+                          let expTop := maxUpTo (fun j => hw.scores.entry j) (pastLen + u)
+                          if hw.top != expTop then return none
+                          let mut expTotal : Int := 0
+                          for j in List.range seqLen do
+                            let expDist := (hw.top - hw.scores.entry j) / 2 ^ p.softmaxShift
+                            if hw.distances.entry j != expDist then return none
+                            let clampedDist := if expDist < exCap then expDist else exCap
+                            exPairs := exPairs.push (clampedDist, hw.exponentials.entry j)
+                            expTotal := expTotal + hw.exponentials.entry j
+                          if hw.total != expTotal || hw.total ≤ 0 then return none
+                          for c in List.range dh do
+                            let intraC := sumOver (u + 1) fun du =>
+                              hw.exponentials.entry (pastLen + du) *
+                              (proof.value.entry du).entry (g * dh + c)
+                            let expMix := hw.pastMixFull.entry (g * dh + c) + intraC
+                            if hw.mix.entry c != expMix then return none
+                            let expOut := (2 * expMix + hw.total) / (2 * hw.total)
+                            if hw.out.entry c != expOut then return none
+                      return some exPairs
+                    match exPairsAndOk with
+                    | none => none
+                    | some exPairs =>
+                      match verifyExLogUp tr8 tables exPairs proof.exLogUp with
+                      | none => none
+                      | some tr9 =>
+                        -- Step 5: Assemble `mixed`, verify `Wo` MatMul against `C_M` + residual
+                        let mixed : Matrix := tabulate m fun u =>
+                          tabulate s.queryWidth fun j =>
+                            ((proof.heads.getD u #[]).getD (j / dh) default).out.entry (j % dh)
+                        match verifyBatchMatMul tr9 wc (weightMatrixIndex s.layers .wo l)
+                                s.queryWidth s.width (matrixToE mixed)
+                                (matrixToE proof.woProducts) numQueries proof.woProof with
+                        | none => none
+                        | some tr10 =>
+                          let attnOutOk :=
+                            proof.attnOut.size == m &&
+                            (List.range m).all fun u =>
+                              let expAdd := (proof.woProducts.entry u).map fun e =>
+                                roundShift e p.outputShift
+                              proof.attnOut.entry u == addVectors (xIn.entry u) expAdd
+                          if !attnOutOk then
+                            none
+                          else
+                            -- Step 6: Pre-FFN RMSNorm + RLC-fused Gate/Up + SiLU + W_down
+                            match verifyRMSNormChunk tr10 p.feedForwardBits p.feedForwardShift
+                                    p.feedForwardEps proof.attnOut proof.ffnNorm with
+                            | none => none
+                            | some tr11 =>
+                              let mE := matrixToE proof.ffnNorm.out
+                              match verifyRLCGateUp tr11 wc
+                                      (weightMatrixIndex s.layers .wGate l)
+                                      (weightMatrixIndex s.layers .wUp l)
+                                      s.width s.hidden mE
+                                      (matrixToE proof.gateProducts) (matrixToE proof.upProducts)
+                                      numQueries proof.gateUpProof with
+                              | none => none
+                              | some tr13 =>
+                                let ffnPrep : Option (Array Int × Array (Int × Int) × Matrix) := Id.run do
+                                  if proof.activation.size != m || proof.up.size != m then
+                                    return none
+                                  let mut fits16Vals : Array Int := #[]
+                                  let mut siluPairs : Array (Int × Int) := #[]
+                                  let mut gatedRows : Array IntegerVector := #[]
+                                  for u in List.range m do
+                                    let gProd := proof.gateProducts.entry u
+                                    let uProd := proof.upProducts.entry u
+                                    let actRow := proof.activation.entry u
+                                    let upRow := proof.up.entry u
+                                    if gProd.size != s.hidden || uProd.size != s.hidden ||
+                                       actRow.size != s.hidden || upRow.size != s.hidden then
+                                      return none
+                                    let mut gatedRow : Array Int := #[]
+                                    for j in List.range s.hidden do
+                                      let wg := roundShift (gProd.entry j) p.gateShift
+                                      let lo := balancedLowByte wg
+                                      let gh := (wg - lo) / 256
+                                      if !(-16384 ≤ gh && gh ≤ 16383) then return none
+                                      let ch := clamp gh 127
+                                      let k := 256 * ch + lo
+                                      let expUp := roundShift (uProd.entry j) p.upShift
+                                      if upRow.entry j != expUp then return none
+                                      fits16Vals := fits16Vals.push gh
+                                      fits16Vals := fits16Vals.push expUp
+                                      siluPairs := siluPairs.push (k, actRow.entry j)
+                                      gatedRow := gatedRow.push (actRow.entry j * expUp)
+                                    gatedRows := gatedRows.push gatedRow
+                                  return some (fits16Vals, siluPairs, gatedRows)
+                                match ffnPrep with
+                                | none => none
+                                | some (ffnF16Vals, siluPairs, gatedMat) =>
+                                  match verifyFits16LogUp tr13 ffnF16Vals proof.ffnFits16Proof with
+                                  | none => none
+                                  | some tr14 =>
+                                    match verifySiluLogUp tr14 tables siluPairs proof.siluLogUp with
+                                    | none => none
+                                    | some tr15 =>
+                                      match verifyBatchMatMul tr15 wc (weightMatrixIndex s.layers .wDown l)
+                                              s.hidden s.width (matrixToE gatedMat)
+                                              (matrixToE proof.downProducts) numQueries proof.wDownProof with
+                                      | none => none
+                                      | some tr16 =>
+                                        let layerOutOk :=
+                                          proof.layerOut.size == m &&
+                                          (List.range m).all fun u =>
+                                            let expAdd := (proof.downProducts.entry u).map fun e =>
+                                              roundShift e p.downShift
+                                            proof.layerOut.entry u ==
+                                              addVectors (proof.attnOut.entry u) expAdd
+                                        if !layerOutOk then
+                                          none
+                                        else
+                                          let newLKV : LayerKV :=
+                                            { keys := proof.key, values := proof.value }
+                                          some (proof.layerOut, newLKV, tr16)
+
+/-- **Milestone 3.1b Prover (`proveLayerTurnM31`):** Generate a `LayerTurnProofM31` using RLC-fused
+    Q/K/V and Gate/Up MatMul Sumchecks (4/layer) and `F`-native 8-byte folded KV openings over
+    Alice's warm compacted LSM blocks. -/
+def proveLayerTurnM31 (s : Settings) (tables : Tables) (w : Weights) (pw : ProverWeights)
+    (pastLen : Nat) (pastKV : KVCache) (warmBlocks : Array ProverFLeafKVBlock)
+    (l : Nat) (lyr : Layer) (numQueries : Nat) (tr : Transcript) :
+    LayerTurnProofM31 × Transcript :=
+  let m := lyr.input.size
+  let lw := w.perLayer.entry l
+  let attn := lyr.attention
+  -- Step 1: Pre-attention RMSNorm
+  let (attnNormProof, tr1) := proveRMSNormChunk tr lyr.input attn.norm
+  -- Step 2: Single RLC-fused Q/K/V MatMul Sumcheck
+  let aE := matrixToE attnNormProof.out
+  let queryProducts := attn.projected.map (·.queryProducts)
+  let keyProducts := attn.projected.map (·.keyProducts)
+  let valueProducts := attn.norm.map fun nm => product nm.out lw.value s.keyValueWidth
+  let (qkvProof, tr4) :=
+    proveRLCQKV tr1 pw
+      (weightMatrixIndex s.layers .wq l)
+      (weightMatrixIndex s.layers .wk l)
+      (weightMatrixIndex s.layers .wv l)
+      aE (matrixToE queryProducts) (matrixToE keyProducts) (matrixToE valueProducts) numQueries
+  -- Step 3: Q, K, V fits16 & 12-bit clamp LogUp
+  let wideQuery := attn.projected.map (·.wideQuery)
+  let wideKey := attn.projected.map (·.wideKey)
+  let wideValue := attn.projected.map (·.wideValue)
+  let query := attn.projected.map (·.query)
+  let key := attn.projected.map (·.key)
+  let value := attn.projected.map (·.value)
+  let allWideQKV :=
+    flattenMatrix wideQuery ++ flattenMatrix wideKey ++ flattenMatrix wideValue
+  let (qkvFits16Proof, tr5) := proveFits16LogUp tr4 allWideQKV
+  let qkvClampPairs :=
+    zipMatrices wideQuery query ++ zipMatrices wideKey key ++ zipMatrices wideValue value
+  let (qkvClampProof, tr6) := proveClampLogUp tr5 qkvClampPairs
+  -- Build HeadWitnesses
+  let pastLKV := pastKV.layers.entry l
+  let heads : Array (Array HeadWitness) := Array.ofFn (n := m) fun ⟨u, _⟩ =>
+    Array.ofFn (n := s.queryHeads) fun ⟨h, _⟩ =>
+      let hd := (attn.heads.entry u).entry h
+      let pastMixFull : IntegerVector := tabulate s.keyValueWidth fun k =>
+        sumOver pastLen fun j => hd.exponentials.entry j * (pastLKV.values.entry j).entry k
+      { scores := hd.scores
+        top := hd.top
+        distances := hd.distances
+        exponentials := hd.exponentials
+        total := hd.total
+        pastMixFull := pastMixFull
+        mix := hd.mix
+        out := hd.out }
+  -- Step 4a: Cross-turn key score proofs over compacted LSM blocks
+  let paddedW := kvPaddedWidth s.keyValueWidth
+  let colVars := kvColVars s.keyValueWidth
+  let numBlocks := warmBlocks.size
+  let chunkPerTurn :=
+    if h0 : 0 < numBlocks then
+      let b0 := (warmBlocks[0]'h0).lsmBlock
+      if b0.turnSpan == 0 then 0 else b0.commitment.tokenCount / b0.turnSpan
+    else 0
+  let turnStride := s.layers * 2 * chunkPerTurn
+  let (crossScoreProofs, tr7) := Id.run do
+    if numBlocks == 0 then return (#[], tr6)
+    let mut proofs : Array CrossScoreStepProofM31 := #[]
+    let mut t := tr6
+    for u in List.range m do
+      for h in List.range s.queryHeads do
+        let qPad := embedQueryForKVHead s (query.entry u) h
+        for step in List.range chunkPerTurn do
+          let baseRow := kvBlockRowIndex chunkPerTurn l false step
+          let baseRowIndices := Array.replicate numBlocks baseRow
+          let t1 := t.absorbBytes "layer31.score.meta"
+            (u64ToLEBytes l.toUInt64 ++ u64ToLEBytes u.toUInt64 ++
+             u64ToLEBytes h.toUInt64 ++ u64ToLEBytes step.toUInt64)
+          let (gammaSub, t1a) := t1.challengeE "layer31.score.gammaSub"
+          let (gammaBlk, t2) := t1a.challengeE "layer31.score.gammaBlk"
+          -- Per-block γ_sub-folded key row and score
+          let blockFoldedRows : Array (Array E) := Array.ofFn (n := numBlocks) fun ⟨b, _⟩ =>
+            let blk := warmBlocks.getD b default
+            let span := blk.lsmBlock.turnSpan
+            Array.ofFn (n := paddedW) fun ⟨c, _⟩ =>
+              let entries := Array.ofFn (n := span) fun ⟨sub, _⟩ =>
+                ofF ((blk.rows.getD (baseRow + sub * turnStride) #[]).getD c 0)
+              foldPowersE gammaSub entries
+          let claimedScores : Array E := Array.ofFn (n := numBlocks) fun ⟨b, _⟩ =>
+            innerProdE qPad (blockFoldedRows.getD b #[])
+          let kComb : Array E := Array.ofFn (n := paddedW) fun ⟨c, _⟩ =>
+            let entries := Array.ofFn (n := numBlocks) fun ⟨b, _⟩ =>
+              (blockFoldedRows.getD b #[]).getD c zeroE
+            foldPowersE gammaBlk entries
+          let (sc, r, _, t3) := proveSumcheck t2 qPad kComb
+          let (kvOpen, t4) :=
+            proveFLeafSubFoldedKVOpening t3 warmBlocks baseRowIndices turnStride gammaSub r numQueries
+          proofs := proofs.push
+            { layer := l, queryPos := u, head := h,
+              claimedScores := claimedScores, sumcheck := sc, kvOpening := kvOpen }
+          t := t4
+    return (proofs, t)
+  -- Step 4b: Cross-turn value-row openings over compacted LSM blocks
+  let (crossValRowProofs, tr8) := Id.run do
+    if numBlocks == 0 then return (#[], tr7)
+    let mut t := tr7
+    for u in List.range m do
+      for h in List.range s.queryHeads do
+        let hw := (heads.getD u #[]).getD h default
+        t := t.absorbBytes "layer31.valMix" (eArrayToBytes (hw.pastMixFull.map intToE))
+    let (rValCol, t1) := challengeVecE t "layer31.val.rCol" colVars
+    let mut vProofs : Array CrossValueRowStepProofM31 := #[]
+    let mut tc := t1
+    for step in List.range chunkPerTurn do
+      let baseRow := kvBlockRowIndex chunkPerTurn l true step
+      let (kvOpen, tc') :=
+        proveFLeafMultiSubKVOpening tc warmBlocks baseRow turnStride rValCol numQueries
+      vProofs := vProofs.push { step := step, kvOpening := kvOpen }
+      tc := tc'
+    return (vProofs, tc)
+  -- Step 4d: Softmax EX LogUp
+  let exPairs : Array (Int × Int) := Id.run do
+    let mut arr : Array (Int × Int) := #[]
+    let exCap : Int := Int.ofNat tables.exponential.size
+    for u in List.range m do
+      for h in List.range s.queryHeads do
+        let hw := (heads.getD u #[]).getD h default
+        for j in List.range hw.distances.size do
+          let d := hw.distances.entry j
+          let cd := if d < exCap then d else exCap
+          arr := arr.push (cd, hw.exponentials.entry j)
+    return arr
+  let (exLogUp, tr9) := proveExLogUp tr8 tables exPairs
+  -- Step 5: Wo MatMul Sumcheck + residual
+  let woProducts := attn.mixed.map fun o => product o lw.output s.width
+  let (woProof, tr10) :=
+    proveBatchMatMul tr9 pw (weightMatrixIndex s.layers .wo l)
+      (matrixToE attn.mixed) (matrixToE woProducts) numQueries
+  -- Step 6: Pre-FFN RMSNorm + RLC-fused Gate/Up + SiLU + W_down
+  let ffnNorms := lyr.feedForward.map (·.norm)
+  let (ffnNormProof, tr11) := proveRMSNormChunk tr10 attn.out ffnNorms
+  let mE := matrixToE ffnNormProof.out
+  let gateProducts := ffnNormProof.out.map fun row => product row lw.shared.gate s.hidden
+  let upProducts := ffnNormProof.out.map fun row => product row lw.shared.up s.hidden
+  let (gateUpProof, tr13) :=
+    proveRLCGateUp tr11 pw
+      (weightMatrixIndex s.layers .wGate l)
+      (weightMatrixIndex s.layers .wUp l)
+      mE (matrixToE gateProducts) (matrixToE upProducts) numQueries
+  let activation := lyr.feedForward.map fun ff => ff.shared.activation
+  let up := lyr.feedForward.map fun ff => ff.shared.up
+  let (ffnF16Vals, siluPairs, gatedMat) := Id.run do
+    let mut f16 : Array Int := #[]
+    let mut sPairs : Array (Int × Int) := #[]
+    let mut gRows : Array IntegerVector := #[]
+    for u in List.range m do
+      let units := (lyr.feedForward.entry u).shared
+      let mut gRow : Array Int := #[]
+      for j in List.range s.hidden do
+        f16 := f16.push (units.highPart.entry j)
+        f16 := f16.push (units.up.entry j)
+        sPairs := sPairs.push (units.key.entry j, units.activation.entry j)
+        gRow := gRow.push (units.activation.entry j * units.up.entry j)
+      gRows := gRows.push gRow
+    return (f16, sPairs, gRows)
+  let (ffnFits16Proof, tr14) := proveFits16LogUp tr13 ffnF16Vals
+  let (siluLogUp, tr15) := proveSiluLogUp tr14 siluPairs
+  let downProducts := gatedMat.map fun row => product row lw.shared.down s.width
+  let (wDownProof, tr16) :=
+    proveBatchMatMul tr15 pw (weightMatrixIndex s.layers .wDown l)
+      (matrixToE gatedMat) (matrixToE downProducts) numQueries
+  let proof : LayerTurnProofM31 :=
+    { layerIdx := l
+      attnNorm := attnNormProof
+      queryProducts, keyProducts, valueProducts
+      qkvProof
+      wideQuery, wideKey, wideValue, query, key, value
+      qkvFits16Proof, qkvClampProof
+      heads, crossScoreProofs, crossValRowProofs, exLogUp
+      woProducts, woProof, attnOut := attn.out
+      ffnNorm := ffnNormProof
+      gateProducts, upProducts, gateUpProof
+      activation, up, ffnFits16Proof, siluLogUp
+      downProducts, wDownProof, layerOut := lyr.out }
+  (proof, tr16)
+
 end KVProve

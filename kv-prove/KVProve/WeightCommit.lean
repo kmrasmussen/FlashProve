@@ -462,4 +462,233 @@ def proveBatchMatMul (tr : Transcript) (pw : ProverWeights) (matIdx : Nat)
       weightOpening := wtOpen }
   (proof, tr7)
 
+/-! ## 4. Milestone 3.1b — RLC-Fused Projection MatMul Sumchecks (`RLCQKVProof`, `RLCGateUpProof`) -/
+
+/-- RLC-fused Q/K/V projection proof replacing 3 separate `BatchMatMulProof`s (`Wq, Wk, Wv`)
+    with a single Sumcheck on the shared input `X`:
+      `Q + β₁·K + β₂·V = X · (Wq + β₁·Wk + β₂·Wv)`
+    where `β₁, β₂ ∈ E` are squeezed from the Fiat–Shamir transcript. -/
+structure RLCQKVProof where
+  /-- Claimed folded output evaluation `(Q + β₁·K + β₂·V)(rBatch, rCol)`. -/
+  claimedSum : E
+  /-- Single multilinear Sumcheck over `log2Ceil width` rounds (instead of 3 separate Sumchecks). -/
+  sumcheck : SumcheckProof
+  /-- Proved input evaluation `X_folded(rRow)` at the Sumcheck's final challenge point `rRow`. -/
+  finalXEval : E
+  /-- Weight evaluation openings for `Wq`, `Wk`, `Wv` at the shared Sumcheck point `(rRow, rCol)`. -/
+  wqOpening : WeightOpeningProof
+  wkOpening : WeightOpeningProof
+  wvOpening : WeightOpeningProof
+  deriving Inhabited
+
+/-- RLC-fused FFN Gate/Up projection proof replacing 2 separate `BatchMatMulProof`s (`W_gate, W_up`)
+    with a single Sumcheck on the shared input `Y`:
+      `G + β₃·U = Y · (W_gate + β₃·W_up)`
+    where `β₃ ∈ E` is squeezed from the Fiat–Shamir transcript. -/
+structure RLCGateUpProof where
+  /-- Claimed folded output evaluation `(G + β₃·U)(rBatch, rCol)`. -/
+  claimedSum : E
+  /-- Single multilinear Sumcheck over `log2Ceil width` rounds (instead of 2 separate Sumchecks). -/
+  sumcheck : SumcheckProof
+  /-- Proved input evaluation `Y_folded(rRow)` at the Sumcheck's final challenge point `rRow`. -/
+  finalYEval : E
+  /-- Weight evaluation openings for `W_gate` and `W_up` at the shared Sumcheck point `(rRow, rCol)`. -/
+  wGateOpening : WeightOpeningProof
+  wUpOpening : WeightOpeningProof
+  deriving Inhabited
+
+/-- **Round 1 Verifier (`verifyRLCQKV`):** Verify `Q = X·Wq`, `K = X·Wk`, `V = X·Wv` in a single
+    RLC-fused Sumcheck over `dimVars width` rounds + 3 weight openings against `wc.root` (`C_M`). -/
+def verifyRLCQKV (tr : Transcript) (wc : WeightCommitment)
+    (wqIdx wkIdx wvIdx width queryWidth kvWidth : Nat)
+    (X Q K V : Array (Array E)) (numQueries : Nat)
+    (proof : RLCQKVProof) : Option Transcript :=
+  if X.size != Q.size || X.size != K.size || X.size != V.size then
+    none
+  else
+    let rowVars := dimVars width
+    let colVarsQ := dimVars queryWidth
+    let colVarsKV := dimVars kvWidth
+    let paddedRows := dimPadded width
+    let paddedQ := dimPadded queryWidth
+    let paddedKV := dimPadded kvWidth
+    let tr1 := tr.absorbBytes "rlc.qkv.meta"
+      (u64ToLEBytes wqIdx.toUInt64 ++ u64ToLEBytes wkIdx.toUInt64 ++
+       u64ToLEBytes wvIdx.toUInt64 ++ u64ToLEBytes X.size.toUInt64)
+    let tr2 := X.foldl (fun t row => t.absorbBytes "rlc.qkv.X" (eArrayToBytes row)) tr1
+    let tr3 := Q.foldl (fun t row => t.absorbBytes "rlc.qkv.Q" (eArrayToBytes row)) tr2
+    let tr4 := K.foldl (fun t row => t.absorbBytes "rlc.qkv.K" (eArrayToBytes row)) tr3
+    let tr5 := V.foldl (fun t row => t.absorbBytes "rlc.qkv.V" (eArrayToBytes row)) tr4
+    let (rho, tr6) := tr5.challengeE "rlc.qkv.rho"
+    let (beta1, tr7) := tr6.challengeE "rlc.qkv.beta1"
+    let (beta2, tr8) := tr7.challengeE "rlc.qkv.beta2"
+    let (rColQ, tr9) := challengeVecE tr8 "rlc.qkv.rColQ" colVarsQ
+    let (rColKV, tr10) := challengeVecE tr9 "rlc.qkv.rColKV" colVarsKV
+    let xFold := foldMatrixRowsE rho X paddedRows
+    let qFold := foldMatrixRowsE rho Q paddedQ
+    let kFold := foldMatrixRowsE rho K paddedKV
+    let vFold := foldMatrixRowsE rho V paddedKV
+    let expectedSum :=
+      addE (evalMLE qFold rColQ)
+        (addE (mulE beta1 (evalMLE kFold rColKV))
+              (mulE beta2 (evalMLE vFold rColKV)))
+    if proof.claimedSum != expectedSum then
+      none
+    else
+      match verifySumcheck tr10 rowVars proof.claimedSum proof.sumcheck with
+      | none => none
+      | some (rRow, finalClaim, tr11) =>
+        let xEval := evalMLE xFold rRow
+        if proof.finalXEval != xEval then
+          none
+        else
+          let wqEval := evalMLE proof.wqOpening.foldedRow rColQ
+          let wkEval := evalMLE proof.wkOpening.foldedRow rColKV
+          let wvEval := evalMLE proof.wvOpening.foldedRow rColKV
+          let wCombined := addE wqEval (addE (mulE beta1 wkEval) (mulE beta2 wvEval))
+          if finalClaim != mulE proof.finalXEval wCombined then
+            none
+          else
+            match verifyWeightOpening tr11 wc wqIdx width queryWidth rRow rColQ wqEval
+                    numQueries proof.wqOpening with
+            | none => none
+            | some tr12 =>
+              match verifyWeightOpening tr12 wc wkIdx width kvWidth rRow rColKV wkEval
+                      numQueries proof.wkOpening with
+              | none => none
+              | some tr13 =>
+                verifyWeightOpening tr13 wc wvIdx width kvWidth rRow rColKV wvEval
+                  numQueries proof.wvOpening
+
+/-- **Round 2 Prover (`proveRLCQKV`):** Prove `Q = X·Wq`, `K = X·Wk`, `V = X·Wv` via a single
+    RLC-fused Sumcheck + 3 weight openings against `C_M`. -/
+def proveRLCQKV (tr : Transcript) (pw : ProverWeights)
+    (wqIdx wkIdx wvIdx : Nat) (X Q K V : Array (Array E)) (numQueries : Nat) :
+    RLCQKVProof × Transcript :=
+  let pmQ := pw.matrices.getD wqIdx default
+  let pmK := pw.matrices.getD wkIdx default
+  let pmV := pw.matrices.getD wvIdx default
+  let colVarsQ := dimVars pmQ.cols
+  let colVarsKV := dimVars pmK.cols
+  let tr1 := tr.absorbBytes "rlc.qkv.meta"
+    (u64ToLEBytes wqIdx.toUInt64 ++ u64ToLEBytes wkIdx.toUInt64 ++
+     u64ToLEBytes wvIdx.toUInt64 ++ u64ToLEBytes X.size.toUInt64)
+  let tr2 := X.foldl (fun t row => t.absorbBytes "rlc.qkv.X" (eArrayToBytes row)) tr1
+  let tr3 := Q.foldl (fun t row => t.absorbBytes "rlc.qkv.Q" (eArrayToBytes row)) tr2
+  let tr4 := K.foldl (fun t row => t.absorbBytes "rlc.qkv.K" (eArrayToBytes row)) tr3
+  let tr5 := V.foldl (fun t row => t.absorbBytes "rlc.qkv.V" (eArrayToBytes row)) tr4
+  let (rho, tr6) := tr5.challengeE "rlc.qkv.rho"
+  let (beta1, tr7) := tr6.challengeE "rlc.qkv.beta1"
+  let (beta2, tr8) := tr7.challengeE "rlc.qkv.beta2"
+  let (rColQ, tr9) := challengeVecE tr8 "rlc.qkv.rColQ" colVarsQ
+  let (rColKV, tr10) := challengeVecE tr9 "rlc.qkv.rColKV" colVarsKV
+  let xFold := foldMatrixRowsE rho X pmQ.paddedRows
+  let qFold := foldMatrixRowsE rho Q pmQ.paddedCols
+  let kFold := foldMatrixRowsE rho K pmK.paddedCols
+  let vFold := foldMatrixRowsE rho V pmV.paddedCols
+  let claimedSum :=
+    addE (evalMLE qFold rColQ)
+      (addE (mulE beta1 (evalMLE kFold rColKV))
+            (mulE beta2 (evalMLE vFold rColKV)))
+  let wCombinedCol : Array E := Array.ofFn (n := pmQ.paddedRows) fun ⟨i, _⟩ =>
+    let wqI := evalMLE (pmQ.rowMajor.getD i #[]) rColQ
+    let wkI := evalMLE (pmK.rowMajor.getD i #[]) rColKV
+    let wvI := evalMLE (pmV.rowMajor.getD i #[]) rColKV
+    addE wqI (addE (mulE beta1 wkI) (mulE beta2 wvI))
+  let (scProof, rRow, _finalVal, tr11) := proveSumcheck tr10 xFold wCombinedCol
+  let finalXEval := evalMLE xFold rRow
+  let (wqOpen, _, tr12) := proveWeightOpening tr11 pw wqIdx rRow rColQ numQueries
+  let (wkOpen, _, tr13) := proveWeightOpening tr12 pw wkIdx rRow rColKV numQueries
+  let (wvOpen, _, tr14) := proveWeightOpening tr13 pw wvIdx rRow rColKV numQueries
+  ({ claimedSum := claimedSum
+     sumcheck := scProof
+     finalXEval := finalXEval
+     wqOpening := wqOpen
+     wkOpening := wkOpen
+     wvOpening := wvOpen }, tr14)
+
+/-- **Round 1 Verifier (`verifyRLCGateUp`):** Verify `G = Y·W_gate` and `U = Y·W_up` in a single
+    RLC-fused Sumcheck over `dimVars width` rounds + 2 weight openings against `wc.root` (`C_M`). -/
+def verifyRLCGateUp (tr : Transcript) (wc : WeightCommitment)
+    (wGateIdx wUpIdx width hidden : Nat)
+    (Y G U : Array (Array E)) (numQueries : Nat)
+    (proof : RLCGateUpProof) : Option Transcript :=
+  if Y.size != G.size || Y.size != U.size then
+    none
+  else
+    let rowVars := dimVars width
+    let colVars := dimVars hidden
+    let paddedRows := dimPadded width
+    let paddedCols := dimPadded hidden
+    let tr1 := tr.absorbBytes "rlc.gu.meta"
+      (u64ToLEBytes wGateIdx.toUInt64 ++ u64ToLEBytes wUpIdx.toUInt64 ++
+       u64ToLEBytes Y.size.toUInt64)
+    let tr2 := Y.foldl (fun t row => t.absorbBytes "rlc.gu.Y" (eArrayToBytes row)) tr1
+    let tr3 := G.foldl (fun t row => t.absorbBytes "rlc.gu.G" (eArrayToBytes row)) tr2
+    let tr4 := U.foldl (fun t row => t.absorbBytes "rlc.gu.U" (eArrayToBytes row)) tr3
+    let (rho, tr5) := tr4.challengeE "rlc.gu.rho"
+    let (beta3, tr6) := tr5.challengeE "rlc.gu.beta3"
+    let (rCol, tr7) := challengeVecE tr6 "rlc.gu.rCol" colVars
+    let yFold := foldMatrixRowsE rho Y paddedRows
+    let gFold := foldMatrixRowsE rho G paddedCols
+    let uFold := foldMatrixRowsE rho U paddedCols
+    let expectedSum := addE (evalMLE gFold rCol) (mulE beta3 (evalMLE uFold rCol))
+    if proof.claimedSum != expectedSum then
+      none
+    else
+      match verifySumcheck tr7 rowVars proof.claimedSum proof.sumcheck with
+      | none => none
+      | some (rRow, finalClaim, tr8) =>
+        let yEval := evalMLE yFold rRow
+        if proof.finalYEval != yEval then
+          none
+        else
+          let wGateEval := evalMLE proof.wGateOpening.foldedRow rCol
+          let wUpEval := evalMLE proof.wUpOpening.foldedRow rCol
+          let wCombined := addE wGateEval (mulE beta3 wUpEval)
+          if finalClaim != mulE proof.finalYEval wCombined then
+            none
+          else
+            match verifyWeightOpening tr8 wc wGateIdx width hidden rRow rCol wGateEval
+                    numQueries proof.wGateOpening with
+            | none => none
+            | some tr9 =>
+              verifyWeightOpening tr9 wc wUpIdx width hidden rRow rCol wUpEval
+                numQueries proof.wUpOpening
+
+/-- **Round 2 Prover (`proveRLCGateUp`):** Prove `G = Y·W_gate` and `U = Y·W_up` via a single
+    RLC-fused Sumcheck + 2 weight openings against `C_M`. -/
+def proveRLCGateUp (tr : Transcript) (pw : ProverWeights)
+    (wGateIdx wUpIdx : Nat) (Y G U : Array (Array E)) (numQueries : Nat) :
+    RLCGateUpProof × Transcript :=
+  let pmG := pw.matrices.getD wGateIdx default
+  let pmU := pw.matrices.getD wUpIdx default
+  let colVars := dimVars pmG.cols
+  let tr1 := tr.absorbBytes "rlc.gu.meta"
+    (u64ToLEBytes wGateIdx.toUInt64 ++ u64ToLEBytes wUpIdx.toUInt64 ++
+     u64ToLEBytes Y.size.toUInt64)
+  let tr2 := Y.foldl (fun t row => t.absorbBytes "rlc.gu.Y" (eArrayToBytes row)) tr1
+  let tr3 := G.foldl (fun t row => t.absorbBytes "rlc.gu.G" (eArrayToBytes row)) tr2
+  let tr4 := U.foldl (fun t row => t.absorbBytes "rlc.gu.U" (eArrayToBytes row)) tr3
+  let (rho, tr5) := tr4.challengeE "rlc.gu.rho"
+  let (beta3, tr6) := tr5.challengeE "rlc.gu.beta3"
+  let (rCol, tr7) := challengeVecE tr6 "rlc.gu.rCol" colVars
+  let yFold := foldMatrixRowsE rho Y pmG.paddedRows
+  let gFold := foldMatrixRowsE rho G pmG.paddedCols
+  let uFold := foldMatrixRowsE rho U pmU.paddedCols
+  let claimedSum := addE (evalMLE gFold rCol) (mulE beta3 (evalMLE uFold rCol))
+  let wCombinedCol : Array E := Array.ofFn (n := pmG.paddedRows) fun ⟨i, _⟩ =>
+    let wgI := evalMLE (pmG.rowMajor.getD i #[]) rCol
+    let wuI := evalMLE (pmU.rowMajor.getD i #[]) rCol
+    addE wgI (mulE beta3 wuI)
+  let (scProof, rRow, _finalVal, tr8) := proveSumcheck tr7 yFold wCombinedCol
+  let finalYEval := evalMLE yFold rRow
+  let (wGateOpen, _, tr9) := proveWeightOpening tr8 pw wGateIdx rRow rCol numQueries
+  let (wUpOpen, _, tr10) := proveWeightOpening tr9 pw wUpIdx rRow rCol numQueries
+  ({ claimedSum := claimedSum
+     sumcheck := scProof
+     finalYEval := finalYEval
+     wGateOpening := wGateOpen
+     wUpOpening := wUpOpen }, tr10)
+
 end KVProve

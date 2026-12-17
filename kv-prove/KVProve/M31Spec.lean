@@ -45,74 +45,11 @@ namespace KVProve
 open IntegerTransformer
 open OnBytes
 
-/-! ## 1. Binary LSM Compaction Arithmetic (`popcount` & `lsmMergeCountAtTurn`) -/
-
-/-- Exact number of active power-of-two LSM KV blocks after `t` turns (Hamming weight / binary
-    popcount of `t`). E.g. `popcount 0 = 0`, `popcount 1 = 1`, `popcount 3 = 2`, `popcount 8 = 1`. -/
-def popcount (t : Nat) : Nat :=
-  if h : t = 0 then 0
-  else (t % 2) + popcount (t / 2)
-termination_by t
-decreasing_by omega
-
-/-- Exact number of level-`k` compaction merges triggered when appending Turn `t + 1` onto a
-    `CompactedKVState` containing `t` prior turns (equals the number of trailing `1`-bits of `t`).
-    - `t = 0` (Turn 1): `0` merges (`[] → [1]`)
-    - `t = 1` (Turn 2): `1` merge  (`[1] + 1 → [2]`)
-    - `t = 2` (Turn 3): `0` merges (`[2] + 1 → [2, 1]`)
-    - `t = 3` (Turn 4): `2` merges (`[2, 1] + 1 → [4]`)
-    - `t = 7` (Turn 8): `3` merges (`[4, 2, 1] + 1 → [8]`) -/
-def lsmMergeCountAtTurn (t : Nat) : Nat :=
-  if h : t % 2 = 1 then
-    1 + lsmMergeCountAtTurn (t / 2)
-  else
-    0
-termination_by t
-decreasing_by omega
-
-/-! ## 2. Concrete Milestone 3.1 Wire-Format Contracts (Types Only) -/
-
-/-! ### 2.1 `F`-Native 8-Byte KV Leaves -/
-
-/-- Column-oriented BLAKE2b Merkle tree storing Goldilocks base-field `OnBytes.F` (8-byte) KV
-    leaves instead of cubic extension `OnBytes.E` (24-byte) leaves. Entries are lifted to `E`
-    via `OnBytes.ofF` only during extension-field folding and Sumcheck. -/
-structure FLeafMerkleTree where
-  /-- Number of committed rows (`realRows + blindingRows`). -/
-  numRows : Nat
-  /-- Power-of-two padded column width (`kvPaddedWidth kvWidth`). -/
-  paddedWidth : Nat
-  /-- Column-major base-field matrix (`paddedWidth × numRows`, 8 bytes per entry). -/
-  cols : Array (Array F)
-  /-- Fresh 32-byte per-column salts derived from the block's random seed. -/
-  colSalts : Array Digest
-  /-- Pre-built column-oriented BLAKE2b Merkle tree over `colSalt ++ fArrayToBytes col`. -/
-  tree : MerkleTree
-  deriving Inhabited
-
-/-- One queried column opening across `B` active past KV blocks using `F`-native 8-byte leaves. -/
-structure FLeafColOpening where
-  colIdx : Nat
-  /-- Base-field column values `blockCols[b]` (8 bytes per `F` element) for each active block `b`. -/
-  blockCols : Array (Array F)
-  /-- Per-block 32-byte column salts `blockSalts[b]`. -/
-  blockSalts : Array Digest
-  /-- BLAKE2b Merkle authentication paths `merklePaths[b]` against each active block's root. -/
-  merklePaths : Array MerklePath
-  deriving Inhabited
-
-/-- Folded past-KV opening proof using `F`-native 8-byte column leaves (`baseF8`).
-    Mirrors `FoldedKVOpeningProof` in `KVCommit.lean`, cutting leaf payload bytes by 3×. -/
-structure FLeafFoldedKVOpeningProof where
-  /-- Target row index inside each active block `b`. -/
-  rowIndices : Array Nat
-  /-- Claimed multilinear evaluations `evalMLE (Block_b.row[rowIndices[b]]) r` in `E`. -/
-  claimedEvals : Array E
-  /-- Folded row `∑_{b=0}^{B-1} α^b · ofF(Block_b.row[rowIndices[b]])` in `E` (length `paddedWidth`). -/
-  combinedRow : Array E
-  /-- Queried `F`-native column openings verifying `combinedRow` against every active root. -/
-  colOpenings : Array FLeafColOpening
-  deriving Inhabited
+/-! ## 1. Binary LSM Compaction & Wire-Format Size Functions
+    (Frozen wire-format types `popcount`, `lsmMergeCountAtTurn`, `FLeafMerkleTree`,
+    `FLeafColOpening`, `FLeafFoldedKVOpeningProof`, `LSMKVBlock`, `CompactedKVState`,
+    `KVCompactionMergeProof`, `RLCQKVProof`, `RLCGateUpProof`, and `MerkleMultiProof`
+    are defined verbatim in `Crypto.lean`, `KVCommit.lean`, and `WeightCommit.lean`.) -/
 
 /-- Exact serialized byte size of an `FLeafFoldedKVOpeningProof` (8 bytes per `F` leaf element
     instead of 24 bytes per `E` element in `Verifier.foldedKVOpeningBytes`). -/
@@ -124,78 +61,6 @@ def fLeafFoldedKVOpeningBytes (p : FLeafFoldedKVOpeningProof) : Nat :=
     32 * op.blockSalts.size +
     op.merklePaths.foldl (fun a mp => a + 8 + 32 * mp.siblings.size) 0) 0
 
-/-! ### 2.2 Binary LSM-Tree KV Compaction -/
-
-/-- One power-of-two sized KV block inside a `CompactedKVState`.
-    A level-`k` block spans `turnSpan = 2 ^ level` consecutive turns starting at `startTurn`. -/
-structure LSMKVBlock where
-  /-- Underlying 32-byte Merkle root + metadata commitment (`KVBlockCommitment`). -/
-  commitment : KVBlockCommitment
-  /-- Binary LSM level `k` (`turnSpan = 2 ^ level`). -/
-  level : Nat
-  /-- Number of turns merged into this block (invariant: `turnSpan = 2 ^ level`). -/
-  turnSpan : Nat := 2 ^ level
-  /-- Zero-based index of the first turn covered by this block. -/
-  startTurn : Nat
-  deriving Inhabited
-
-/-- Compacted binary LSM stack of active past KV commitments held by the live verifier.
-    Maintains at most `popcount totalTurns ≤ Nat.log2 totalTurns + 1` active Merkle roots. -/
-structure CompactedKVState where
-  /-- Total number of past turns committed across all active blocks. -/
-  totalTurns : Nat
-  /-- Active power-of-two blocks ordered by strictly decreasing level (`blocks.size = popcount totalTurns`). -/
-  blocks : Array LSMKVBlock
-  deriving Inhabited
-
-/-- Empty initial `CompactedKVState` before Turn 1. -/
-def CompactedKVState.empty : CompactedKVState :=
-  { totalTurns := 0, blocks := #[] }
-
-/-- Structural well-formedness invariant for `CompactedKVState`:
-    1. `blocks.size = popcount totalTurns`
-    2. Every block satisfies `turnSpan = 2 ^ level`
-    3. Total `turnSpan` across all active blocks equals `totalTurns`
-    4. Active levels are strictly decreasing (`blocks[i].level > blocks[i+1].level`). -/
-def CompactedKVState.wellFormed (st : CompactedKVState) : Prop :=
-  st.blocks.size = popcount st.totalTurns ∧
-  (∀ i (hi : i < st.blocks.size), (st.blocks[i]'hi).turnSpan = 2 ^ (st.blocks[i]'hi).level) ∧
-  (st.blocks.foldl (fun acc b => acc + b.turnSpan) 0 = st.totalTurns) ∧
-  (∀ i (hi : i + 1 < st.blocks.size),
-    (st.blocks[i + 1]'hi).level < (st.blocks[i]'(Nat.lt_of_succ_lt hi)).level)
-
-/-- Merge-consistency proof emitted whenever two level-`k` blocks `(leftBlock, rightBlock)` merge
-    into one level-`(k + 1)` block `mergedBlock` during binary LSM compaction.
-    At a fresh Fiat–Shamir row-folding challenge `γ ∈ E` and column point `rCol`, Alice proves
-    that the real KV rows of `mergedBlock` equal the exact concatenation `leftBlock || rightBlock`:
-      `claimedMergedEval == claimedLeftEval + γ^(realRowsLeft) · claimedRightEval`
-    and opens `numQueries` `F`-native columns across `(leftBlock, rightBlock, mergedBlock)` so
-    Alice cannot silently alter any past KV entry during a compaction merge. -/
-structure KVCompactionMergeProof where
-  /-- Level `k` of the two input blocks (`mergedBlock` has level `k + 1`). -/
-  level : Nat
-  /-- Left level-`k` input block commitment `B₁`. -/
-  leftBlock : KVBlockCommitment
-  /-- Right level-`k` input block commitment `B₂`. -/
-  rightBlock : KVBlockCommitment
-  /-- Newly committed level-`(k + 1)` merged block `B₁₂`. -/
-  mergedBlock : KVBlockCommitment
-  /-- Claimed MLE evaluation of the `γ`-folded real rows of `B₁` at `rCol`. -/
-  claimedLeftEval : E
-  /-- Claimed MLE evaluation of the `γ`-folded real rows of `B₂` at `rCol`. -/
-  claimedRightEval : E
-  /-- Claimed MLE evaluation of the `γ`-folded real rows of `B₁₂` at `rCol`. -/
-  claimedMergedEval : E
-  /-- `γ`-folded row of `B₁` (length `paddedWidth`). -/
-  foldedLeftRow : Array E
-  /-- `γ`-folded row of `B₂` (length `paddedWidth`). -/
-  foldedRightRow : Array E
-  /-- `γ`-folded row of `B₁₂` (length `paddedWidth`). -/
-  foldedMergedRow : Array E
-  /-- Queried `F`-native column openings across the 3 blocks `#[B₁, B₂, B₁₂]`. -/
-  colOpenings : Array FLeafColOpening
-  deriving Inhabited
-
 /-- Exact serialized byte size of a `KVCompactionMergeProof`
     (3 block headers `3 * 64` + 3 claimed `E` evals `72` + 3 folded rows + `F`-native column openings). -/
 def kvCompactionMergeProofBytes (p : KVCompactionMergeProof) : Nat :=
@@ -206,55 +71,6 @@ def kvCompactionMergeProofBytes (p : KVCompactionMergeProof) : Nat :=
     op.blockCols.foldl (fun a c => a + 8 * c.size) 0 +
     32 * op.blockSalts.size +
     op.merklePaths.foldl (fun a mp => a + 8 + 32 * mp.siblings.size) 0) 0
-
-/-! ### 2.3 RLC-Fused Projection MatMul Sumchecks -/
-
-/-- RLC-fused Q/K/V projection proof replacing 3 separate `BatchMatMulProof`s (`Wq, Wk, Wv`)
-    with a single Sumcheck on the shared input `X`:
-      `Q + β₁·K + β₂·V = X · (Wq + β₁·Wk + β₂·Wv)`
-    where `β₁, β₂ ∈ E` are squeezed from the Fiat–Shamir transcript. -/
-structure RLCQKVProof where
-  /-- Claimed folded output evaluation `(Q + β₁·K + β₂·V)(rBatch, rCol)`. -/
-  claimedSum : E
-  /-- Single multilinear Sumcheck over `log2Ceil width` rounds (instead of 3 separate Sumchecks). -/
-  sumcheck : SumcheckProof
-  /-- Proved input evaluation `X_folded(rRow)` at the Sumcheck's final challenge point `rRow`. -/
-  finalXEval : E
-  /-- Weight evaluation openings for `Wq`, `Wk`, `Wv` at the shared Sumcheck point `(rRow, rCol)`. -/
-  wqOpening : WeightOpeningProof
-  wkOpening : WeightOpeningProof
-  wvOpening : WeightOpeningProof
-  deriving Inhabited
-
-/-- RLC-fused FFN Gate/Up projection proof replacing 2 separate `BatchMatMulProof`s (`W_gate, W_up`)
-    with a single Sumcheck on the shared input `Y`:
-      `G + β₃·U = Y · (W_gate + β₃·W_up)`
-    where `β₃ ∈ E` is squeezed from the Fiat–Shamir transcript. -/
-structure RLCGateUpProof where
-  /-- Claimed folded output evaluation `(G + β₃·U)(rBatch, rCol)`. -/
-  claimedSum : E
-  /-- Single multilinear Sumcheck over `log2Ceil width` rounds (instead of 2 separate Sumchecks). -/
-  sumcheck : SumcheckProof
-  /-- Proved input evaluation `Y_folded(rRow)` at the Sumcheck's final challenge point `rRow`. -/
-  finalYEval : E
-  /-- Weight evaluation openings for `W_gate` and `W_up` at the shared Sumcheck point `(rRow, rCol)`. -/
-  wGateOpening : WeightOpeningProof
-  wUpOpening : WeightOpeningProof
-  deriving Inhabited
-
-/-! ### 2.4 Deduplicated Merkle Multiproofs -/
-
-/-- Deduplicated BLAKE2b Merkle multiproof for a sorted list of queried leaf indices in a tree of
-    height `depth`. Shared internal ancestor digests near the root are transmitted and hashed once
-    rather than once per queried column. -/
-structure MerkleMultiProof where
-  /-- Tree height (`log2Ceil numLeaves`). -/
-  depth : Nat
-  /-- Sorted, deduplicated queried leaf indices (`0 ≤ idx < 2 ^ depth`). -/
-  leafIndices : Array Nat
-  /-- Deduplicated internal sibling digests needed to reconstruct the Merkle root bottom-up. -/
-  siblings : Array Digest
-  deriving Inhabited
 
 /-- Exact serialized byte size of a `MerkleMultiProof`
     (`8` bytes depth + `8 * leafIndices.size` indices + `32 * siblings.size` digests). -/
