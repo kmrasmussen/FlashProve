@@ -129,7 +129,7 @@ Consider $N$ turns, each adding $c$ new tokens (total context length $T = N c$):
 12. **Milestone 3.3 — Live Succinct Prover/Verifier Web UI (§9E):** Upgrade `kv-prove/ui/` (PR #10) to run live `proveTurn`/`verifyTurn`, inspect compacted LSM KV blocks and proof-byte/hash breakdowns, trigger live adversarial tampering, and display `CostModel` 8B/70B/400B projections.
 13. **Milestone 4a — Soundness Theorem Statements & Spec Audit (`kasper-thinkpad-2`, §10A) — DONE (Pending Audit):** Built `kv-prove-soundness/` (`2.98 s` incremental, 0 Mathlib rebuilds) and type-checked all theorem statements in `Bridges.lean`, `KVFoldSound.lean`, and `MultiTurnSound.lean` reusing FlashProve's `OnBytes.Slice.ProgField`, `Alg.SumCheck`, `Alg.Lookup`, `Cb.BCHKS46RowsAt`, `Hash.MerklePure`, `fold_chain`, and `cmsRA_binding_at`.
 14. **Milestone 4b — Soundness Proof Implementation (`kasper-thinkpad-2`, §10B):** Freeze all audited Milestone 4a theorem statements (zero statement edits allowed), discharge every `sorry` in `Bridges.lean`, `KVFoldSound.lean`, and `MultiTurnSound.lean`, and verify `#print axioms` depends only on `[propext, Classical.choice, Quot.sound]`.
-15. **Milestone 4c — Byte-Level Wire-Format & `Rom.OComp` Compiled Verifier Soundness (`kasper-thinkpad-2`, §10C, Post-4b Stretch):** Lower Milestone 4b's structured-verifier soundness all the way down to raw `ByteArray` wire streams and FlashProve's `Rom.OComp` Random Oracle Model compiler (`Iop.Ser` + `cmsRA_binding_at`), scoped first to our novel incremental seam (`FoldedKVOpeningProof` + `SessionState`) before optional full-`TurnProof` lifting.
+15. **Milestone 4c — End-to-End Byte-Level Wire-Format & `Rom.OComp` Compiled Verifier Soundness (`kasper-thinkpad-2`, §10C):** Lower Milestone 4b's structured-verifier soundness all the way down to raw `ByteArray` wire streams and FlashProve's `Rom.OComp` Random Oracle Model compiler (`OnBytes` + `Iop.Ser` + `cmsRA_binding_at`) end-to-end across the full Milestone 3.2 `SuccinctTurnProof` verifier (matching FlashProve's `Johnson.SoundOfVerifyAt` level, built via maximum reuse of FlashProve's existing byte/ROM primitives).
 16. **Milestone 5 — Technical Report & Claim Card:** Write up the protocol, incremental-specific optimizations, **formal ablation table** (step-by-step Layer 1 attribution + Layer 2 Roofline interactions across `ProverConfig`, `WeightOpenMode`, and `HardwareProfile`), span-adaptive policy analysis, and an `Inference Proofs`-style Claim Card.
 
 ---
@@ -494,20 +494,20 @@ Write and type-check all definitions and **exact theorem signatures** (with temp
 - Discharge every `sorry` in `Bridges.lean`, `KVFoldSound.lean`, and `MultiTurnSound.lean` (including `singleTurnStepSound_of_primitives` if added during 4a audit).
 - **Acceptance criteria for 4b:** `lake build` succeeds on `kasper-thinkpad-2` with **zero `sorry`**, and `#print axioms` on `kvFold_sound`, `multiTurnSound_underPolicy`, `multiTurnSound_exact`, and `multiTurnSound_spanAdaptive` depend **only** on `[propext, Classical.choice, Quot.sound]`.
 
-#### 10C. Milestone 4c — Byte-Level Wire-Format & `Rom.OComp` Compiled Verifier Soundness (Post-4b Stretch)
+#### 10C. Milestone 4c — End-to-End Byte-Level Wire-Format & `Rom.OComp` Compiled Verifier Soundness
 
 ##### Purpose
-Milestone 4b proves machine-checked cryptographic soundness for our **structured Lean verifier** (`KVProve.verifyTurn` / `verifyFoldedKVOpening` operating on Lean structs). Original FlashProve (`Johnson.SoundOfVerifyAt` / `ProgramGuard`) goes one layer deeper: proving soundness directly over **raw serialized `ByteArray` proof streams** executed inside FlashProve's `Rom.OComp` Random Oracle Model monad. Milestone 4c closes that final byte-level gap by reusing FlashProve's prebuilt `Iop.Ser`, `Rom.OComp`, and `TypedOracleCompiler.Compile.Batch.Cms.cmsRA_binding_at` on `kasper-thinkpad-2`.
+Milestone 4b proves machine-checked cryptographic soundness for our **structured Lean verifier** (`KVProve.verifyTurn` / `verifyFoldedKVOpening` operating on Lean structs). Original FlashProve (`Johnson.SoundOfVerifyAt` / `ProgramGuard`) goes one layer deeper: proving end-to-end soundness directly over **raw serialized `ByteArray` proof streams** executed inside FlashProve's `Rom.OComp` Random Oracle Model monad. Milestone 4c closes that final byte-level gap **end-to-end** (no partial scope) by maximizing reuse of FlashProve's existing `OnBytes`, `Iop.Ser`, `Rom.OComp`, and `TypedOracleCompiler.Compile.Batch.Cms.cmsRA_binding_at` primitives on `kasper-thinkpad-2`.
 
-##### Smart Scoping & Concrete Deliverables (`kv-prove-soundness/Soundness/OnBytesVerify.lean`)
-Because full-model byte parsers for every layer widget add ~2–3× boilerplate over 4b, Milestone 4c targets **Stage 1 (our novel incremental seam) first**, with Stage 2 (full `TurnProof`) optional:
-1. **Stage 1 — Incremental KV Seam Byte-Level & ROM Soundness (Comparable Effort to 4b):**
-   - Define canonical binary serialization/deserialization (`ByteArray` ↔ `FoldedKVOpeningProof` + `SessionState`) reusing FlashProve's `Iop.Ser` conventions, and prove injective `parse_serialize_roundtrip`.
+##### End-to-End Deliverables (`kv-prove-soundness/Soundness/OnBytesVerify.lean`)
+Built in two sequential engineering steps (both required for completion):
+1. **Step 1 — Incremental KV Seam & Shared `OnBytes`/`Iop.Ser` Codec Reuse:**
+   - Reuse FlashProve's existing `Iop.Ser` / `OnBytes` byte-reader primitives to define canonical binary serialization/deserialization (`ByteArray` ↔ `FoldedKVOpeningProof` + `SessionState`) and prove injective `parse_serialize_roundtrip`.
    - Lift `verifyFoldedKVOpening` + `SessionState` transcript chaining into FlashProve's `Rom.OComp` monad so every BLAKE2b transcript absorption and Merkle node hash is an explicit Random Oracle query.
-   - Plug directly into `TypedOracleCompiler.Compile.Batch.Cms.cmsRA_binding_at` + Milestone 4b's `kvFold_sound` to prove raw-byte ROM soundness for the incremental KV-opening verifier.
-2. **Stage 2 (Optional) — Full `TurnProof` Byte-Stream Lifting:**
-   - Extend canonical serialization and `Rom.OComp` compilation to the full Milestone 3.2 `SuccinctTurnProof`, yielding a standalone raw-byte verified executable analogous to FlashProve's `proved-verify`.
+2. **Step 2 — Full End-to-End `SuccinctTurnProof` Byte-Stream & `Rom.OComp` Lifting:**
+   - Extend the same reusable `Iop.Ser` / `OnBytes` codecs and `Rom.OComp` compilation across the entire Milestone 3.2 `SuccinctTurnProof` verifier (`verifyTurnBytes : ByteArray → ... → Rom.OComp Bool`), plugging directly into `TypedOracleCompiler.Compile.Batch.Cms.cmsRA_binding_at` + Milestone 4b's `multiTurnSound_exact` / `multiTurnSound_spanAdaptive`.
+   - Yields a standalone raw-byte verified multi-turn executable with full end-to-end ROM soundness matching FlashProve's `Johnson.SoundOfVerifyAt` assurance level.
 
 ##### Acceptance Criteria for Milestone 4c
 - `lake build` succeeds on `kasper-thinkpad-2` with **zero `sorry`** and standard axioms `[propext, Classical.choice, Quot.sound]` only.
-- Raw `ByteArray` roundtrip + ROM soundness theorem compiles cleanly for Stage 1's incremental KV-opening verifier.
+- End-to-end raw `ByteArray` roundtrip + `Rom.OComp` multi-turn soundness theorem compiles cleanly for the full `SuccinctTurnProof` verifier (no partial/omitted layers).
