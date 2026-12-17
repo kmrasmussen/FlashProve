@@ -1,0 +1,119 @@
+cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+./prover/tests/run_exp1_green_ctx.sh
+echo "EXP1_EXIT=$?"
+exit
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+./prover/tests/run_exp1_green_ctx.sh
+echo "EXP1_EXIT=$?"
+exit
+
+-- RUNPOD.IO --
+Enjoy your Pod #3lor7td6zfyzvb ^_^
+
+cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+./prover/tests/run_exp1_green_ctx.sh
+echo "EXP1_EXIT=$?"
+exit
+^@cd /workspace/FlashProve
+git fetch origin exp1-green-ctx-bench
+git checkout -B exp1-green-ctx-bench FETCH_HEAD
+./prover/tests/run_exp1_green_ctx.sh
+echo "EXP1_EXIT=$?"
+exit
+^@groups: cannot find name for group ID 109
+ _____                             _ 
+|  __ \                           | |
+| |__) |   _ _ __  _ __   ___   __| |
+|  _  / | | | '_ \| '_ \ / _ \ / _` |
+| | \ \ |_| | | | | |_) | (_) | (_| |
+|_|  \_\__,_|_| |_| .__/ \___/ \__,_|
+                  | |                
+                  |_|                
+For detailed documentation and guides, please visit:
+https://docs.runpod.io/
+and https://blog.runpod.io
+
+root@0efcdcd0f9fb:/# cd /workspace/FlashProve
+root@0efcdcd0f9fb:/workspace/FlashProve# git fetch origin exp1-green-ctx-bench
+From https://github.com/kmrasmussen/FlashProve
+ * branch              exp1-green-ctx-bench -> FETCH_HEAD
+root@0efcdcd0f9fb:/workspace/FlashProve# git checkout -B exp1-green-ctx-bench FETTCH_HEAD
+Switched to a new branch 'exp1-green-ctx-bench'
+root@0efcdcd0f9fb:/workspace/FlashProve# ./prover/tests/run_exp1_green_ctx.sh
+================================================================================
+  Experiment 1 Environment Check
+================================================================================
+GPU            : NVIDIA L4
+Driver Version : 595.112.13
+Compute Cap    : 8.9 -> -arch=sm_89
+NVCC Version   : Build cuda_13.2.r13.2/compiler.37953736_0
+================================================================================
+[1/2] Compiling /workspace/FlashProve/prover/tests/bench_green_ctx_overlap.cu -> /tmp/bench_green_ctx_overlap_sm_89 ...
+/workspace/FlashProve/prover/tests/bench_green_ctx_overlap.cu(216): warning #550-D: variable "o0" was set but never used
+    u32 e0, e1, e2, e3, o0, o1, o2;
+                        ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/FlashProve/prover/tests/bench_green_ctx_overlap.cu(216): warning #550-D: variable "o1" was set but never used
+    u32 e0, e1, e2, e3, o0, o1, o2;
+                            ^
+
+/workspace/FlashProve/prover/tests/bench_green_ctx_overlap.cu(216): warning #550-D: variable "o2" was set but never used
+    u32 e0, e1, e2, e3, o0, o1, o2;
+                                ^
+
+/workspace/FlashProve/prover/tests/bench_green_ctx_overlap.cu(266): warning #550-D: variable "c" was set but never used
+    u32 l, h, c;
+              ^
+
+[2/2] Running CUDA Green Contexts Overlap Benchmark...
+
+================================================================================
+  FlashProve Exp 1: CUDA Green Contexts Overlap Benchmark (Decode + Prover)
+================================================================================
+GPU            : NVIDIA L4 (sm_89, 58 SMs, 22.0 GB VRAM)
+CUDA Versions  : Driver 13.2 | Runtime 13.2
+Workload A     : Q4_K Decode GEMV, 4500 MB weights (4.72 GB/tok), default loads
+Workload B     : FlashProve RS NTT (16 slabs x 16x2^20) + BLAKE2b Merkle (16 trees x 2^20)
+Kernel Footprint:
+  k_decode_q4k_gemv : 16384 B SMEM/blk,  34 regs/thr
+  k_strided_pass_fp : 36992 B SMEM/blk,  78 regs/thr  (FlashProve RS NTT)
+  k_subtrees_fp     : 32768 B SMEM/blk,  64 regs/thr  (FlashProve BLAKE2b)
+--------------------------------------------------------------------------------
+Isolated Baselines (100% = 58 SMs):
+  Decode (1 tok)    :   23.29 ms/tok  |   42.9 tok/s |  202.6 GB/s sustained
+  Prover (1 unit)   :   47.78 ms      | RS NTT: 38.8 ms (80%) | BLAKE2b: 9.4 ms (20%)
+  Sequential (128 t) :  3028.5 ms      (Decode 2980.7 ms + Prover 47.8 ms)
+--------------------------------------------------------------------------------
+
+Results (128-token turn, 80% causal overlap-eligible U^(t) First Chain):
+Mode                 | SMs D/P   | alpha_dec | eta_prv |  Serve t/s |  Wait (ms) |  Turn (ms) |  GPU-s Sav |      Eff
+---------------------+-----------+-----------+---------+------------+------------+------------+------------+---------
+Sequential           | 58/0      |    1.000x |  1.000x |       42.9 |       47.8 |     3028.5 |       0.0% |   1.000x
+Naive Dual Streams   | shared    |    1.055x |  0.040x |       42.2 |        9.6 |     3039.5 |      -0.4% |   0.988x
+GreenCtx 15/85       | 10/48     |    6.195x |  0.855x |       42.4 |        9.6 |     3027.7 |       0.0% |   1.016x
+GreenCtx 25/75       | 16/42     |    3.903x |  0.770x |       42.4 |        9.6 |     3027.2 |       0.0% |   1.026x
+GreenCtx 35/65       | 20/38     |    3.145x |  0.712x |       42.4 |        9.6 |     3026.9 |       0.1% |   1.030x
+GreenCtx 50/50       | 30/28     |    2.112x |  0.583x |       42.5 |        9.6 |     3024.7 |       0.1% |   1.057x
+GreenCtx 25/75+ldcs  | 16/42     |    3.920x |  0.772x |       42.4 |        9.6 |     3027.1 |       0.0% |   1.027x
+================================================================================
+PRE-REGISTERED HYPOTHESIS CHECK (GreenCtx 25/75, SMs 16/42):
+  Predicted : alpha_dec = 1.20x, eta_prv = 0.64x  (Pass gate: alpha <= 1.25x, eta >= 0.55x, Eff >= 1.35x)
+  Measured  : alpha_dec = 3.903x, eta_prv = 0.770x, Eff = 1.026x, Billed GPU-s Saved = 0.0%
+  VERDICT   : [FALSIFIED]
+================================================================================
+root@0efcdcd0f9fb:/workspace/FlashProve# echo "EXP1_EXIT=$?"
+EXP1_EXIT=0
+root@0efcdcd0f9fb:/workspace/FlashProve# exit
+exit
+Connection to ssh.runpod.io closed.
