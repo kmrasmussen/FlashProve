@@ -1,0 +1,481 @@
+# Project Specification: Incremental Multi-Turn Verifiable LLM Inference on FlashProve
+
+## 1. Problem & Threat Model
+
+**Threat model:** An untrusted model provider, datacenter operator, and hardware (no TEEs). We prove cryptographic integrity and weight hiding in Lean 4 on FlashProve's foundation.
+
+**Gap:**
+- **FlashProve (Anthropic):** Proves a single static prefill window `[r, e)` on `IntegerModel.Model` (hash-based PCS + multilinear sumcheck + lookups + `smallness` range checks, formally verified Lean verifier). Notably, FlashProve already includes Mathlib-free Lean definitions for exact witness table layouts, round sizes, and proof sizes (`OnBytes/Model/LayerLayout`, `AttentionPlan`, `RoundSizes`, `OnBytes/Params/ProofLayout`), though it has no formal prover-work model and no cross-turn state.
+- **zkAgent (SJTU, CCS 2026):** Proves an entire multi-turn transcript post-hoc ("one-shot") after execution finishes.
+
+**Core problem:** In any sequential session that grows the context window (chat, interactive workflows, or tool-calling agents), waiting until the session ends is either impossible or too late before an irreversible action. Naively re-proving from token $0$ on every turn costs $O(N^2)$ full-layer work (and $O(N^3)$ attention work) across $N$ turns.
+
+---
+
+## 2. Protocol Requirements & Design
+
+### Overall Requirements & Trade-Offs
+- **Goal:** Verify a growing multi-turn sequence of chunks $U^{(1)} Y^{(1)}, \dots, U^{(N)} Y^{(N)}$ **live, one turn at a time**, with the same soundness and weight-hiding guarantees as FlashProve.
+- **Target gain:** Strictly beat **naive repeated FlashProve** (re-proving from token $0$ on every turn) by cutting full-layer work from $O(N^2 c) \to O(N c)$ and causal attention from $O(N^3 c^2) \to O(N^2 c^2)$.
+- **Explicit trade-off vs. post-hoc one-shot proving (`zkAgent`):** We do not expect to beat post-hoc one-shot proving on total end-to-end throughput (live per-turn verification pays per-turn weight openings unless batched across concurrent sessions, plus per-turn KV-block commitments). We pay that overhead to gain **live per-turn verifiability**.
+
+### Clean Two-Layer Separation (Mirroring FlashProve's `SoundOfVerifyPolicy` vs. `SoundOfVerifyAt`)
+We keep **what counts as a valid output (the Specification / Relation $R$)** strictly separate from **Cryptographic Binding & Soundness**:
+
+1. **Specification Layer (Relation $R$, zero cryptography):**
+   - Defined directly over FlashProve's `IntegerModel.Model` and Milestone 1's `Turn` (`externalInput` unchecked, `modelOutput` checked).
+   - Supports a generic per-span acceptance policy `SpanPolicy` (`exact` greedy match `cap = 0`, or FlashProve's clipped-gap `WITHIN LIMITS` `cap > 0`).
+   - Instantiating `SpanPolicy` to `exact` everywhere recovers `sessionMatchesExact` (Milestone 1). Instantiating it to **span-adaptive policies** (`cap > 0` on prose, `cap = 0` on critical action spans such as `<tool_call>...</tool_call>`) closes the `WITHIN LIMITS` argument-forgery trap while allowing honest BF16 serving on prose.
+2. **Cryptographic Binding & Soundness Layer (for any generic `SpanPolicy`):**
+   - Guarantees that if the live verifier accepts Turn $t$'s proof against weight commitment $C_M$ and past KV commitments $C_{\text{KV}}^{(1)}, \dots, C_{\text{KV}}^{(t-1)}$, then with overwhelming probability the turn genuinely satisfies the active `SpanPolicy` relation for the **exact same** extracted weights $M$ and past KV blocks $(K_{\le t-1}, V_{\le t-1})$ — preventing weight swapping or past-KV tampering between turns.
+   - Just like FlashProve's `SoundOfVerifyAt.lean` wraps `SoundOfVerifyPolicy.lean` via `Policy.meetsPolicy_exact_iff`, instantiating our cryptographic soundness theorem to `exact` or `span-adaptive` is a thin top-level corollary.
+
+### Core Protocol Mechanics (incorporating Milestone 1 findings)
+Built on FlashProve's hash-based PCS + multilinear sumcheck + `IntegerModel.Model`:
+
+1. **Per-turn chunking:** Turn $t$ appends an unchecked input chunk $U^{(t)}$ (`externalInput.size ≥ 1`, ensuring `modelOutput[0]`'s predictor lies inside the current chunk; empty-input continuations can be supported by caching the prior turn's last `choice`) followed by a checked model output chunk $Y^{(t)}$.
+2. **Blinded, append-only KV-cache commitments:**
+   - Verified in Milestone 1 across both dense GQA (`experts = 0`) and MoE (`experts > 0`), and both `rotary = true` and `rotary = false` layers: the **only** state crossing turns is clamped 12-bit $(K, V)$ of width `keyValueHeads * headDim` per layer (~2% of trace size under GQA). No FFN, MoE, or other `Projections` fields cross turn boundaries.
+   - **Online commitment & caching lifecycle:** During Turn $t$ itself, the prover Reed–Solomon encodes and Merkle-hashes the newly produced $(K^{(t)}, V^{(t)})$ as a randomly masked, salted block $C_{\text{KV}}^{(t)}$ (matching FlashProve's segment-trace masking for weight hiding) and sends its 32-byte root inside Turn $t$'s proof. The live verifier stores only the 32-byte root in `SessionState`, while the prover keeps the already-encoded RS table and Merkle tree warm in memory across turns — so Turn $t+1$ performs **zero re-encoding and zero Merkle-tree rebuilding** for past KV blocks (only folding them at the fresh Turn-$(t+1)$ challenge point and reading pre-built Merkle paths).
+   - At Turn $t$, the prover runs RMSNorm, $W_q/W_k/W_v/W_o$ (at true absolute RoPE positions `pastLen + u`), and FFN/MoE only on $U^{(t)} \mathbin{\|} Y^{(t)}$, reduces cross-turn attention $Q^{(t)} K_{\le t-1}^T$ and $E^{(t)} V_{\le t-1}$ via multilinear sumcheck against the committed KV blocks, and skips re-range-checking past KV entries.
+   - **Inductive range-condition & vocab validity (Milestone 1 finding):** Because `allConditionsHold` and `isPrompt` are conjunctions over positions, a live verifier that rejects any turn failing range checks or vocabulary bounds automatically maintains `pastOk = true` and prefix token validity inductively without proving `pastOk` inside the SNARK.
+3. **Turn chaining without recursion:** Live per-turn verification chains turns by passing only the 32-byte KV-cache commitment root $C_{\text{KV}}^{(t)}$ and Fiat–Shamir seal from Turn $t$ to Turn $t+1$.
+4. **Query-budget accounting:** Explicitly tracks both the Leaf-Table query budget (688,127 batches per leaf table in FlashProve) and per-turn KV-block blinding budgets.
+
+### Optional Extensions (External Inputs & High-Stakes Actions)
+1. **Authenticated input receipts (`InputReceipt`):** Pluggable interface binding external input chunks $U^{(t)}$ to a signed receipt $\sigma = \text{Sign}_{\text{sk}_{\text{tool}}}(\text{turn\_id},\; \text{args\_hash},\; \text{result\_bytes})$, checked directly outside the SNARK (swappable for zkTLS/SP1 later; omitted for plain user chat).
+2. **Pre-action gating:** Live verification of Turn $t$'s proof (under `cap = 0` on the action span) gates execution before any irreversible external side effect occurs.
+
+---
+
+## 3. Architecture (100% Lean 4, Zero Paper-Only Proofs)
+
+All five components live in **Lean 4** inside a dedicated package in `kmrasmussen/FlashProve` (folder name TBD): a fast **Mathlib-free local core** (~2s laptop builds) plus a **formal soundness layer** on `kasper-thinkpad-2` importing FlashProve's cached `.olean` theorems.
+
+| Component | Layer | Role | Formal Guarantees |
+|---|---|---|---|
+| **1. Reference Model** | Mathlib-free Lean 4 | Imports `IntegerModel.Model`; adds `KVCache`, `runChunk`, `runTurns` | `runChunk` and `runTurns` equal `IntegerModel.Model.model` on the flattened prefix bit-for-bit (including RoPE positions and all 8 range conditions). |
+| **2. Executable Verifier** | Mathlib-free Lean 4 | Live per-turn verifier: KV-block append check, cross-turn attention sumcheck, span-adaptive policy, optional `InputReceipt` check | Proved equivalent to the formal IOP/ROM verifier spec. |
+| **3. Toy Prover** | Mathlib-free Lean 4 (CPU binary) | Runs on a tiny synthetic GQA config; generates real proofs and emits exact witness, hash, and field-op counts | Completeness & adversarial test suite (honest runs accept; swapped KV blocks, bad receipts, forged critical tokens reject). |
+| **4. Protocol-Linked Cost Model** | Mathlib-free Lean 4 | Analytical formulas over `IntegerTransformer.Settings` and protocol structs, anchored to FlashProve's existing Mathlib-free layout/proof-size modules (`OnBytes/Model/LayerLayout`, `AttentionPlan`, `RoundSizes`, `OnBytes/Params/ProofLayout`) and calibrated to `docs/figures.tsv` & SASH `constants.json` | Machine-checked proof-size, trace-count, and crossover theorems (extending FlashProve's existing formal proof/table-size model with a formal prover-work model). Models 8B / 70B (VRAM-resident) vs. 400B (232 GB CPU→GPU PCIe streaming), `batch = 1` vs. concurrent `batch = 24` vs. temporal batching $k$, comparing naive repeated FlashProve vs. incremental KV-cache (with post-hoc one-shot as a reference floor). |
+| **5. Formal Soundness Layer** | Lean 4 + FlashProve cache (`kasper-thinkpad-2`) | Machine-checked multi-turn soundness & blinding-budget proofs | Reuses FlashProve's proved theorems: `Cb.BCHKS46At`, `Cb.Bridge.foldErr_ix`, `Iop.BatchInteractiveOracleProof.SndBL`, `VerifiableInference.Desc.Plain.fold_chain`, `TypedOracleCompiler.Compile.Batch.Cms.cmsRA_binding_at`. |
+
+---
+
+## 4. Non-Goals
+- No paper-only proofs; no re-proving Reed–Solomon list decoding or BCS/ROM compilation from scratch.
+- No Rust or Python stack (100% Lean 4).
+- No H100 CUDA prover in core milestones (CPU synthetic prototype + calibrated Lean cost model; optional small-GPU validation later).
+- No recursive SNARKs / IVC, no pairings / KZG trusted setups, no custom zkTLS or SP1 implementation.
+
+---
+
+## 5. Technical Considerations, Asymptotics & Open Protocol Questions
+
+This section captures our current technical understanding of where the protocol gains come from, which techniques look promising, what bottlenecks will govern performance, and what prior beliefs we want to test.
+
+### 5.1 Asymptotics & Where the Gains Come From
+Consider $N$ turns, each adding $c$ new tokens (total context length $T = N c$):
+
+| Cost Component | Naive Per-Turn Re-Proving | Incremental Committed KV-Cache | Gain |
+|---|---|---|---|
+| **Full-layer activations** (RMSNorm, $W_q/W_k/W_v/W_o$, FFN/MoE) | $\sum_{t=1}^N t c = O(N^2 c)$ | $\sum_{t=1}^N c = O(N c)$ | **$O(N)$** |
+| **Causal attention** ($Q K^T$, softmax, $E V$) | $\sum_{t=1}^N (t c)^2 = O(N^3 c^2)$ | $\sum_{t=1}^N c \cdot (t c) = O(N^2 c^2)$ | **$O(N)$** |
+| **KV-cache commitment overhead** | $0$ | $N$ append-only blocks ($O(N c \cdot d_{\text{kv}})$) | Extra cost |
+| **Weight-table openings** | $N$ openings | $N$ openings | Fixed per-turn term |
+
+**Why the constant factor strongly favors caching under GQA:**
+- In `IntegerModel.Model`, only clamped 12-bit $(K, V)$ crosses turn boundaries. Under GQA, this is only **~2%** of the per-token activation trace (e.g., ~65.5K vs. ~2.9M+ field elements/token on Llama-3.1 8B; ~98K elements/token across all 48 layers on 400B Maverick).
+- Past KV entries are already clamped and range-checked when committed in earlier turns, so Turn $t$ never re-runs range checks on past KV blocks.
+
+### 5.2 Candidate Protocol Techniques to Explore
+1. **Immutable append-only KV blocks vs. growing-matrix re-commitment:**
+   Committing each turn's new $(K^{(t)}, V^{(t)})$ as its own fixed Reed–Solomon + Merkle block $C_{\text{KV}}^{(t)}$ avoids re-encoding past keys/values every turn.
+2. **Folding / batching past KV-block openings in cross-turn attention:**
+   In Turn $t$, sumcheck reduces $Q^{(t)} K_{\le t-1}^T$ and $E^{(t)} V_{\le t-1}$ to multilinear evaluation claims on blocks $C_{\text{KV}}^{(1)}, \dots, C_{\text{KV}}^{(t-1)}$. A key protocol design question is whether we can fold those past-block claims into **one** batched proximity test (or hierarchical tree of KV blocks) so opening overhead grows as $O(1)$ or $O(\log t)$ rather than $O(t)$ in the number of turns.
+3. **Small-chunk padding & blinding efficiency:**
+   When a turn adds only a short chunk (e.g., 16–64 tokens), a naive Reed–Solomon row per turn could be under-filled or dominated by random masking/blinding padding needed for weight hiding. We need to analyze minimum block sizes, row packing across layers, and blinding overhead per turn.
+4. **Weight-opening amortization across regimes (including candidate *temporal batching*):**
+   On 400B Maverick (232 GB weights streamed CPU→GPU over PCIe on a single 80 GB H100), opening the weight table adds a ~45–50 s fixed floor per batch (`batch = 1`: 58.8 s vs. `batch = 24`: 223 s = 9.2 s/request). On 8B–70B models (weights fit in GPU VRAM), that PCIe floor disappears.
+   - *Candidate technique (temporal weight-opening batching — open for evaluation):* If turns $1 \dots k-1$ are non-destructive (e.g., prose, reasoning, or read-only steps) and Turn $k$ triggers an irreversible action, the prover can run only the First Chain on turns $1 \dots k-1$ (committing `newKVBlock` and emitting weight claims $g^{(t)} \cdot M \cdot e^{(t)} = v^{(t)}$) and **batch all $k$ turns' weight claims into one Shared Chain weight-table opening** right before the irreversible gate on Turn $k$ — applying FlashProve's batching trick across turns of a single session.
+   - Mapping the exact boundary between **trace-bound** vs. **weight-opening-bound** regimes (across model size, concurrent `batch`, temporal batch size $k$, turn count $N$, and chunk size $c$) is central to knowing when incremental proving wins in wall-clock time.
+5. **Span-adaptive acceptance policies (`WITHIN LIMITS` vs. `cap = 0`):**
+   FlashProve's integer model disagrees with BF16 vLLM on ~6.8% of top tokens. Allowing `cap >= 1` lets honest BF16 serving pass on prose, but allows forging critical tokens in structured outputs/tool calls. Testing whether **span-adaptive policies** (`cap > 0` on prose, `cap = 0` on critical spans — or selective integer-model execution on just those ~15 tokens) preserve high honest acceptance while blocking forgery is an open empirical & protocol question.
+6. **Multi-turn weight-hiding & query budgets:**
+   Opening the Leaf Table once per turn spends $N\times$ more of its query budget (still small relative to FlashProve's 688,127 batches/leaf table), and each intermediate KV commitment must be masked/salted so multi-turn transcripts do not leak weights beyond single-turn bounds.
+
+### 5.3 Current Prior Beliefs & Hypotheses to Test
+- **Prior belief 1 (High confidence):** In trace/encoding/sumcheck work, incremental KV-cache beats naive per-turn re-proving by **Turn 2–3** across all GQA models, because KV state is ~2% of the trace.
+- **Prior belief 2 (Medium confidence — cost model will settle):** On 8B–70B VRAM-resident models, incremental KV-cache wins on **wall-clock latency** even at `batch = 1`. On 400B models on a single 80 GB H100, `batch = 1` wall-clock latency is dominated by the ~50 s PCIe weight-opening floor unless turns are batched across concurrent sessions (`batch = 8..24`).
+- **Open question 1 (Block folding):** Can past KV-block openings in Turn $t$ be folded cleanly into a single proximity test without blowing up verifier time or blinding budgets?
+- **Open question 2 (Short-chunk overhead):** Below what chunk size $c$ (e.g., 1 token vs. 32 tokens vs. 128 tokens) does per-turn Reed–Solomon padding and KV blinding start eroding the $O(N)$ savings?
+- **Open question 3 (Reusing FlashProve's soundness theorems):** How cleanly does FlashProve's `cmsRA_binding_at` + `fold_chain` generalize from a fixed 2-table chain (`Anchor → Leaf`) to a dynamic $t$-block KV chain (`Anchor → Leaf + KV_1..KV_t`)?
+
+---
+
+## 6. Milestones
+
+1. **Milestone 1 — Incremental Reference Model & Equivalence (§7) — DONE (`kv-prove-m1` @ `1b5571cc`, PR #9):** Imported `lean/IntegerModel/Model.lean` directly (zero Mathlib) and proved bit-for-bit single-turn, multi-turn, and `Turn`-level equivalence against `IntegerTransformer.model`.
+2. **Milestone 2 — Protocol Design, Proof-Size & Cost Analysis (§8) — DONE (`kv-prove-m2` @ `7ff06588`, PR #11):** Formalized Turn-$t$ KV-commitment, sumcheck, blinding, temporal batching, and span-adaptive policy structs; calibrated the Lean cost model to `docs/figures.tsv` across 8B / 70B / 400B, `batch = 1` vs. `batch = 24`, and temporal batching $k$.
+3. **Milestone 2.5 — Interactive Local Web UI over the Lean Binary — DONE (`kv-prove-ui`, PR #10):** Lightweight light-theme local web interface backed directly by the compiled `kv-prove-cli` Lean binary — turn-by-turn synthetic chat, live 12-bit clamped KV-block inspector, incremental vs. full-prefix equivalence checks, tamper simulation (forged token / corrupted KV entry), and forward-pass work-saved chart.
+4. **Milestone 3a — Cryptographic Core, Sumcheck & Folded KV-Cache Seam (§9A) — DONE (`kv-prove-m3a` @ `4286fb2a`, PR #12):** Real Goldilocks `F`/`E`, BLAKE2b Merkle trees, Fiat–Shamir `Transcript`, linear-time Multilinear Sumcheck + `sumcheck_complete`, blinded `perTurn` KV-block commitments, **folded** past-KV openings, cross-turn attention proving/verifying, and the `8× H100` multi-GPU row in `CostModel.lean`.
+5. **Milestone 3b — Full-Model Zero-Trust Prover & Live Verifier on Tiny Synthetic Models (§9B) — DONE (`kv-prove-m3b` @ `a9475eb8`, PR #13):** Offline weight commitment $C_M$, full-model MatMul Sumchecks, LogUp non-linear & range checks (`logup_complete`), end-to-end zero-trust `proveTurn` / `verifyTurn` (Bob sees zero weights, zero raw KV cache, zero hidden activations), span-adaptive policy + signed `InputReceipt`, cost-counter agreement, and 7/7 adversarial rejections.
+6. **Milestone 3.05 — Baseline Prover↔`CostModel` Lock-In & Modular Hooks (§9C-0) — DONE (`kv-prove-m3-05` @ `0bdf8804`, PR #14):** Locked Milestone 3b's exact live `measureTurnProof` counters (`activePastKVBlocks`, `kvRowsCommitted`, `sumcheckRounds`, `merkleHashes`, `logupEntries`, `proofBytes`) to `CostModel.lean` with exact byte/hash equality (`EXACT_LOCK=PASS` across Turns 1–3), exposed the honest $O(t)$ uncompacted past-KV Merkle-path term, and added modular `ProverConfig` hooks.
+7. **Milestone 3.06 — Extrinsic Code↔`CostModel` Theorems (§9C-0b) — IN PROGRESS (`kv-prove-m3-06`):** Prove machine-checked **extrinsic Lean theorems** directly connecting the executable Milestone 3b prover functions (`commitKVBlock`, `proveFoldedKVOpening`, `proveTurn`) to `CostModel.lean` for *all* well-formed inputs (zero `sorry`, standard axioms only), strictly obeying the Ground-Truth & Mismatch Resolution Rule.
+8. **Milestone 3.07 — Roofline & Multi-GPU Cluster Hardware Model (§9C-0c):** Upgrade Layer 2 of `CostModel.lean` from linear `traceTimeUs`/`attnTimeUs` to an explicit **Roofline + Multi-GPU Cluster Model** (`max(compute, HBM3/PCIe/NVLink bandwidth)` + `numGPUs` scaling + Sumcheck sync barriers), driven directly by Layer 1's exact algebraic counts and calibrated to `docs/figures.tsv`, so hardware-aware optimization theorems can be proved for both `1× H100` and `8× H100` clusters.
+9. **Milestone 3.1a — Spec & Formal Cost Proofs for Compact KV, `F`-Native Leaves & Batched Openings (§9C-a):** Define the exact protocol types/wire-format contracts (LSM binary KV compaction + merge-consistency proof, 8-byte `F`-native leaves, RLC-fused MatMul Sumchecks, Merkle multiproofs) alongside their exact `CostModel` formulas, and formally prove the before-vs-after reductions over the Milestone 3.05/3.06 baseline (zero `sorry`).
+10. **Milestone 3.1b — Implementation, Extrinsic Cost Proofs & Verification of Milestone 3.1a (§9C-b):** Implement the frozen Milestone 3.1a spec in `KVCommit.lean`, `Crypto.lean`, `WeightCommit.lean`, and `LayerProof.lean`, prove **extrinsic theorems** that the implemented prover code obeys Milestone 3.1a's strictly lower `CostModel` bounds, and verify 8/8 adversarial rejections.
+7. **Milestone 3.2 — Succinct Trace-Committed Activations & MoE Layer Proving (§9D):** Replace clear intermediate activations in `TurnProof` with a single per-turn blinded Trace PCS Merkle commitment $C_{\text{trace}}^{(t)}$ + Sumcheck/PCS checks (making `TurnProof` truly succinct and structurally production-shape for 8B–400B models), and wire MoE router + top-$k$ expert proving into `LayerProof.lean`.
+8. **Milestone 3.3 — Live Succinct Prover/Verifier Web UI (§9E):** Upgrade `kv-prove/ui/` (PR #10) to run live `proveTurn`/`verifyTurn`, inspect compacted LSM KV blocks and proof-byte/hash breakdowns, trigger live adversarial tampering, and display `CostModel` 8B/70B/400B projections.
+9. **Milestone 4a — Soundness Theorem Statements & Spec Audit (`kasper-thinkpad-2`, §10A):** Set up `kv-prove-soundness/` importing `kv-prove/` + FlashProve's cached `Alg`/`Cb`/`Hash`/`Cms` modules; write and type-check the exact **theorem statements (types only)** for `Bridges`, `KVFoldSound`, and `MultiTurnSound` against the Milestone 3.2 succinct protocol, and audit every hypothesis/conclusion before proving.
+10. **Milestone 4b — Soundness Proof Implementation (`kasper-thinkpad-2`, §10B):** Freeze all Milestone 4a theorem statements (zero statement edits allowed), discharge every proof with zero `sorry`, and verify `#print axioms` depends only on `[propext, Classical.choice, Quot.sound]`.
+11. **Milestone 5 — Technical Report & Claim Card:** Write up the protocol, incremental-specific optimizations, cost-model findings, span-adaptive policy analysis, and an `Inference Proofs`-style Claim Card.
+
+---
+
+## 7. Milestone 1 — Incremental Reference Model & Equivalence Specification
+
+### 7.1 Purpose
+Before introducing any cryptography (commitments, sumcheck, or blinding), Milestone 1 defines **what** incremental multi-turn inference computes on top of FlashProve's `IntegerModel.Model`, defines **what** a multi-turn claim asserts (unchecked external input chunks followed by checked model output chunks), and **proves** that chunk-by-chunk execution with an append-only KV cache produces the exact same outputs and range-condition verdicts as running `IntegerTransformer.model` from token `0`. This locks down the exact minimal cross-turn state that Milestones 2–4 will commit to and verify.
+
+### 7.2 Cross-Turn Dataflow Boundary in `lean/IntegerModel/Model.lean`
+FlashProve's `lean/IntegerModel/Model.lean` (725 lines, namespace `IntegerTransformer`) has zero imports and is parameterized by `(Settings, Tables, Weights)` for both dense GQA (`experts = 0`) and MoE (`experts > 0`). Its exact cross-turn boundary is:
+- `projections` (`Model.lean:342`) depends only on the current position's normed row `a` and its **absolute position `t`** (for `tables.cosine.entry t` / `tables.sine.entry t` when `p.rotary = true`).
+- `attendHead` (`Model.lean:382`) at position `i` reads `(projected.entry i).query` and, for `j ≤ i`, reads **only** `(projected.entry j).key` and `(projected.entry j).value` (both clamped to `[-2047, 2047]`). No other fields of past `Projections` (`wideQuery`, `wideKey`, `wideValue`, etc.) are read.
+- `feedForward` (`Model.lean:514`), `rmsNorm` (`Model.lean:303`), and the output head (`Model.lean:580–582`) are strictly position-independent.
+- `allConditionsHold` (`Model.lean:625`) is a conjunction over positions `t < prompt.size` of per-position checks (`attentionOk`, `feedForwardOk`, `normOk`). Carrying a single `pastOk : Bool` flag in `KVCache` tracks range validity across turns without re-checking past positions.
+
+### 7.3 Package & Module Specification (`kv-prove/`, Zero Mathlib)
+Standalone Mathlib-free Lake package inside `kmrasmussen/FlashProve` importing `IntegerModel.Model` directly from `../lean` (`[[lean_lib]] name = "IntegerModelCore"; srcDir = "../lean"; roots = ["IntegerModel.Model"]`):
+
+- **`KVProve/KVCache.lean`:** Defines `LayerKV` (`keys`, `values : Matrix`, width `s.keyValueWidth`), `KVCache` (`len : Nat`, `layers : Array LayerKV`, `pastOk : Bool`), `empty`, `append`, and the trace invariant `KVCache.matchesTrace (s : Settings) (tr : Trace) (kv : KVCache) : Prop`.
+- **`KVProve/Incremental.lean`:** Mirrors `Model.lean` on a new chunk `xNew` starting at offset `pastLen = kv.len`: `attendHeadKV`, `attentionChunk` (passing absolute RoPE position `pastLen + u` and emitting `newBlock : LayerKV`), `layerChunk`, `firstLayersChunk` (dense and MoE), `chunkConditionsHold`, `runChunk` (returning `nextToken?`, `nextKV`, `newKVBlock`, `allChoices`), and `runTurns`.
+- **`KVProve/Turn.lean`:** Defines `Turn` (`externalInput : Array Nat` unchecked, `modelOutput : Array Nat` checked), `turnMatchesExact`, `sessionMatchesExact`, and their equivalence proofs against full-prefix checking (`turnMatchesExact_eq_full`, `sessionMatchesExact_eq_full`).
+- **`KVProve/Equivalence.lean`:** Bottom-up equivalence proofs against `IntegerTransformer.model` (`attendHeadKV_eq` → `attentionChunk_eq` → `layerChunk_eq` / `firstLayersChunk_eq` → `chunkConditionsHold_eq` → `runChunk_eq_model` → `runTurns_eq_model`).
+- **`KVProve/Main.lean`:** Executable regression tests on synthetic `wellFormed` dense GQA (`experts = 0`) and MoE (`experts = 2`) models, honest/forged `sessionMatchesExact` cases, and a range-overflow test.
+
+### 7.4 Implementation Reference & Findings Feeding into Milestone 2
+Implemented in `kv-prove/` (branch `kv-prove-m1`, PR #9). Four concrete findings carry forward into Milestone 2:
+1. **Past vocabulary validity:** Not stored in `KVCache`; enforced inductively by the live verifier rejecting any out-of-range token on Turn $t$ (which gives unconditional `sessionMatchesExact_eq_full`).
+2. **Range-condition latching (`pastOk`):** Once any turn fails a range condition, `pastOk` latches `false`; a live verifier rejecting failed turns maintains `pastOk = true` inductively without extra in-SNARK state.
+3. **`externalInput.size ≥ 1`:** Keeps `modelOutput[0]`'s predictor inside the current chunk's `allChoices`. Empty-input continuations can be supported later by caching the prior turn's last `choice : Nat`.
+4. **Uniform KV boundary:** Dense (`experts = 0`), MoE (`experts > 0`), `rotary = true`, and `rotary = false` layers all share the exact same clamped 12-bit `(key, value)` cache boundary of width `keyValueHeads * headDim`.
+
+---
+
+## 8. Milestone 2 — Protocol Design, Proof-Size & Cost Analysis
+
+### 8.1 Purpose & Core Research Questions
+Before implementing the executable toy prover and live verifier (Milestone 3), Milestone 2 settles **how** the incremental protocol is structured and **quantifies its exact proof size, prover work, verifier work, and practical regimes** — anchored directly to FlashProve's own formal Mathlib-free layout and proof-size definitions (`OnBytes/Model/LayerLayout.lean`, `AttentionPlan.lean`, `RoundSizes.lean`, `OnBytes/Params/ProofLayout.lean`) and empirical H100 baselines (`docs/figures.tsv`).
+
+Specifically, Milestone 2 answers four concrete questions:
+1. **Protocol design space:** What are the exact trade-offs between (a) per-turn vs. fixed-size paged KV blocks, (b) unbatched $O(t)$ vs. folded $O(1)$ past-KV openings, and (c) per-turn weight openings vs. candidate **temporal weight-opening batching** across $k$ non-destructive turns?
+2. **Proof-size bounds:** How big is a Turn-$t$ proof (in MB, relative to FlashProve's 18.78 MB), and how does it scale with turn index $t$ ($O(1)$ vs. $O(\log t)$ vs. $O(t)$)?
+3. **Prover-work & crossover bounds:** For what `(model size, turn count N, chunk size c, concurrent batch, temporal batch k)` does incremental KV-cache beat naive repeated FlashProve in trace work and in projected H100 wall-clock time?
+4. **Restrictions & regimes:** What concrete constraints do short chunks (RS padding/blinding), 400B PCIe weight streaming, and Leaf-Table query budgets impose?
+
+### 8.2 Lean Specification & Cost-Model Modules (`kv-prove/`, Zero Mathlib)
+1. **`KVProve/Policy.lean` (Specification Layer):**
+   - `SpanPolicy` (`exact` | `clippedGap C theta cap`), `PolicySpan` partitioning `Turn.modelOutput`, `turnMatchesPolicy`, `sessionMatchesPolicy`.
+   - Theorem `turnMatchesPolicy_exact_iff`: all-`exact` spans reduce identically to Milestone 1's `turnMatchesExact`.
+2. **`KVProve/Protocol.lean` (Protocol Structs & Modes):**
+   - `KVLayout` (`perTurn` | `paged pageSize`), `KVOpeningMode` (`perBlock` | `folded`), `WeightOpenMode` (`everyTurn` | `temporalBatch k`).
+   - `BlindingBudget`, `KVBlockCommitment`, abstract `InputReceipt`, `SessionState`, and `TurnProofShape`.
+3. **`KVProve/CostModel.lean` (Anchored to FlashProve `OnBytes` Layouts + `docs/figures.tsv`):**
+   - Formalizes exact element counts, RS encoding work, BLAKE2b Merkle hashes, sumcheck field ops, proof bytes, and Leaf-Table budget consumption directly over `IntegerTransformer.Settings` and `TurnSchedule`, cross-checked against FlashProve's `OnBytes/Model/LayerLayout.lean` / `RoundSizes.lean` / `ProofLayout.lean`.
+   - Adds H100 calibration constants from `docs/figures.tsv` (`batch = 1`: 58.8 s, `batch = 8`: 13.4 s/req, `batch = 24`: 9.2 s/req, proof: 18.78 MB, commit: 38m 44s, 688,127 batches/leaf) to compare **naive repeated FlashProve**, **incremental KV-cache** (across layout/opening/temporal-batch modes), and **post-hoc one-shot** (reference floor).
+   - **Machine-checked theorems (zero `sorry`):**
+     - `incremental_trace_le_naive`: incremental full-layer trace work $\le$ naive repeated FlashProve for all $N \ge 1$ (strictly smaller for $N \ge 2$).
+     - `folded_proofSize_const_in_t`: under folded past-KV openings, per-turn proof size is bounded independently of turn index $t$ (or $O(\log t)$ under tree openings).
+     - `kv_fraction_bound`: exact KV-to-trace ratio bound in terms of GQA ratio `keyValueHeads / queryHeads`.
+4. **`KVProve/CostReport.lean` (`lake exe kv-cost-report`):**
+   - Prints comparison tables for **Tiny GQA**, **Llama-3.1 8B** (VRAM-resident), **Llama-3.1 70B** (VRAM-resident), and **Llama-4 Maverick 400B** (232 GB CPU→GPU PCIe-streamed) across $N \in \{1, 2, 5, 10, 20\}$, $c \in \{16, 64, 128, 256\}$, `batch ∈ {1, 8, 24}`, and temporal batch $k \in \{1, 5, 10\}$.
+
+### 8.3 Acceptance Criteria for Milestone 2
+- `lake build` compiles in **< 5 s** (zero Mathlib, zero `sorry`, standard axioms only).
+- `turnMatchesPolicy_exact_iff`, `incremental_trace_le_naive`, `folded_proofSize_const_in_t`, and `kv_fraction_bound` machine-checked.
+- Calibration sanity check: Maverick 400B ($N = 1, c = 1024$) reproduces FlashProve's `docs/figures.tsv` baselines (`batch = 1` ~58.8 s, `batch = 24` ~9.2 s/req, proof ~18.8 MB).
+- `lake exe kv-cost-report` outputs clear tables settling Prior Beliefs 1–2 and Open Questions 1–2 from Section 5.3.
+
+### 8.4 Findings & Design Decisions Settled by Milestone 2 (Branch `kv-prove-m2`, PR #11)
+Implemented in `kv-prove/` (7 theorems checked under `[propext, Quot.sound]` only, calibrated to `docs/figures.tsv` within 0.0–0.8%). Five concrete findings now govern Milestone 3:
+1. **VRAM-resident vs. PCIe-streamed hardware regimes:**
+   - **Llama-3.1 8B (5 GB VRAM) & 70B (38 GB VRAM):** Wall-clock crossover is **`N = 2`** even at `batch = 1` (`c = 128`), achieving **4.49× / 4.30×** at `N = 10` and **8.25× / 7.89×** at `N = 20` (within ~15% of post-hoc one-shot on 8B).
+   - **Maverick 400B on 1× H100 (232 GB CPU→GPU PCIe):** At `batch = 1, k = 1`, **98.2%** of time is the 51.75 s PCIe weight-streaming floor (only **1.07×** at `N = 10`). Breaking this floor requires either **concurrent multi-agent batching** (`batch = 24` → **2.24×** at `N = 10`, **3.80×** at `N = 20`), **temporal weight-opening batching** (`batch = 1, N = 10`: `k = 5` → **5.01×**, `k = 10` → **9.25×**, within 0.3% of one-shot), or **multi-GPU VRAM-resident serving** (e.g., 8× H100, matching production vLLM — to be added as an explicit row in `CostModel.lean`).
+2. **Decision — `folded` past-KV openings are mandatory:** `perBlock` proof size grows linearly in $t$ and exceeds naive FlashProve by `N = 20`. `folded` keeps per-turn proof size strictly constant in $t$ (**≤ 11.73 MB** on 8B, **≤ 16.85 MB** on 400B) and reduces total $N$-turn proof bytes from $O(N^2)$ to $O(N)$.
+3. **Decision — `perTurn` KV blocks as default (keeping `paged` in the model):** Even at `c = 16` with 64 random blinding rows, `perTurn` commits `80` rows vs. `128`/`192` for `paged 64`/`128`, and committed KV is still only **6.1%** of total trace (1.8% at `c = 128`). Because vLLM's PagedAttention is a GPU memory layout that produces the exact same mathematical $(K, V)$ values, `perTurn` is 100% compatible with vLLM-served tokens.
+4. **Honest limit on `SpanPolicy` (`cap = 0`) for long code tool calls:** While `cap = 0` works cleanly on short high-confidence tool arguments, long code-generation tool calls served in BF16 will still exhibit float-vs-integer disagreements (~6.8%). Achieving zero false rejects *and* zero forgery room on long critical spans requires switching the server to the exact integer model during those spans; otherwise BF16 carries an inherent completeness-vs-forgery trade-off that must be stated transparently in our Claim Card.
+5. **Leaf-Table query budget:** A 10-turn session uses <0.002% of one Leaf Table (`688,127` batches/leaf).
+
+---
+
+## 9. Milestone 3 — Full-Model Zero-Trust Prover & Live Verifier (Split into 3a & 3b)
+
+**Why we build our own CPU prover for tiny models:** FlashProve's executable Transformer prover (`cp_prove`) is H100 CUDA-only (`sm_90a`), and `lean/OnBytes/Prover/` only implements the generic Merkle/Fiat–Shamir compiler wrapper over an abstract IOP strategy (not a Transformer prover). Because our tiny synthetic GQA model (`L = 2, d = 8, hidden = 16, V = 16`) has `8 × 8` and `8 × 16` matrices, proving **every single layer** end-to-end in pure Mathlib-free Lean 4 on CPU runs in under a second — giving us a **100% zero-trust end-to-end system** where the live verifier sees zero weights, zero raw KV cache, and zero hidden activations.
+
+### Assurance Discipline: Protocol Contract (Both Sides) First → Executable Implementation Second
+- **Soundness** rests solely on the **Verifier** (security never trusts the prover).
+- **Completeness** and **Weight Hiding** also require an explicit **Prover contract** (the prover must emit proofs accepted by the verifier and must apply fresh blinding rows + column salts to every KV block without coin reuse).
+Accordingly, both Milestone 3a and 3b define the exact **Round 1 Protocol Contract (Proof types + Verifier checks + Prover blinding/completeness contract)** first, followed by **Round 2 Executable Prover + Completeness Proofs + Adversarial Tests**.
+
+### 9A. Milestone 3a — Cryptographic Core, Sumcheck & Folded KV-Cache Seam
+
+#### Purpose & Direct FlashProve Imports
+Build and verify the core cryptographic building blocks in Mathlib-free Lean 4 by importing FlashProve's own zero-Mathlib crypto modules directly from `../lean` in `kv-prove/lakefile.toml`:
+```toml
+[[lean_lib]]
+name = "FlashProveCrypto"
+srcDir = "../lean"
+roots = ["OnBytes.Field.Ext", "Fmt.Blake2bFast"]
+```
+This gives direct access to FlashProve's Goldilocks base field `OnBytes.F` ($p = 2^{64} - 2^{32} + 1$), cubic extension `OnBytes.E = F[X]/(X^3 - 2)` (`addE`, `subE`, `mulE`, `invE`, `foldPairE`), and native BLAKE2b (`Fmt.blake2bF`) with zero duplication.
+
+#### Exact Module & Contract Breakdown (`kv-prove/`, Zero Mathlib)
+1. **`KVProve/Crypto.lean`:**
+   - Field embeddings: `intToF (x : Int) : OnBytes.F` (signed residue mod $p$), `intToE (x : Int) : OnBytes.E`, `eToBytes : E → ByteArray` (24B LE), `bytesToE : ByteArray → E`, and `evalMLE (table : Array E) (r : Array E) : E` (multilinear extension via `foldPairE`).
+   - Domain-separated BLAKE2b `Transcript`: `init (label : String)`, `absorbBytes`, `absorbE`, `challengeE`, `challengeNat`, and 32-byte `seal` chaining Turn $t-1 \to t$.
+   - Column-oriented BLAKE2b `MerkleTree`: `MerklePath` (`index : Nat`, `siblings : Array ByteArray`), `verifyPath` (Round 1 verifier spec), `build` / `root` / `openCol` (Round 2), plus **machine-checked theorem `merkle_verifyPath_complete`**.
+   - Concrete `InputReceipt` MAC behind the pluggable `verifyReceipt` interface (`signReceiptMAC` / `verifyReceiptMAC` via `Fmt.blake2bF`).
+2. **`KVProve/Sumcheck.lean`:**
+   - *Round 1 (Verifier):* `RoundPoly` (`c0 c1 c2 : E`, `eval`), `SumcheckProof` (`rounds : Array RoundPoly`), and `verifySumcheck (tr : Transcript) (numVars : Nat) (claimedSum : E) (proof : SumcheckProof) : Option (Array E × E × Transcript)`.
+   - *Round 2 (Prover & Proof):* Linear-time bookkeeping `proveSumcheck (tr : Transcript) (a b : Array E) : SumcheckProof × Array E × E × Transcript` for $\sum_{x \in \{0,1\}^v} A(x) B(x)$ over `E` + **machine-checked theorem `sumcheck_complete`** proving honest `proveSumcheck` always passes `verifySumcheck` with `finalVal = mulE (evalMLE a r) (evalMLE b r)` (zero `sorry`, standard axioms only).
+3. **`KVProve/KVCommit.lean`:**
+   - *Round 1 (Verifier + Prover Blinding Contract):* `FoldedColOpening`, `FoldedKVOpeningProof`, and `verifyFoldedKVOpening` (deriving random folding challenge $\alpha \in E$ and query column indices from `Transcript`, checking `evalMLE combinedRow r == ∑ α^b · claimedEvals[b]`, and verifying each queried column's Merkle paths against `SessionState.kvBlocks[b].root` and linear fold agreement).
+   - *Round 2 (Prover):* `commitKVBlock` (`perTurn`, appending fresh BLAKE2b-derived blinding rows and column salts from a per-turn seed, returning 32-byte `KVBlockCommitment` for Bob + warm `ProverKVBlock` kept in Alice's `ProverState` for zero re-encoding / Merkle rebuilding on Turn $t+1$) and `proveFoldedKVOpening` ($\text{Combined} = \sum_{b=0}^{t-2} \alpha^b \text{Block}_b$).
+4. **`KVProve/AttnProof.lean` + `KVProve/CostModel.lean` (`8× H100` multi-GPU row):**
+   - `verifyAttnTurn` (Round 1) & `proveAttnTurn` (Round 2): proves and verifies cross-turn attention score dot products $s_{ij} = q_i \cdot k_j$ and value mixes $\text{acc}_i = \sum_j e_{ij} v_j$ against `Sumcheck.lean` + `KVCommit.lean` on real `runChunk` traces.
+   - Adds `maverick400B_8xH100` (232 GB VRAM-resident across 8× H100s, zero PCIe weight streaming) to `CostModel.lean` & `CostReport.lean`.
+5. **`KVProve/M3aTest.lean` (`lake exe kv-m3a-test`):**
+   - Honest 3-turn Dense GQA cross-turn attention + folded KV opening accepts (`PASS`).
+   - All 4 adversarial attacks reject (`accept = false`): (a) tampered past KV entry, (b) swapped KV block root, (c) corrupted Sumcheck round polynomial, (d) invalid `InputReceipt` MAC.
+
+#### Acceptance Criteria for Milestone 3a
+- `lake build` compiles cleanly in **< 10 s** (zero Mathlib, zero `sorry`).
+- `merkle_verifyPath_complete` and `sumcheck_complete` proved with standard axioms only (`#print axioms` checked).
+- `lake exe kv-m3a-test` passes all honest and adversarial tests; `lake exe kv-cost-report` prints the new `8× H100` VRAM-resident Maverick 400B comparison row.
+
+#### Findings & Verified Results from Milestone 3a (Branch `kv-prove-m3a` @ `4286fb2a`, PR #12)
+- **Zero-Mathlib crypto reuse confirmed:** `FlashProveCrypto` (`OnBytes.Field.Ext` + `Fmt.Blake2bFast`) builds cleanly with zero Mathlib (49.1 s initial cached build; 11.4 s incremental across all 4 executables; `kv-m3a-test` executes in 0.215 s).
+- **Machine-checked completeness:** Both `merkle_verifyPath_complete` and `sumcheck_complete` verified with zero `sorry` under `[propext, Classical.choice, Quot.sound]`.
+- **Cross-turn attention & adversarial verification:** Honest 3-turn Dense GQA (Turn 2: 24 score + 32 valMix Sumchecks; Turn 3: 36 score + 48 valMix Sumchecks) accepted; all 4 adversarial attacks (tampered past KV entry, swapped KV root, corrupted Sumcheck poly, invalid `InputReceipt` MAC) returned `accept = false`.
+- **Multi-GPU `8× H100` Maverick 400B (640 GB VRAM, zero PCIe) vs. `1× H100` (`c = 128`, `perTurn + folded`):**
+  - `B = 1, N = 10`: **1.87×** (`82.4 s → 44.2 s`, vs. `1.07×` on `1× H100`); `N = 20`: **2.99×** (`274.2 s → 91.6 s`).
+  - `B = 24, N = 10`: **4.54×** (`49.0 s → 10.8 s`, within 16% of one-shot `9.3 s`); `N = 20`: **8.34×** (`207.5 s → 24.9 s`).
+  - Temporal batching on `8× H100` (`B = 1, N = 10`): `k = 5` → **5.05×** (`16.3 s`), `k = 10` → **6.42×** (`12.8 s`, within 1.7% of one-shot `12.6 s`).
+
+---
+
+### 9B. Milestone 3b — Full-Model Zero-Trust Prover & Live Verifier on Tiny Synthetic Models
+
+#### Purpose
+Close the loop from Milestone 3a's incremental attention seam to a **complete, zero-trust, full-model multi-turn prover and live verifier** on our tiny synthetic GQA model (`L = 2, d = 8, hidden = 16, V = 16`) — where **every single layer** of `IntegerModel/Model.lean` (weights, linear projections, RMSNorm, RoPE, cross-turn attention, FFN, softmax/SiLU lookups, range checks, and output head) is cryptographically proved and verified, and Bob has zero access to weights, past KV caches, or hidden activations.
+
+#### Round 1 (Spec & Verifier) → Round 2 (Prover & Tests) in `kv-prove/` (Zero Mathlib)
+1. **`KVProve/WeightCommit.lean` (Offline Phase):**
+   - *Round 1:* `WeightCommitment` ($C_M$) & `verifyWeightOpening`.
+   - *Round 2:* `commitWeights` (committing `embedding`, `Wq`, `Wk`, `Wv`, `Wo`, `W_gate`, `W_up`, `W_down`, `head` into 32-byte Merkle root $C_M$) + `proveWeightOpening`.
+2. **`KVProve/Lookup.lean` (Non-Linearities & Range Checks):**
+   - *Round 1:* `LogUpProof` & `verifyLogUp` ($\sum \frac{1}{\gamma - a_i} = \sum \frac{m_j}{\gamma - t_j}$) for `EX` softmax table, `SiLU` table, 12-bit clamps, and range checks (`fits16` / `smallness`).
+   - *Round 2:* `proveLogUp` + machine-checked completeness theorem **`logup_complete`**.
+3. **`KVProve/LayerProof.lean` (Full Layer Spec & Proving):**
+   - *Round 1:* `verifyLayerTurn` enforcing every equation of `IntegerModel/Model.lean` for the new chunk (embedding, RMSNorm, $W_q/W_k/W_v$ MatMul Sumchecks against $C_M$, RoPE, cross-turn attention via `AttnProof.lean`, $W_o$ + residual, FFN `W_gate`/`W_up`/`SiLU`/`W_down` + residual, final norm + `W_head`).
+   - *Round 2:* `proveLayerTurn` generating those proofs from `runChunk`.
+4. **`KVProve/Prover.lean` & `KVProve/Verifier.lean` (End-to-End `verifyTurn` / `proveTurn`):**
+   - `verifyTurn` takes **only** `(weightCommitId C_M, SessionState, Turn, SpanPolicy, InputReceipt?, TurnProof)` — zero weights, zero raw KV cache, zero hidden activations — and advances `SessionState` only on accept.
+   - `proveTurn` runs `runChunk` + full-layer proving + `commitKVBlock` + folded past-KV opening + span-adaptive output check, emitting `(TurnProof, updatedProverState, exactCounters)`.
+5. **`KVProve/VerifyTest.lean` (`lake exe kv-verify-test`) & UI Integration:**
+   - **Honest end-to-end runs:** Multi-turn sessions on tiny synthetic GQA (`exact` and mixed `clippedGap` + `exact` span policies, with and without signed `InputReceipt`) accept on every turn.
+   - **Full adversarial suite (all 7 MUST return `accept = false`):** (1) forged output token in an `exact` span, (2) tampered model weight, (3) tampered FFN / RMSNorm intermediate activation, (4) tampered past KV entry, (5) swapped KV root, (6) corrupted Sumcheck polynomial, (7) invalid `InputReceipt` signature.
+   - **Cost-counter cross-check:** Verifies `proveTurn`'s emitted counts against Milestone 2's `CostModel`.
+   - **UI integration (optional follow-up):** Wire live `proveTurn` / `verifyTurn` + `CostModel` into `kv-prove/ui/`.
+
+#### Acceptance Criteria for Milestone 3b (Completed — Draft PR #13, `kv-prove-m3b`)
+- `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings; 9 files changed, `+2,800 / -17` lines).
+- **Axiom audit:** `logup_complete`, `sumcheck_complete`, and `merkle_verifyPath_complete` depend only on `[propext, Classical.choice, Quot.sound]`.
+- **End-to-end honest runs (`lake exe kv-verify-test`):**
+  - Offline weight commitment $C_M$: 16 matrices committed in `1 ms`.
+  - All-exact (`cap = 0`) 3-turn zero-trust session: `accept = true` on all 3 turns (`64–68 ms` prove, `62–72 ms` verify; `169 KB → 360 KB → 532 KB`), with `kvRows/turn = 20` matching `CostModel` and `incTrace = 9984` vs `naiveTrace = 19968` (`2.0×` savings over 3 turns).
+  - Mixed `clippedGap` + `exact` + signed `InputReceipt` 3-turn session: `accept = true` on all 3 turns (`66–68 ms` prove, `63–72 ms` verify).
+- **Adversarial rejection suite:** 7/7 attack vectors rejected (`accept = false`, `stateUnchanged = true`), including weight tampering ($W'$ vs $C_M$) and FFN/RMSNorm activation tampering.
+- **Concrete findings from Milestone 3b (informing Milestone 4a & future optimizations):**
+  1. *Merkle-path growth on tiny toy models:* Even with folded RS/sumcheck openings, each past turn has its own Merkle root, so Bob verifies `t - 1` Merkle paths at the queried columns (`169 KB → 360 KB → 532 KB` across Turns 1–3 on the toy model). Negligible next to an 11–27 MB 8B–400B proof, but a clear target for Merkle multiproofs or hierarchical KV trees.
+  2. *Scope boundaries kept explicit for Milestone 4a:* Milestone 3b proves dense GQA end-to-end (matching `IntegerModel/Model.lean` dense mode; MoE router/expert proving is not yet wired into `LayerProof.lean`), and `LayerProof.lean` transmits intermediate layer activations directly inside `TurnProof` (appropriate for a tiny synthetic model where $d = 8$, whereas a production prover commits to them in a trace PCS table). Neither affects Milestone 4a/4b's soundness theorems for our incremental KV-binding and multi-turn composition seams.
+- What remains for **Milestone 3.1–3.2** (before Milestone 4a): eliminating the three realism gaps between PR #13 and a production-shape 8B–400B succinct prover (LSM KV compaction + `F`-native leaves + batched openings in 3.1; Trace PCS commitment for intermediate activations + MoE layer proving in 3.2).
+
+---
+
+### 9C-0. Milestone 3.05 — Baseline Prover↔`CostModel` Lock-In & Modular Extension Hooks
+
+#### Purpose
+Before adding any new optimizations, lock down an **exact, verified baseline** connecting our existing Milestone 3b prover/verifier (`Verifier.lean`'s `measureTurnProof`) to `CostModel.lean`, and structure `Protocol.lean` / `CostModel.lean` with clean modular configuration knobs so every future optimization (3.1, 3.2, ...) can be specified and compared apples-to-apples against this baseline.
+
+#### Concrete Deliverables (`kv-prove/`, Zero Mathlib)
+1. **Modular Protocol Cost Configuration (`KVProve/Protocol.lean`):**
+   - Introduce a clean `ProverConfig` (or modular mode fields) explicitly naming the current Milestone 3b baseline choices — `kvCompaction := .uncompacted`, `kvLeafEncoding := .extE24`, `matmulBatch := .separate7`, `merkleOpen := .individual` — so future milestones add new variants without breaking or rewriting the baseline.
+2. **Exact Milestone 3b Baseline Model (`KVProve/CostModel.lean`):**
+   - Add a concrete `toyBaselineTurnCost` (exact algebraic formula for our Milestone 3b `TurnProof` bytes, `merkleHashes`, `sumcheckRounds`, `logupEntries`, and `activeKVBlocks` as a function of `(Settings, pastBlocks, chunkLen)`) alongside the existing production 8B/70B/400B H100 `CostModel` (explicitly keeping **exact algebraic counts** separate from **H100 wall-clock projections** calibrated to `docs/figures.tsv`).
+   - Also expose the exact $O(t)$ past-KV Merkle-path term honestly in `CostModel.lean` when `kvCompaction = .uncompacted` (closing the discrepancy between `KVCommit.lean` and `CostModel.lean`).
+3. **Exact Baseline Assertion (`KVProve/VerifyTest.lean` & `CostReport.lean`):**
+   - Assert exact agreement between live `measureTurnProof` and `CostModel.lean`'s Milestone 3b baseline formula across Turns 1, 2, 3 in `kv-verify-test` (not just `kvRows/turn`, but `activeKVBlocks`, `sumcheckRounds`, `merkleHashes`, and `proofBytes`).
+   - Print a clean **Milestone 3b Locked Baseline** section in `lake exe kv-cost-report`.
+
+#### Acceptance Criteria for Milestone 3.05
+- `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings).
+- `lake exe kv-verify-test` asserts exact equality between live `measureTurnProof` counters and `CostModel.lean`'s Milestone 3b baseline predictions, and all 7/7 adversarial rejections still pass.
+- `Protocol.lean` and `CostModel.lean` are cleanly structured so Milestone 3.06 and 3.1a can prove extrinsic code-to-cost theorems and plug in new optimization variants against the locked 3.05 baseline.
+
+---
+
+### 9C-0b. Milestone 3.06 — Extrinsic Code↔`CostModel` Soundness Theorems
+
+#### Purpose
+Runtime tests in `VerifyTest.lean` check `measureTurnProof == CostModel` on one 3-turn trace; **Milestone 3.06 upgrades that link from empirical testing to machine-checked extrinsic Lean proofs** over *all* well-formed inputs (without polluting `TurnProof` with dependent types). This establishes a strict engineering invariant for the rest of the project:
+
+> [!IMPORTANT]
+> **Extrinsic Optimization Rule:** Every future ZK optimization (Milestone 3.1b, 3.2, ...) must ship with an **extrinsic Lean theorem** proving that the actual executable prover function satisfies its new `CostModel` bound — which, composed with the `CostModel` before-vs-after theorem, gives a **machine-checked end-to-end proof that the real implementation is strictly smaller/cheaper than the prior baseline**.
+>
+> **Ground-Truth & Mismatch Resolution Rule (Milestone 3.06):** During Milestone 3.06, the **Milestone 3b prover is the ground truth** — do **not** silently optimize or alter the prover to make a proof pass. If proving an extrinsic theorem surfaces a mismatch between the prover and `CostModel.lean`, **surface it explicitly**: fix `CostModel.lean` to match what the Milestone 3b prover actually does, and if the mismatch reveals an unforeseen inefficiency in the prover, record it as a candidate optimization postponed to Milestone 3.1a+.
+
+#### Concrete Deliverables (`kv-prove/KVProve/CostProofs.lean`, Zero Mathlib)
+Prove extrinsic theorems directly on the executable Milestone 3b prover functions (zero `sorry`, standard axioms only):
+1. **`commitKVBlock_rows_eq_costModel`:** For any `Settings`, `chunkLen`, and `BlindingBudget`, `(commitKVBlock ...).block.numRows` equals `CostModel`'s exact `kvRowsCommitted` formula.
+2. **`proveFoldedKVOpening_hashes_eq_costModel` & `proveFoldedKVOpening_bytes_eq_costModel`:** For any uniform array of `pastBlocks`, `numQueries`, and `rowIndices`, `foldedKVOpeningHashes (proveFoldedKVOpening ...)` and `foldedKVOpeningBytes (proveFoldedKVOpening ...)` equal `CostModel`'s exact uncompacted baseline formulas.
+3. **`proveTurn_structuralCounters_eq_costModel`:** For any well-formed turn input, `measureTurnProof (proveTurn ...)` satisfies exact equality with `CostModel.m3bBaselineTurnCost` on all data-independent structural counters (`activePastKVBlocks`, `kvRowsCommitted`, `merkleHashes`, and worst-case upper bound on `proofBytes` / `sumcheckRounds` for data-dependent active-table LogUps).
+
+#### Acceptance Criteria for Milestone 3.06
+- `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings).
+- `#print axioms` on all extrinsic theorems in `KVProve/CostProofs.lean` depend only on `[propext, Classical.choice, Quot.sound]`.
+
+---
+
+### 9C-0c. Milestone 3.07 — Roofline & Multi-GPU Cluster Hardware Model (Layer 2 Upgrade)
+
+#### Purpose
+Upgrade **Layer 2** of `CostModel.lean` from simple linear throughput functions (`traceTimeUs`, `attnTimeUs`) into a principled **Roofline + Multi-GPU Cluster Model** — driven directly by Layer 1's exact algebraic counts (`bytes`, `ops`, `merkleHashes`, `sumcheckRounds`) and calibrated to FlashProve's `docs/figures.tsv` — so we can reason formally about which ZK optimizations actually scale on `1× H100` (PCIe-bound) vs. `8× H100` (VRAM/NVLink-bound) clusters instead of optimizing only for a CPU.
+
+#### Concrete Deliverables (`kv-prove/KVProve/CostModel.lean`, `CostReport.lean`, Zero Mathlib)
+1. **Rich `HardwareProfile`:** Explicit hardware ceilings (`numGPUs`, `vramPerGPU_GB`, `hbmGBs`, `pcieGBs`, `nvlinkGBs`, per-GPU field-op and BLAKE2b throughput calibrated to `docs/figures.tsv`, plus inter-GPU barrier latency).
+2. **Per-Stage Roofline Model:** For each prover kernel (`rsEncode`, `merkleHash`, `sumcheck`, `weightOpen`, `kvOpen`), compute `max(computeTime, bandwidthTime)` + multi-GPU parallel scaling (`parallelWork / numGPUs + commBytes / nvlinkGBs + syncRounds * barrierLatency`).
+3. **Hardware-Aware Regime Theorems (zero `sorry`, standard axioms only):**
+   - Prove explicit bottleneck dominance / sensitivity theorems showing when a Layer 1 reduction (e.g., 3× smaller `baseF8` KV leaves, RLC MatMul fusion, or `temporalBatch k`) moves Layer 2 wall-clock time vs. when it is masked by the `1× H100` PCIe weight-streaming cliff.
+   - Maintain exact calibration to FlashProve's published `docs/figures.tsv` `1× H100` numbers (`CALIBRATION STATUS : PASS`).
+
+#### Acceptance Criteria for Milestone 3.07
+- `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings).
+- `lake exe kv-cost-report` passes `docs/figures.tsv` calibration and prints the Roofline breakdown (compute vs. HBM3 vs. PCIe vs. NVLink) for 8B, 70B, 400B `1× H100`, and 400B `8× H100`.
+
+---
+
+### 9C. Milestone 3.1a (Spec & Formal Cost Proofs) → Milestone 3.1b (Implementation)
+
+> [!IMPORTANT]
+> **Strictly ZK-Domain Optimization (Zero Change to Inference):** Every optimization in Milestone 3.1 operates **exclusively inside the ZK proving and verification protocol**. Not a single weight, activation, rounding rule, or KV-cache value in `IntegerModel.Model` or vLLM inference changes. We are proving the exact same fixed mathematical model — only changing how Alice commits, batches, and opens her proof data.
+
+#### 9C-a. Milestone 3.1a — Protocol Spec & Pre-Implementation Cost Proofs (`kv-prove/`, Zero Mathlib)
+Before modifying any prover implementation, define the **exact wire-format types and `CostModel` formulas** (including merge-consistency overhead!) for Milestone 3.1's optimizations and formally prove their exact improvements over the Milestone 3.05 baseline:
+- **Exact protocol types/contracts:** `CompactedKVState` & `KVCompactionProof` (LSM binary merge-consistency contract), `FLeafMerkleTree` (8-byte `F`-native leaves), `RLCMatMulProof` (fused `Wq/Wk/Wv` and `W_gate/W_up`), and `MerkleMultiProof`.
+- **Exact `CostModel.lean` formulas + 4 machine-checked improvement theorems (zero `sorry`, standard axioms only):**
+  - `lsmActiveBlocks_le_log2`: $\text{popcount}(t) \le \lfloor \log_2 t \rfloor + 1 \le t$ (strict for $t \ge 2$).
+  - `baseF8_kvLeafBytes_eq_third`: 8-byte `F`-native leaves are exactly $1/3$ of 24-byte `E` leaves.
+  - `rlcFused4_matmuls_strict_lt`: 4 RLC-fused MatMul Sumchecks/layer < 7 separate/layer (42.9% reduction).
+  - `m31_kvOpeningBytes_lt_m3b`: strictly smaller per-turn past-KV opening bytes vs. Milestone 3.05 baseline for all $t \ge 2$.
+- **Audited `kv-cost-report` table:** Side-by-side Milestone 3.05 Baseline vs. Milestone 3.1a Target (accounting for compaction-merge proof overhead) on both the tiny synthetic model and 8B/70B/400B.
+
+#### 9C-b. Milestone 3.1b — Implementation & Verification (`kv-prove/`, Zero Mathlib)
+Implement the frozen Milestone 3.1a spec in `KVCommit.lean`, `Crypto.lean`, `WeightCommit.lean`, and `LayerProof.lean`:
+1. **Binary (LSM-Tree / Bentley–Saxe) KV Compaction (`KVProve/KVCommit.lean`, `Protocol.lean`):**
+   - *Plain-English intuition (ZK-only):* In Milestone 3a/3b, Turn $t$ kept $t - 1$ separate past Merkle roots (one per past turn), so even with folded Reed–Solomon proximity testing, Bob still verified $t - 1$ Merkle authentication paths per queried column ($O(t)$ proof bytes and verifier hashes). With binary compaction, Alice and Bob maintain a stack of power-of-two sized committed KV blocks, exactly like counting in binary (base 2):
+     - Turn 1 commits a size-1 block → active roots: `[1]`.
+     - Turn 2 produces a size-1 block → merges with the existing size-1 block into one freshly committed size-2 block → active roots: `[2]`.
+     - Turn 3 produces a size-1 block → active roots: `[2, 1]`.
+     - Turn 4 produces a size-1 block → cascades `1+1→2`, `2+2→4` → active roots: `[4]`.
+   - *Technical spec:* After Turn $t$, `SessionState.kvBlocks` contains **at most $\text{popcount}(t) \le \lfloor \log_2 t \rfloor + 1$** active KV roots (e.g., at Turn 100, at most 7 roots instead of 100 — a ~14× drop; at Turn 8, just **1** root!). Each past KV row is re-encoded at most $\log_2 t$ times ($< 0.5\%$ prover work because KV is only $0.8\%\text{–}1.6\%$ of the layer trace).
+   - *Compaction soundness / binding:* Whenever two blocks $(B_1, B_2)$ merge into $B_{12}$, Alice emits `KVCompactionProof` proving consistency of $B_{12}$ against $(B_1, B_2)$ at a fresh Fiat–Shamir point so she cannot alter past KV entries during a merge.
+   - *Formal invariant to prove:* `compactedBlocks_le_log2 : (compactKVState st).kvBlocks.size ≤ Nat.log2 t + 1` (0 `sorry`, standard axioms only).
+
+2. **`F`-Native 8-Byte KV Leaves (`KVProve/KVCommit.lean`, `Crypto.lean`):**
+   - *Plain-English intuition (ZK-only):* All clamped KV entries in `IntegerModel.Model` are 12-bit integers, which live in the **base field $F$** (Goldilocks 64-bit, **8 bytes** per element), not the cubic extension field $E = F[x]/(x^3 - 7)$ (**24 bytes** per element). Storing KV leaves as 8-byte `F` elements (`fArrayToBytes`) and lifting into $E$ only during extension-field folding/Sumcheck cuts KV leaf bytes and leaf-hashing work by **3×** with zero loss of soundness.
+
+3. **RLC-Batched Projection Sumchecks & Merkle Multiproofs (`KVProve/WeightCommit.lean`, `LayerProof.lean`, `Crypto.lean`):**
+   - *Plain-English intuition (ZK-only):* In every transformer layer, the fixed model computes $Q = X W_q$, $K = X W_k$, $V = X W_v$ on the same input $X$, and $G = Y W_{\text{gate}}$, $U = Y W_{\text{up}}$ on the same input $Y$. With random Fiat–Shamir challenges $\beta_1, \beta_2, \beta_3 \in E$, Alice proves the combined linear identities
+     $$Q + \beta_1 K + \beta_2 V = X \cdot (W_q + \beta_1 W_k + \beta_2 W_v), \qquad G + \beta_3 U = Y \cdot (W_{\text{gate}} + \beta_3 W_{\text{up}})$$
+     cutting per-layer MatMul Sumchecks from 7 to **4** (42.9% reduction) with zero change to the computed matrices.
+   - *Merkle multiproofs (`Crypto.lean`):* Deduplicate shared internal sibling hashes near the root across queried columns (`MerkleMultiProof` + proved completeness `merkle_verifyMultiProof_complete`), cutting Merkle bytes and hashes by 30–50%.
+
+#### Acceptance Criteria for Milestone 3.1b
+- `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings).
+- `#print axioms` on `compactedBlocks_le_log2`, `merkle_verifyMultiProof_complete`, `logup_complete`, and `sumcheck_complete` depend only on `[propext, Classical.choice, Quot.sound]`.
+- `lake exe kv-verify-test` runs an **8-turn** session showing Turn 8 has **1** compacted past KV root (instead of 7), live `measureTurnProof` matches Milestone 3.1a's pre-registered `CostModel` predictions, and **8/8 adversarial rejections** pass (including **Attack 8: tampered KV entry during LSM compaction merge**).
+
+---
+
+### 9D. Milestone 3.2 — Succinct Trace-Committed Activations & MoE Layer Proving
+
+#### Purpose & Fixed-Inference Invariant
+Milestone 3.2 removes the last two architectural differences between our Lean CPU prototype and a production-scale succinct prover for 8B–400B models:
+1. **True succinctness (ZK-only):** In Milestone 3b, `TurnProof` sent intermediate layer activations (`embedded`, `RMSNormProof.quotients/out`, `q/k/v`, `attnOut`, FFN intermediates, `logits`) in the clear. On $d = 8$ that costs a few KB; on 8B/400B ($d = 4096\text{–}8192$) it would cost hundreds of MB and break succinctness. Replacing clear activations with a **Trace PCS Merkle commitment $C_{\text{trace}}^{(t)}$** makes `TurnProof` sublinear in activation count without changing a single equation of `IntegerModel.Model`.
+2. **MoE coverage (proving the existing fixed MoE spec):** `IntegerModel/Model.lean` already defines MoE layers (`experts > 0`, router weights + top-$k$ expert selection + expert FFN). Milestone 3.2 wires MoE proving into `LayerProof.lean` so our protocol covers both Llama-3.1 8B/70B (dense GQA) and Maverick 400B (MoE).
+
+#### Concrete Deliverables (`kv-prove/`, Zero Mathlib)
+1. **Per-Turn Blinded Trace PCS (`KVProve/TraceCommit.lean`):**
+   - *Plain-English intuition (ZK-only):* Instead of mailing Bob every intermediate activation matrix of Turn $t$, Alice packs all Turn-$t$ intermediate activations into a single base-field (`F`-native, 8-byte) **Trace Table**, appends random blinding rows, and sends Bob one 32-byte Merkle root $C_{\text{trace}}^{(t)}$. Every linear, residual, RMSNorm, RoPE, and elementwise equation in `IntegerModel.Model` is then checked via **multilinear Sumchecks** whose final evaluation claims are opened against $C_{\text{trace}}^{(t)}$ (and $C_M$ for weights, and `SessionState.kvBlocks` for past KV).
+   - *Technical spec:*
+     - Remove raw intermediate `Matrix` fields from `RMSNormProof`, `LayerTurnProof`, and `TurnProof` (`TurnProof` holds **only** public inputs/outputs, 32-byte roots $C_{\text{trace}}^{(t)}$ & $C_{\text{KV}}^{(t)}$, Sumcheck/LogUp proofs, and PCS openings).
+     - Bind `newKVCommit` ($C_{\text{KV}}^{(t)}$) directly to the proved `(K, V)` slice of $C_{\text{trace}}^{(t)}$ at a fresh Fiat–Shamir point.
+     - Prove completeness of `TraceCommit` opening (`traceCommit_verifyOpening_complete`, zero `sorry`).
+2. **MoE Layer Proving (`KVProve/LayerProof.lean`, `WeightCommit.lean`):**
+   - *Technical spec:* Extend `commitWeights` ($C_M$), `proveLayerTurn`, and `verifyLayerTurn` to handle `s.experts > 0`: commit router weights `W_router` and per-expert `W_gate_e`/`W_up_e`/`W_down_e` into $C_M$, prove router logits + top-$k$ expert selection + gated expert FFN sum against $C_{\text{trace}}^{(t)}$ and $C_M$, while keeping dense GQA (`s.experts = 0`) unchanged.
+   - Add an honest multi-turn MoE (`experts = 2`) session test + **2 new adversarial tests** (tampered MoE router logit / wrong expert selected; tampered expert FFN weight) to `VerifyTest.lean`.
+
+#### Acceptance Criteria for Milestone 3.2
+- `lake build` compiles cleanly (zero Mathlib, zero `sorry`, zero warnings).
+- `TurnProof` contains **zero raw intermediate activation matrices** (verified structurally by type inspection).
+- Both dense GQA (`experts = 0`) and MoE (`experts = 2`) pass honest multi-turn zero-trust verification and reject 100% of adversarial attacks (including hidden activation tampering inside $C_{\text{trace}}^{(t)}$ and MoE router/expert tampering).
+
+---
+
+### 9E. Milestone 3.3 — Interactive Web UI Wired to Live Succinct Prover/Verifier & `CostModel`
+
+#### Purpose
+Upgrade `kv-prove/ui/` (PR #10) from Milestone 1's reference-model inspector into a live cryptographic dashboard for our Milestone 3.2 succinct prover and verifier.
+
+#### Concrete Deliverables (`kv-prove/ui/`, `KVProve/JsonCli.lean`)
+- Extend `kv-prove-cli` to run live `proveTurn` / `verifyTurn` (dense GQA and MoE), returning exact `TurnProof` byte/hash/Sumcheck/LogUp breakdowns, active compacted LSM KV blocks (`popcount t` visual stack), `SessionState` root/seal chain, and `CostModel` 8B/70B/400B projections.
+- Add interactive tamper toggles in the light-theme UI (forged token, tampered weight $W'$, tampered trace activation inside $C_{\text{trace}}^{(t)}$, tampered past KV entry, bad `InputReceipt`) demonstrating live cryptographic rejection with `SessionState` preserved.
+
+---
+
+## 10. Milestone 4 — Machine-Checked Multi-Turn Cryptographic Soundness (`kasper-thinkpad-2`)
+
+### 10.1 Purpose
+Close the final assurance gap left after Milestone 3b: prove **machine-checked cryptographic soundness in Lean 4** (zero paper-only proofs, zero `sorry`, standard axioms only) for our incremental multi-turn protocol — showing that no polynomial-time cheating prover can fool our live verifier with probability exceeding an explicit negligible bound $\varepsilon$, while directly reusing FlashProve's cached Mathlib + `Cb` / `Hash` / `Iop` / `Cms` theorems on `kasper-thinkpad-2`.
+
+### 10.2 Package Isolation & Direct Reuse of FlashProve's Proved Theorems
+To keep `kv-prove/` fast and Mathlib-free (~2 s local laptop builds), Milestone 4 lives in a **separate Mathlib-enabled package `kv-prove-soundness/`** built on `kasper-thinkpad-2` (where Mathlib and FlashProve's `.olean` cache already exist). It imports `kv-prove/` and directly reuses **six** already-proved FlashProve modules (zero reinvention of standard textbook proofs):
+- **`Alg.SumCheck`** (`lean/Alg/SumCheck.lean`, `RoundFormat.count_bad_le`): round-by-round Sumcheck soundness (at most $\delta_i$ bad challenges per round).
+- **`Alg.Lookup`** (`lean/Alg/Lookup.lean`, `count_badAlpha_le`, `forall_key_in_table`): lookup soundness without protocol overhead.
+- **`Cb.BCHKS46At` / `Cb.BCHKS46RowsAt`** (`lean/Cb/Gen/CodeListRSAt.lean:88,95`, proved in `Cb/Bridge/`): exact Johnson-radius Reed–Solomon row-folding proximity bound `bchksBound n k e` over $F \subseteq E$.
+- **`Hash.MerklePure`** (`lean/Hash/MerklePure.lean`) & **`Compile.MerkleList`** (`lean/Compile/MerkleList.lean`): Merkle tree extraction, binding, and collision bounds.
+- **`VerifiableInference.Desc.Plain.fold_chain`** (`lean/Johnson/Desc/Plain/FoldChain.lean:61`): generic round-by-round soundness composition (`Leads` / `Doomed`) across sequential IOR pieces.
+- **`TypedOracleCompiler.Compile.Batch.Cms.cmsRA_binding_at`** (`lean/Johnson/TypedOracleCompiler/RecCompile/FrontRootAns.lean:75`): generic ROM index-binding knowledge soundness (`ZKCP.Gen.HasIndexBindingWith`) with explicit error bound `soundnessBoundOverTypedOracles W εs`.
+
+### 10.3 Two-Stage Split: Statements First (§10A) → Frozen-Statement Proofs Second (§10B)
+To guarantee that no theorem statement is quietly weakened or left with vacuous hypotheses during proving, Milestone 4 is strictly split into **types first (4a)** and **proof terms second (4b)**:
+
+#### 10A. Milestone 4a — Theorem Statements & Spec Audit (`kv-prove-soundness/`)
+Write and type-check all definitions and **exact theorem signatures** (with temporary `sorry` bodies) against `kv-prove/` and FlashProve's `Alg`/`Cb`/`Hash`/`Cms`, then audit every hypothesis and conclusion:
+1. **`Soundness/Bridges.lean`:**
+   - Bridge definitions mapping `OnBytes.E` to Mathlib `[Field E] [Fintype E]`, `KVProve.Sumcheck.verifySumcheck` to **`Alg.SumCheck.RoundFormat.count_bad_le`**, and `KVProve.Lookup.verifyLogUp` to lookup soundness.
+2. **`Soundness/KVFoldSound.lean` (Novel):**
+   - Exact statement of `kvFold_sound`: using **`Cb.BCHKS46RowsAt`** + **`Hash.MerklePure`**, `KVProve.KVCommit.verifyFoldedKVOpening` binds Turn $t$'s cross-turn attention evaluations to the exact $(K_{\le t-1}, V_{\le t-1})$ extracted in Turns $1 \dots t-1$, with explicit error bound $\frac{t - 2}{|E|} + \text{bchksBound} + \varepsilon_{\text{Merkle}}$.
+3. **`Soundness/MultiTurnSound.lean` (Novel, Two-Layer Split):**
+   Mirrors FlashProve's `SoundOfVerifyPolicy.lean` → `SoundOfVerifyAt.lean`:
+   - **Layer 1 (`multiTurnSound_underPolicy`):** If `KVProve.Verifier.verifyTurn` accepts Turns $1 \dots N$ under any generic `SpanPolicy` (and valid `InputReceipt`s), then except with probability $\le N \cdot \varepsilon_{\text{turn}} + \varepsilon_{\text{weight}}$, the flattened session satisfies `sessionMatchesPolicy` at the unique extracted weights $M$ (via `fold_chain` + `cmsRA_binding_at`).
+   - **Layer 2 (`multiTurnSound_exact` & `multiTurnSound_spanAdaptive`):** Corollaries plugging in Milestone 1's `KVProve.sessionMatchesExact_eq_full` and Milestone 2's `KVProve.turnMatchesPolicy_exact_iff`.
+
+- **Acceptance criteria for 4a:** `kv-prove-soundness/` compiles cleanly on `kasper-thinkpad-2` (types checked), every hypothesis is non-vacuous and audited by Kasper, and local `kv-prove/` remains 100% Mathlib-free.
+
+#### 10B. Milestone 4b — Proof Implementation (Frozen Statements, Zero `sorry`)
+- **Hard rule:** All theorem statements from Milestone 4a are **frozen** (no edits to any theorem signature).
+- Discharge every `sorry` in `Bridges.lean`, `KVFoldSound.lean`, and `MultiTurnSound.lean`.
+- **Acceptance criteria for 4b:** `lake build` succeeds on `kasper-thinkpad-2` with **zero `sorry`**, and `#print axioms` on `kvFold_sound`, `multiTurnSound_underPolicy`, `multiTurnSound_exact`, and `multiTurnSound_spanAdaptive` depend **only** on `[propext, Classical.choice, Quot.sound]`.
