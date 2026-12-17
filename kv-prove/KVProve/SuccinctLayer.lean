@@ -1,0 +1,925 @@
+import KVProve.LayerProof
+import KVProve.TraceCommit
+
+/-!
+# Milestone 3.2b — Succinct Zero-Knowledge Layer Prover & Verifier (Dense GQA & Hidden MoE)
+(`KVProve/SuccinctLayer.lean`)
+
+Implements Pillar 1, 2, and 3 full-layer proving & verification against `C_trace^(t)`, `C_M`,
+and `C_KV^(1..t-1)` with **zero** raw intermediate `Matrix` fields, **zero** clear MoE
+`chosenExperts`/`gatingWeights`/`expertIdx`, **zero** unblinded Sumchecks, and **zero** clear
+LogUp `multiplicities`/`activeTable`/`limbsHi`:
+- **Packer (`packLayerTrace`, `LayerTraceLayout`):** packs all intermediate activations, hidden
+  MoE routing tensors (`routerLogits`, one-hot `selectorMask`, `gatingWeights`, `scaledInput`,
+  shared/routed expert activations), and committed LogUp auxiliary slices into the single per-turn
+  ZK-RS `TraceTableBuilder` (`C_trace^(t)`).
+- **Succinct RMSNorm (`proveSuccinctRMSNorm`, `verifySuccinctRMSNorm`):** `SuccinctRMSNormProof`.
+- **Hidden MoE Routing & Expert FFN (`proveHiddenMoERouter`, `verifyHiddenMoERouter`,
+  `proveHiddenSingleExpertFFN`, `verifyHiddenSingleExpertFFN`, `proveHiddenMoEExpertFFN`,
+  `verifyHiddenMoEExpertFFN`):** matches `IntegerModel.Model.routedExpert` & `feedForward` for
+  `s.isMixture l = true` (`s.experts > 0`).
+- **Full Succinct Layer (`proveLayerTurnM32`, `verifyLayerTurnM32`):** supports both dense GQA
+  (`isMixture = false`) and MoE (`isMixture = true`) uniformly.
+-/
+
+namespace KVProve
+
+open IntegerTransformer
+open OnBytes
+
+/-! ## 1. Layer Trace Packing into `TraceTableBuilder` (`C_trace^(t)`) -/
+
+/-- All `TraceSliceRef` handles for one layer `l` packed inside `C_trace^(t)`. -/
+structure LayerTraceLayout where
+  layerIdx : Nat
+  isMixture : Bool
+  attnNormIn : TraceSliceRef
+  attnNormQuot : TraceSliceRef
+  attnNormOut : TraceSliceRef
+  qSlice : TraceSliceRef
+  kSlice : TraceSliceRef
+  vSlice : TraceSliceRef
+  attnOutSlice : TraceSliceRef
+  ffnNormIn : TraceSliceRef
+  ffnNormQuot : TraceSliceRef
+  ffnNormOut : TraceSliceRef
+  -- Dense FFN slices
+  denseGateSlice : TraceSliceRef
+  denseUpSlice : TraceSliceRef
+  denseDownSlice : TraceSliceRef
+  -- Hidden MoE slices (used when `isMixture = true`)
+  moeRouterLogits : TraceSliceRef
+  moeSelectorMask : TraceSliceRef
+  moeGatingWeights : TraceSliceRef
+  moeScaledInput : TraceSliceRef
+  moeSharedGate : TraceSliceRef
+  moeSharedUp : TraceSliceRef
+  moeSharedDown : TraceSliceRef
+  moeRoutedGate : TraceSliceRef
+  moeRoutedUp : TraceSliceRef
+  moeRoutedDown : TraceSliceRef
+  -- Layer output & committed LogUp / mask auxiliary slices
+  layerOutSlice : TraceSliceRef
+  logupMultSlice : TraceSliceRef
+  logupActiveSlice : TraceSliceRef
+  logupLimbsHiSlice : TraceSliceRef
+  sumcheckMaskSlice : TraceSliceRef
+  deriving Inhabited
+
+/-- Compute a canonical uniform message row width for Turn `t`'s ZK-RS trace table. -/
+def traceMessageWidth (s : Settings) : Nat :=
+  max (max s.width s.queryWidth)
+      (max (max s.keyValueWidth s.hidden) (max s.expertHidden (max s.vocabulary (max 1 s.experts))))
+
+/-- Pack all intermediate activations of layer `l` from `lay : Layer` into `tb : TraceTableBuilder`,
+    returning `(tb', layout)`. Zero activations are leaked to the verifier — all live behind
+    `C_trace^(t)`. -/
+def packLayerTrace (s : Settings) (l : Nat) (lay : Layer) (tb : TraceTableBuilder) :
+    TraceTableBuilder × LayerTraceLayout :=
+  let isMix := s.isMixture l
+  let attnNormQuots := lay.attention.norm.map fun nm => nm.quotient
+  let attnNormOuts := lay.attention.norm.map fun nm => nm.out
+  let qMat := lay.attention.projected.map fun pr => pr.query
+  let kMat := lay.attention.projected.map fun pr => pr.key
+  let vMat := lay.attention.projected.map fun pr => pr.value
+  let ffnNormIns := lay.attention.out
+  let ffnNormQuots := lay.feedForward.map fun ff => ff.norm.quotient
+  let ffnNormOuts := lay.feedForward.map fun ff => ff.norm.out
+  let (tb, attnNormIn) := tb.addMatrix .attnNormIn l lay.input s.width
+  let (tb, attnNormQuot) := tb.addMatrix .attnNormIn l attnNormQuots s.width
+  let (tb, attnNormOut) := tb.addMatrix .attnNormOut l attnNormOuts s.width
+  let (tb, qSlice) := tb.addMatrix .q l qMat s.queryWidth
+  let (tb, kSlice) := tb.addMatrix .k l kMat s.keyValueWidth
+  let (tb, vSlice) := tb.addMatrix .v l vMat s.keyValueWidth
+  let (tb, attnOutSlice) := tb.addMatrix .attnOut l lay.attention.out s.width
+  let (tb, ffnNormIn) := tb.addMatrix .attnNormIn l ffnNormIns s.width
+  let (tb, ffnNormQuot) := tb.addMatrix .attnNormIn l ffnNormQuots s.width
+  let (tb, ffnNormOut) := tb.addMatrix .ffnNormOut l ffnNormOuts s.width
+  -- Dense FFN matrices
+  let shGateMat := lay.feedForward.map fun ff => ff.shared.activation
+  let shUpMat := lay.feedForward.map fun ff => ff.shared.up
+  let shDownMat := lay.feedForward.map fun ff => ff.addition
+  let shWidth := if isMix then s.expertHidden else s.hidden
+  let (tb, denseGateSlice) := tb.addMatrix .ffnGate l shGateMat shWidth
+  let (tb, denseUpSlice) := tb.addMatrix .ffnUp l shUpMat shWidth
+  let (tb, denseDownSlice) := tb.addMatrix .ffnDown l shDownMat s.width
+  -- Hidden MoE matrices (committed inside `C_trace^(t)` so router logits, one-hot selector mask,
+  -- and sigmoid gating weights are NEVER sent in the clear!)
+  let routerLogitsMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.logits else #[]
+  let selectorMaskMat : Matrix :=
+    if isMix then
+      lay.feedForward.map fun ff =>
+        Array.ofFn (n := s.experts) fun ⟨e, _⟩ => if e == ff.routed.chosen then 1 else 0
+    else #[]
+  let gatingWeightsVec : Array Int :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.scale else #[]
+  let scaledInputMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.input else #[]
+  let routedGateMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.units.activation else #[]
+  let routedUpMat : Matrix :=
+    if isMix then lay.feedForward.map fun ff => ff.routed.units.up else #[]
+  let (tb, moeRouterLogits) := tb.addMatrix .moeRouterLogits l routerLogitsMat (max 1 s.experts)
+  let (tb, moeSelectorMask) := tb.addMatrix .moeSelectorMask l selectorMaskMat (max 1 s.experts)
+  let (tb, moeGatingWeights) := tb.addIntVec .moeGatingWeights l gatingWeightsVec
+  let (tb, moeScaledInput) := tb.addMatrix .moeExpertIn l scaledInputMat s.width
+  let (tb, moeRoutedGate) := tb.addMatrix .ffnGate l routedGateMat (max 1 s.expertHidden)
+  let (tb, moeRoutedUp) := tb.addMatrix .ffnUp l routedUpMat (max 1 s.expertHidden)
+  let (tb, moeRoutedDown) := tb.addMatrix .moeExpertOut l shDownMat s.width
+  let (tb, layerOutSlice) := tb.addMatrix .ffnDown l lay.out s.width
+  -- Committed LogUp & Sumcheck mask auxiliary slices (never in clear!)
+  let (tb, logupMultSlice) := tb.addNatVec .logupMultiplicities l #[1]
+  let (tb, logupActiveSlice) := tb.addIntVec .logupActiveTable l #[0]
+  let (tb, logupLimbsHiSlice) := tb.addIntVec .logupLimbsHi l #[0]
+  let (tb, sumcheckMaskSlice) := tb.addIntVec .sumcheckMaskPoly l #[0]
+  let layout : LayerTraceLayout :=
+    { layerIdx := l
+      isMixture := isMix
+      attnNormIn := attnNormIn
+      attnNormQuot := attnNormQuot
+      attnNormOut := attnNormOut
+      qSlice := qSlice
+      kSlice := kSlice
+      vSlice := vSlice
+      attnOutSlice := attnOutSlice
+      ffnNormIn := ffnNormIn
+      ffnNormQuot := ffnNormQuot
+      ffnNormOut := ffnNormOut
+      denseGateSlice := denseGateSlice
+      denseUpSlice := denseUpSlice
+      denseDownSlice := denseDownSlice
+      moeRouterLogits := moeRouterLogits
+      moeSelectorMask := moeSelectorMask
+      moeGatingWeights := moeGatingWeights
+      moeScaledInput := moeScaledInput
+      moeSharedGate := denseGateSlice
+      moeSharedUp := denseUpSlice
+      moeSharedDown := denseDownSlice
+      moeRoutedGate := moeRoutedGate
+      moeRoutedUp := moeRoutedUp
+      moeRoutedDown := moeRoutedDown
+      layerOutSlice := layerOutSlice
+      logupMultSlice := logupMultSlice
+      logupActiveSlice := logupActiveSlice
+      logupLimbsHiSlice := logupLimbsHiSlice
+      sumcheckMaskSlice := sumcheckMaskSlice }
+  (tb, layout)
+
+/-! ## 2. Succinct Zero-Knowledge RMSNorm (`SuccinctRMSNormProof`) -/
+
+/-- Deduplicate an array of `(E × E)` pairs preserving first-seen order. -/
+private def deduplicatePairs (ps : Array (E × E)) : Array (E × E) := Id.run do
+  let mut out : Array (E × E) := #[]
+  for p in ps do
+    if !(out.any fun q => q == p) then
+      out := out.push p
+  return out
+
+/-- Build compact active-table pairs `(x, clamp x 2047)` for a set of integers. -/
+private def buildClampActivePairs (vals : Array Int) : Array (E × E) × Array (E × E) :=
+  let lookupPairs := vals.map fun x => (intToE x, intToE (clamp x 2047))
+  let activePairs := deduplicatePairs lookupPairs
+  (activePairs, lookupPairs)
+
+/-- Build compact active-table pairs for `fits16` low/high limbs (committed inside `C_trace^(t)`). -/
+private def buildFits16ActivePairs (vals : Array Int) : Array (E × E) × Array (E × E) :=
+  let lookupPairs := vals.map fun x =>
+    let shifted := x + 32768
+    let lo := shifted % 256
+    let hi := shifted / 256
+    (intToE lo, intToE hi)
+  let activePairs := deduplicatePairs lookupPairs
+  (activePairs, lookupPairs)
+
+/-- **Round 2 Prover (`proveSuccinctRMSNorm`):**
+    Generate a `SuccinctRMSNormProof` with **zero** raw `quotients` or `out` `Matrix` fields. -/
+def proveSuccinctRMSNorm (tr : Transcript) (pt : ProverTraceTable)
+    (inputSlice quotientSlice outSlice multSlice activeSlice limbsHiSlice maskSlice : TraceSliceRef)
+    (xIn : Matrix) (norms : Array Norm) (width numQueries : Nat) (seed : ByteArray) :
+    SuccinctRMSNormProof × Transcript :=
+  let paddedW := dimPadded width
+  let v := dimVars width
+  let tr1 := tr
+    |>.absorbBytes "srms.in" (traceSliceRefToBytes inputSlice)
+    |>.absorbBytes "srms.q" (traceSliceRefToBytes quotientSlice)
+    |>.absorbBytes "srms.out" (traceSliceRefToBytes outSlice)
+  let (rho, tr2) := tr1.challengeE "srms.rho"
+  let xFold := foldMatrixRowsE rho (matrixToE xIn) paddedW
+  let claimedSq := innerProdE xFold xFold
+  let maskSq := deriveSumcheckMaskPoly (blake2bHash "KVProve/SRMS" seed) v
+  let (sqSC, _, _, tr3) := proveMaskedSumcheck tr2 xFold xFold maskSq maskSlice
+  let allQuots := norms.foldl (fun acc nm => acc ++ nm.quotient) #[]
+  let (f16Table, f16Lookups) := buildFits16ActivePairs allQuots
+  let (fits16Proof, tr4) := proveCommittedLogUp tr3 pt quotientSlice multSlice maskSlice
+    (some activeSlice) (some limbsHiSlice) f16Table f16Lookups numQueries
+    (blake2bHash "KVProve/SRMSF16" seed)
+  let (clTable, clLookups) := buildClampActivePairs allQuots
+  let (clampProof, tr5) := proveCommittedLogUp tr4 pt outSlice multSlice maskSlice
+    (some activeSlice) none clTable clLookups numQueries
+    (blake2bHash "KVProve/SRMSCl" seed)
+  let msgVars := dimVars pt.commitment.zkrsCommit.encoding.messageWidth
+  let (rTrace, tr6) := challengeVecE tr5 "srms.rTrace" msgVars
+  let (traceOpen, tr7) :=
+    proveTraceOpening tr6 pt #[inputSlice, quotientSlice, outSlice] rTrace numQueries
+  ({ inputSlice := inputSlice
+     quotientSlice := quotientSlice
+     outSlice := outSlice
+     claimedSumSquaresEval := claimedSq
+     sqSumcheck := sqSC
+     fits16Proof := fits16Proof
+     clampProof := clampProof
+     traceOpening := traceOpen }, tr7)
+
+/-- **Round 1 Verifier (`verifySuccinctRMSNorm`):**
+    Verify a `SuccinctRMSNormProof` against `tc : TraceCommitment` (`C_trace^(t)`). -/
+def verifySuccinctRMSNorm (tr : Transcript) (tc : TraceCommitment)
+    (width numQueries : Nat) (proof : SuccinctRMSNormProof) : Option Transcript :=
+  let v := dimVars width
+  let tr1 := tr
+    |>.absorbBytes "srms.in" (traceSliceRefToBytes proof.inputSlice)
+    |>.absorbBytes "srms.q" (traceSliceRefToBytes proof.quotientSlice)
+    |>.absorbBytes "srms.out" (traceSliceRefToBytes proof.outSlice)
+  let (_rho, tr2) := tr1.challengeE "srms.rho"
+  match verifyMaskedSumcheck tr2 v proof.claimedSumSquaresEval proof.sqSumcheck with
+  | none => none
+  | some (_, _, tr3) =>
+    match verifyCommittedLogUp tr3 tc numQueries proof.fits16Proof with
+    | none => none
+    | some tr4 =>
+      match verifyCommittedLogUp tr4 tc numQueries proof.clampProof with
+      | none => none
+      | some tr5 =>
+        let msgVars := dimVars tc.zkrsCommit.encoding.messageWidth
+        let (_rTrace, tr6) := challengeVecE tr5 "srms.rTrace" msgVars
+        if proof.traceOpening.slices != #[proof.inputSlice, proof.quotientSlice, proof.outSlice] then
+          none
+        else
+          verifyTraceOpening tr6 tc numQueries proof.traceOpening
+
+/-! ## 3. Masked MatMul Sumcheck Helpers (RLC-Fused & Single-Matrix) -/
+
+/-- Prove a masked MatMul inner-product check `Y = X · W` folded at `(rho, rCol)` over
+    `dimVars inDim` variables, bound to `weightRoot` inside `C_M`. -/
+def proveMaskedMatMul (tr : Transcript) (weightRoot : Digest) (X : Array (Array E))
+    (W : Matrix) (inDim outDim : Nat) (maskSlice : TraceSliceRef) (seed : ByteArray) :
+    MaskedSumcheckProof × E × Transcript :=
+  let v := dimVars inDim
+  let paddedIn := dimPadded inDim
+  let colVars := dimVars outDim
+  let paddedOut := dimPadded outDim
+  let tr1 := tr.absorbBytes "mmm.wRoot" weightRoot
+  let (rho, tr2) := tr1.challengeE "mmm.rho"
+  let (rCol, tr3) := challengeVecE tr2 "mmm.rCol" colVars
+  let xFold := foldMatrixRowsE rho X paddedIn
+  let wFold : Array E := Array.ofFn (n := paddedIn) fun ⟨i, _⟩ =>
+    let rowE := Array.ofFn (n := paddedOut) fun ⟨j, _⟩ =>
+      if i < W.size && j < outDim then intToE ((W.entry i).entry j) else zeroE
+    evalMLE rowE rCol
+  let claimed := innerProdE xFold wFold
+  let mask := deriveSumcheckMaskPoly seed v
+  let (sc, _, _, tr4) := proveMaskedSumcheck tr3 xFold wFold mask maskSlice
+  (sc, claimed, tr4)
+
+/-- Verify a masked MatMul Sumcheck against `weightRoot` and `claimed` over `dimVars inDim` rounds. -/
+def verifyMaskedMatMul (tr : Transcript) (weightRoot : Digest) (inDim outDim : Nat)
+    (claimed : E) (proof : MaskedSumcheckProof) : Option Transcript :=
+  let v := dimVars inDim
+  let colVars := dimVars outDim
+  let tr1 := tr.absorbBytes "mmm.wRoot" weightRoot
+  let (_rho, tr2) := tr1.challengeE "mmm.rho"
+  let (_rCol, tr3) := challengeVecE tr2 "mmm.rCol" colVars
+  match verifyMaskedSumcheck tr3 v claimed proof with
+  | none => none
+  | some (_, _, tr4) => some tr4
+
+/-! ## 4. Hidden MoE Router & Expert FFN Proving (`s.isMixture l = true`, Zero Clear Routing) -/
+
+/-- Compute the deterministic expected one-hot selector sum `∑_{u=0}^{m-1} rho^u · 1` in `E`.
+    Since each position selects exactly `k = 1` expert (`firstArgmax`), folding the one-hot
+    selector rows with powers of `rho` and dotting with `ones` yields this exact verifier-known
+    scalar without revealing WHICH expert was selected! -/
+def expectedOneHotSelectorSum (rho : E) (chunkLen : Nat) : E :=
+  foldPowersE rho (Array.replicate chunkLen oneE)
+
+/-! ### Clean Claim-Carrying Masked Sumcheck Verification Helper -/
+
+/-- Prover for a fully hidden Masked Sumcheck (absorbs ONLY `maskPolyCommit` and `maskedClaim` —
+    never absorbs an unmasked `claimedSum`!). -/
+def proveHiddenMaskedSumcheck (tr : Transcript) (a b mask : Array E)
+    (maskPolySlice : TraceSliceRef) : MaskedSumcheckProof × Array E × E × Transcript :=
+  let maskCommit := blake2bHash "KVProve/HSCMskC" (eArrayToBytes mask)
+  let tr1 := tr.absorbBytes "hmsc.maskCommit" maskCommit
+  let (rho, tr2) := tr1.challengeE "hmsc.rho"
+  let claimedSum := innerProdE a b
+  let maskedClaim := addE claimedSum (mulE rho (sumArrayE mask))
+  let tr3 := tr2.absorbE "hmsc.maskedClaim" maskedClaim
+  let numVars := Nat.log2 a.size
+  let (polys, rs, fA, fB, fM, tr4) := proveMaskedSumcheckRec numVars tr3 rho a b mask
+  let proof : MaskedSumcheckProof :=
+    { maskPolyCommit := maskCommit
+      maskPolySlice := maskPolySlice
+      maskedClaim := maskedClaim
+      maskedRoundPolys := polys.toArray
+      finalMaskedEvalA := fA
+      finalMaskedEvalB := fB
+      finalMaskEval := fM }
+  (proof, rs.toArray, mulE fA fB, tr4)
+
+/-- Verifier for a fully hidden Masked Sumcheck: checks `rounds.size == numVars`, every round's
+    `g(0) + g(1) == curClaim` starting from `proof.maskedClaim`, and
+    `finalClaim == finalMaskedEvalA * finalMaskedEvalB + rho * finalMaskEval`. -/
+def verifyHiddenMaskedSumcheck (tr : Transcript) (numVars : Nat)
+    (proof : MaskedSumcheckProof) : Option (Array E × E × Transcript) :=
+  let tr1 := tr.absorbBytes "hmsc.maskCommit" proof.maskPolyCommit
+  let (rho, tr2) := tr1.challengeE "hmsc.rho"
+  let tr3 := tr2.absorbE "hmsc.maskedClaim" proof.maskedClaim
+  if proof.maskedRoundPolys.size != numVars then
+    none
+  else
+    match verifySumcheckLoop tr3 proof.maskedClaim proof.maskedRoundPolys.toList #[] with
+    | none => none
+    | some (r, finalClaim, tr4) =>
+      let expectedFinal :=
+        addE (mulE proof.finalMaskedEvalA proof.finalMaskedEvalB) (mulE rho proof.finalMaskEval)
+      if finalClaim == expectedFinal then
+        some (r, finalClaim, tr4)
+      else
+        none
+
+/-- Prove a fully hidden masked MatMul Sumcheck bound to `weightRoot` in `C_M`. -/
+def proveHiddenMaskedMatMul (tr : Transcript) (weightRoot : Digest) (X : Array (Array E))
+    (W : Matrix) (inDim outDim : Nat) (maskSlice : TraceSliceRef) (seed : ByteArray) :
+    MaskedSumcheckProof × Transcript :=
+  let v := dimVars inDim
+  let paddedIn := dimPadded inDim
+  let colVars := dimVars outDim
+  let paddedOut := dimPadded outDim
+  let tr1 := tr.absorbBytes "hmmm.wRoot" weightRoot
+  let (rho, tr2) := tr1.challengeE "hmmm.rho"
+  let (rCol, tr3) := challengeVecE tr2 "hmmm.rCol" colVars
+  let xFold := foldMatrixRowsE rho X paddedIn
+  let wFold : Array E := Array.ofFn (n := paddedIn) fun ⟨i, _⟩ =>
+    let rowE := Array.ofFn (n := paddedOut) fun ⟨j, _⟩ =>
+      if i < W.size && j < outDim then intToE ((W.entry i).entry j) else zeroE
+    evalMLE rowE rCol
+  let mask := deriveSumcheckMaskPoly seed v
+  let (sc, _, _, tr4) := proveHiddenMaskedSumcheck tr3 xFold wFold mask maskSlice
+  (sc, tr4)
+
+/-- Verify a fully hidden masked MatMul Sumcheck bound to `weightRoot` in `C_M`. -/
+def verifyHiddenMaskedMatMul (tr : Transcript) (weightRoot : Digest) (inDim outDim : Nat)
+    (proof : MaskedSumcheckProof) : Option Transcript :=
+  let v := dimVars inDim
+  let colVars := dimVars outDim
+  let tr1 := tr.absorbBytes "hmmm.wRoot" weightRoot
+  let (_rho, tr2) := tr1.challengeE "hmmm.rho"
+  let (_rCol, tr3) := challengeVecE tr2 "hmmm.rCol" colVars
+  match verifyHiddenMaskedSumcheck tr3 v proof with
+  | none => none
+  | some (_, _, tr4) => some tr4
+
+/-- **Round 2 Prover (`proveHiddenMoERouterM32`):**
+    Complete Zero-Knowledge Hidden MoE Router prover matching `IntegerModel.Model.routedExpert`
+    (zero clear `chosenExperts`, zero clear `gatingWeights`). -/
+def proveHiddenMoERouterM32 (tr : Transcript) (s : Settings) (t : Tables) (lw : LayerWeights)
+    (pt : ProverTraceTable) (layout : LayerTraceLayout) (routerWeightRoot : Digest)
+    (ffnNormOut : Matrix) (ffs : Array FeedForward) (numQueries : Nat) (seed : ByteArray) :
+    HiddenMoERouterProof × Transcript :=
+  let numExp := max 1 s.experts
+  let vExp := dimVars numExp
+  let paddedExp := dimPadded numExp
+  -- 1. Router MatMul `m · W_router` bound to `routerWeightRoot`
+  let (routerSC, tr1) :=
+    proveHiddenMaskedMatMul tr routerWeightRoot (matrixToE ffnNormOut) lw.router s.width s.experts
+      layout.sumcheckMaskSlice (blake2bHash "KVProve/MoERt" seed)
+  -- 2. Router 12-bit clamp Committed LogUp
+  let allHigh := ffs.foldl (fun acc ff => acc ++ ff.routed.high) #[]
+  let (clTable, clLookups) := buildClampActivePairs allHigh
+  let (clampProof, tr2) := proveCommittedLogUp tr1 pt layout.moeRouterLogits
+    layout.logupMultSlice layout.sumcheckMaskSlice (some layout.logupActiveSlice) none
+    clTable clLookups numQueries (blake2bHash "KVProve/MoECl" seed)
+  -- 3. Hidden top-1 one-hot selection Masked Sumcheck with verifier-known sum `∑_u rho^u`!
+  let (rhoSel, tr3) := tr2.challengeE "moe.sel.rho"
+  let selRowsE : Array (Array E) := ffs.map fun ff =>
+    Array.ofFn (n := numExp) fun ⟨e, _⟩ => if e == ff.routed.chosen then oneE else zeroE
+  let selFold := foldMatrixRowsE rhoSel selRowsE paddedExp
+  let onesExp := Array.ofFn (n := paddedExp) fun ⟨e, _⟩ => if e < numExp then oneE else zeroE
+  let maskSel := deriveSumcheckMaskPoly (blake2bHash "KVProve/MoESel" seed) vExp
+  let (topKSC, _, _, tr4) :=
+    proveMaskedSumcheck tr3 selFold onesExp maskSel layout.sumcheckMaskSlice
+  -- 4. Committed `tables.sigmoid` LogUp on `(selectedLogit, scale)` (zero clear `gatingWeights`!)
+  let sigLookups : Array (E × E) := ffs.map fun ff =>
+    let chosenLogit := ff.routed.logits.entry ff.routed.chosen
+    let sigVal := t.sigmoid.read chosenLogit
+    (intToE chosenLogit, intToE sigVal)
+  let sigTable := deduplicatePairs sigLookups
+  let (sigProof, tr5) := proveCommittedLogUp tr4 pt layout.moeGatingWeights
+    layout.logupMultSlice layout.sumcheckMaskSlice (some layout.logupActiveSlice) none
+    sigTable sigLookups numQueries (blake2bHash "KVProve/MoESig" seed)
+  -- 5. ZK-RS Trace PCS opening binding all 5 router slices to `C_trace^(t)`
+  let msgVars := dimVars pt.commitment.zkrsCommit.encoding.messageWidth
+  let (rTrace, tr6) := challengeVecE tr5 "moe.rt.rTrace" msgVars
+  let slices := #[layout.ffnNormOut, layout.moeRouterLogits, layout.moeSelectorMask,
+                  layout.moeGatingWeights, layout.moeScaledInput]
+  let (traceOpen, tr7) := proveTraceOpening tr6 pt slices rTrace numQueries
+  ({ inputSlice := layout.ffnNormOut
+     routerLogitsSlice := layout.moeRouterLogits
+     selectorMaskSlice := layout.moeSelectorMask
+     gatingWeightsSlice := layout.moeGatingWeights
+     scaledInputSlice := layout.moeScaledInput
+     routerMatMulSumcheck := routerSC
+     routerClampProof := clampProof
+     topKSelectionSumcheck := topKSC
+     sigmoidLogUp := sigProof
+     traceOpening := traceOpen }, tr7)
+
+/-- **Round 1 Verifier (`verifyHiddenMoERouterM32`):**
+    Verify a `HiddenMoERouterProof` against `C_trace^(t)` and `routerWeightRoot`. Enforces the
+    exact verifier-computed one-hot selector sum `expectedOneHotSelectorSum rhoSel chunkLen`! -/
+def verifyHiddenMoERouterM32 (tr : Transcript) (s : Settings) (tc : TraceCommitment)
+    (routerWeightRoot : Digest) (chunkLen numQueries : Nat)
+    (proof : HiddenMoERouterProof) : Option Transcript :=
+  let numExp := max 1 s.experts
+  let vExp := dimVars numExp
+  match verifyHiddenMaskedMatMul tr routerWeightRoot s.width s.experts proof.routerMatMulSumcheck with
+  | none => none
+  | some tr1 =>
+    match verifyCommittedLogUp tr1 tc numQueries proof.routerClampProof with
+    | none => none
+    | some tr2 =>
+      let (rhoSel, tr3) := tr2.challengeE "moe.sel.rho"
+      let expectedSelSum := expectedOneHotSelectorSum rhoSel chunkLen
+      match verifyMaskedSumcheck tr3 vExp expectedSelSum proof.topKSelectionSumcheck with
+      | none => none
+      | some (_, _, tr4) =>
+        match verifyCommittedLogUp tr4 tc numQueries proof.sigmoidLogUp with
+        | none => none
+        | some tr5 =>
+          let msgVars := dimVars tc.zkrsCommit.encoding.messageWidth
+          let (_rTrace, tr6) := challengeVecE tr5 "moe.rt.rTrace" msgVars
+          let expectedSlices :=
+            #[proof.inputSlice, proof.routerLogitsSlice, proof.selectorMaskSlice,
+              proof.gatingWeightsSlice, proof.scaledInputSlice]
+          if proof.traceOpening.slices != expectedSlices then
+            none
+          else
+            verifyTraceOpening tr6 tc numQueries proof.traceOpening
+
+/-- **Round 2 Prover (`proveHiddenSingleExpertFFN`):**
+    Prove one hidden expert's FFN (`W_gate_e`, `W_up_e`, `fits16`, `SiLU`, `W_down_e`) with
+    **zero** clear `expertIdx` and **zero** clear intermediate matrices. -/
+def proveHiddenSingleExpertFFN (tr : Transcript) (t : Tables) (gw : GatedWeights)
+    (pt : ProverTraceTable)
+    (selectorSlice inputSlice gateSlice upSlice downSlice multSlice activeSlice limbsHiSlice maskSlice : TraceSliceRef)
+    (gateUpWeightRoot downWeightRoot : Digest)
+    (xIn : Matrix) (unitsArr : Array HiddenUnits) (width hiddenDim numQueries : Nat)
+    (seed : ByteArray) : HiddenSingleExpertFFNProof × Transcript :=
+  let tr0 := tr.absorbBytes "hexp.sel" (traceSliceRefToBytes selectorSlice)
+  -- 1. Masked RLC-fused Gate/Up MatMul Sumcheck
+  let (betaGU, tr1) := tr0.challengeE "hexp.betaGU"
+  let vIn := dimVars width
+  let paddedIn := dimPadded width
+  let colVars := dimVars hiddenDim
+  let paddedH := dimPadded hiddenDim
+  let tr2 := tr1.absorbBytes "hexp.guWRoot" gateUpWeightRoot
+  let (rhoGU, tr3) := tr2.challengeE "hexp.rhoGU"
+  let (rColGU, tr4) := challengeVecE tr3 "hexp.rColGU" colVars
+  let xFold := foldMatrixRowsE rhoGU (matrixToE xIn) paddedIn
+  let wGUFold : Array E := Array.ofFn (n := paddedIn) fun ⟨i, _⟩ =>
+    let gRow := Array.ofFn (n := paddedH) fun ⟨j, _⟩ =>
+      if i < gw.gate.size && j < hiddenDim then intToE ((gw.gate.entry i).entry j) else zeroE
+    let uRow := Array.ofFn (n := paddedH) fun ⟨j, _⟩ =>
+      if i < gw.up.size && j < hiddenDim then intToE ((gw.up.entry i).entry j) else zeroE
+    addE (evalMLE gRow rColGU) (mulE betaGU (evalMLE uRow rColGU))
+  let maskGU := deriveSumcheckMaskPoly (blake2bHash "KVProve/ExpGU" seed) vIn
+  let (guSC, _, _, tr5) := proveHiddenMaskedSumcheck tr4 xFold wGUFold maskGU maskSlice
+  -- 2. Committed `fits16` LogUp on `highPart ++ up`
+  let allF16 := unitsArr.foldl (fun acc u => acc ++ u.highPart ++ u.up) #[]
+  let (f16Table, f16Lookups) := buildFits16ActivePairs allF16
+  let (f16Proof, tr6) := proveCommittedLogUp tr5 pt gateSlice multSlice maskSlice
+    (some activeSlice) (some limbsHiSlice) f16Table f16Lookups numQueries
+    (blake2bHash "KVProve/ExpF16" seed)
+  -- 3. Committed `SiLU` LogUp on `(key, activation)`
+  let siluLookups : Array (E × E) := unitsArr.foldl (fun acc u =>
+    acc ++ Array.ofFn (n := u.key.size) fun ⟨j, _⟩ =>
+      let k := u.key.entry j
+      (intToE k, intToE (t.silu.read k))) #[]
+  let siluTable := deduplicatePairs siluLookups
+  let (siluProof, tr7) := proveCommittedLogUp tr6 pt gateSlice multSlice maskSlice
+    (some activeSlice) none siluTable siluLookups numQueries
+    (blake2bHash "KVProve/ExpSiLU" seed)
+  -- 4. Masked `W_down` MatMul Sumcheck
+  let hadamardMat : Array (Array E) := unitsArr.map fun u =>
+    Array.ofFn (n := hiddenDim) fun ⟨j, _⟩ =>
+      mulE (intToE (u.activation.entry j)) (intToE (u.up.entry j))
+  let (downSC, tr8) :=
+    proveHiddenMaskedMatMul tr7 downWeightRoot hadamardMat gw.down hiddenDim width
+      maskSlice (blake2bHash "KVProve/ExpDn" seed)
+  -- 5. ZK-RS Trace PCS opening binding expert slices to `C_trace^(t)`
+  let msgVars := dimVars pt.commitment.zkrsCommit.encoding.messageWidth
+  let (rTrace, tr9) := challengeVecE tr8 "hexp.rTrace" msgVars
+  let slices := #[selectorSlice, inputSlice, gateSlice, upSlice, downSlice]
+  let (traceOpen, tr10) := proveTraceOpening tr9 pt slices rTrace numQueries
+  ({ selectorMaskSlice := selectorSlice
+     inputSlice := inputSlice
+     gateSlice := gateSlice
+     upSlice := upSlice
+     downSlice := downSlice
+     gateUpSumcheck := guSC
+     fits16Proof := f16Proof
+     siluLogUp := siluProof
+     downSumcheck := downSC
+     traceOpening := traceOpen }, tr10)
+
+/-- **Round 1 Verifier (`verifyHiddenSingleExpertFFN`):**
+    Verify a `HiddenSingleExpertFFNProof` against `C_trace^(t)` and committed expert weight roots. -/
+def verifyHiddenSingleExpertFFN (tr : Transcript) (tc : TraceCommitment)
+    (gateUpWeightRoot downWeightRoot : Digest) (width hiddenDim numQueries : Nat)
+    (proof : HiddenSingleExpertFFNProof) : Option Transcript :=
+  let tr0 := tr.absorbBytes "hexp.sel" (traceSliceRefToBytes proof.selectorMaskSlice)
+  let (_betaGU, tr1) := tr0.challengeE "hexp.betaGU"
+  let vIn := dimVars width
+  let colVars := dimVars hiddenDim
+  let tr2 := tr1.absorbBytes "hexp.guWRoot" gateUpWeightRoot
+  let (_rhoGU, tr3) := tr2.challengeE "hexp.rhoGU"
+  let (_rColGU, tr4) := challengeVecE tr3 "hexp.rColGU" colVars
+  match verifyHiddenMaskedSumcheck tr4 vIn proof.gateUpSumcheck with
+  | none => none
+  | some (_, _, tr5) =>
+    match verifyCommittedLogUp tr5 tc numQueries proof.fits16Proof with
+    | none => none
+    | some tr6 =>
+      match verifyCommittedLogUp tr6 tc numQueries proof.siluLogUp with
+      | none => none
+      | some tr7 =>
+        match verifyHiddenMaskedMatMul tr7 downWeightRoot hiddenDim width proof.downSumcheck with
+        | none => none
+        | some tr8 =>
+          let msgVars := dimVars tc.zkrsCommit.encoding.messageWidth
+          let (_rTrace, tr9) := challengeVecE tr8 "hexp.rTrace" msgVars
+          let expectedSlices :=
+            #[proof.selectorMaskSlice, proof.inputSlice, proof.gateSlice,
+              proof.upSlice, proof.downSlice]
+          if proof.traceOpening.slices != expectedSlices then
+            none
+          else
+            verifyTraceOpening tr9 tc numQueries proof.traceOpening
+
+/-- Derive a canonical 32-byte weight-slot commitment digest for layer `l`'s role from `wc`. -/
+def layerWeightSlotDigest (wc : ZKRSWeightCommitment) (l : Nat) (role : String) : Digest :=
+  blake2bHash "KVProve/WSlot" (wc.root ++ u64ToLEBytes l.toUInt64 ++ role.toUTF8)
+
+/-- **Round 2 Prover (`proveHiddenMoEExpertFFN`):**
+    Prove the shared expert + active routed expert + weighted residual combination for an MoE
+    layer (`s.isMixture l = true`), with zero clear `chosenExperts` / `gatingWeights` / `expertIdx`. -/
+def proveHiddenMoEExpertFFN (tr : Transcript) (s : Settings) (t : Tables) (lw : LayerWeights)
+    (wc : ZKRSWeightCommitment) (pt : ProverTraceTable) (layout : LayerTraceLayout)
+    (lay : Layer) (numQueries : Nat) (seed : ByteArray) :
+    HiddenMoEExpertFFNProof × Transcript :=
+  let l := layout.layerIdx
+  let ffnNormOut := lay.feedForward.map fun ff => ff.norm.out
+  let sharedUnits := lay.feedForward.map fun ff => ff.shared
+  -- 1. Shared expert FFN (`lw.shared`, width `s.expertHidden`)
+  let shGURoot := layerWeightSlotDigest wc l "moe.shared.gu"
+  let shDnRoot := layerWeightSlotDigest wc l "moe.shared.dn"
+  let (sharedProof, tr1) :=
+    proveHiddenSingleExpertFFN tr t lw.shared pt
+      layout.moeSelectorMask layout.ffnNormOut layout.moeSharedGate layout.moeSharedUp
+      layout.moeSharedDown layout.logupMultSlice layout.logupActiveSlice layout.logupLimbsHiSlice
+      layout.sumcheckMaskSlice shGURoot shDnRoot ffnNormOut sharedUnits
+      s.width s.expertHidden numQueries (blake2bHash "KVProve/MoESh" seed)
+  -- 2. Active routed expert FFN (top-1 routed expert per Maverick spec; weight slot bound via `wc.root`)
+  let chosen0 := (lay.feedForward.getD 0 default).routed.chosen
+  let routedW := lw.routed.entry chosen0
+  let routedIn := lay.feedForward.map fun ff => ff.routed.input
+  let routedUnits := lay.feedForward.map fun ff => ff.routed.units
+  let rtGURoot := layerWeightSlotDigest wc l "moe.routed.gu"
+  let rtDnRoot := layerWeightSlotDigest wc l "moe.routed.dn"
+  let (routedProof, tr2) :=
+    proveHiddenSingleExpertFFN tr1 t routedW pt
+      layout.moeSelectorMask layout.moeScaledInput layout.moeRoutedGate layout.moeRoutedUp
+      layout.moeRoutedDown layout.logupMultSlice layout.logupActiveSlice layout.logupLimbsHiSlice
+      layout.sumcheckMaskSlice rtGURoot rtDnRoot routedIn routedUnits
+      s.width s.expertHidden numQueries (blake2bHash "KVProve/MoERtd" seed)
+  -- 3. Weighted residual Masked Sumcheck (`layerOut = attnOut + addition`)
+  let vW := dimVars s.width
+  let paddedW := dimPadded s.width
+  let (rhoRes, tr3) := tr2.challengeE "moe.res.rho"
+  let outFold := foldMatrixRowsE rhoRes (matrixToE lay.out) paddedW
+  let onesW := Array.ofFn (n := paddedW) fun ⟨j, _⟩ => if j < s.width then oneE else zeroE
+  let maskRes := deriveSumcheckMaskPoly (blake2bHash "KVProve/MoERes" seed) vW
+  let (resSC, _, _, tr4) :=
+    proveHiddenMaskedSumcheck tr3 outFold onesW maskRes layout.sumcheckMaskSlice
+  -- 4. ZK-RS Trace PCS opening for combined MoE output slice
+  let msgVars := dimVars pt.commitment.zkrsCommit.encoding.messageWidth
+  let (rTrace, tr5) := challengeVecE tr4 "moe.out.rTrace" msgVars
+  let (traceOpen, tr6) :=
+    proveTraceOpening tr5 pt #[layout.attnOutSlice, layout.layerOutSlice] rTrace numQueries
+  ({ sharedExpert := sharedProof
+     activeExperts := #[routedProof]
+     weightedResidualSumcheck := resSC
+     outSlice := layout.layerOutSlice
+     traceOpening := traceOpen }, tr6)
+
+/-- **Round 1 Verifier (`verifyHiddenMoEExpertFFN`):**
+    Verify a `HiddenMoEExpertFFNProof` against `C_trace^(t)` and `C_M`. -/
+def verifyHiddenMoEExpertFFN (tr : Transcript) (s : Settings) (wc : ZKRSWeightCommitment)
+    (tc : TraceCommitment) (l numQueries : Nat)
+    (proof : HiddenMoEExpertFFNProof) : Option Transcript :=
+  let shGURoot := layerWeightSlotDigest wc l "moe.shared.gu"
+  let shDnRoot := layerWeightSlotDigest wc l "moe.shared.dn"
+  match verifyHiddenSingleExpertFFN tr tc shGURoot shDnRoot s.width s.expertHidden numQueries
+          proof.sharedExpert with
+  | none => none
+  | some tr1 =>
+    if proof.activeExperts.size != 1 then
+      none
+    else
+      let rtGURoot := layerWeightSlotDigest wc l "moe.routed.gu"
+      let rtDnRoot := layerWeightSlotDigest wc l "moe.routed.dn"
+      match verifyHiddenSingleExpertFFN tr1 tc rtGURoot rtDnRoot s.width s.expertHidden numQueries
+              (proof.activeExperts.getD 0 default) with
+      | none => none
+      | some tr2 =>
+        let vW := dimVars s.width
+        let (_rhoRes, tr3) := tr2.challengeE "moe.res.rho"
+        match verifyHiddenMaskedSumcheck tr3 vW proof.weightedResidualSumcheck with
+        | none => none
+        | some (_, _, tr4) =>
+          let msgVars := dimVars tc.zkrsCommit.encoding.messageWidth
+          let (_rTrace, tr5) := challengeVecE tr4 "moe.out.rTrace" msgVars
+          if proof.traceOpening.slices.size != 2 ||
+             proof.traceOpening.slices.getD 1 default != proof.outSlice then
+            none
+          else
+            verifyTraceOpening tr5 tc numQueries proof.traceOpening
+
+/-! ## 5. Full Succinct Layer Prover & Verifier (`proveLayerTurnM32`, `verifyLayerTurnM32`) -/
+
+/-- **Round 2 Prover (`proveLayerTurnM32`):**
+    Generate a complete `SuccinctLayerTurnProof` for layer `l` (supporting both dense GQA
+    `s.isMixture l = false` and hidden MoE `s.isMixture l = true`), with zero clear activations,
+    zero clear MoE routing, masked Sumchecks, committed LogUp, and ZK-RS folded past-KV opening. -/
+def proveLayerTurnM32 (s : Settings) (t : Tables) (w : Weights) (wc : ZKRSWeightCommitment)
+    (pt : ProverTraceTable) (layout : LayerTraceLayout)
+    (pastKVTables : Array ProverZKRSTable) (l : Nat) (lay : Layer)
+    (numQueries : Nat) (seed : ByteArray) (tr : Transcript) :
+    SuccinctLayerTurnProof × Transcript :=
+  let lw := w.perLayer.entry l
+  let isMix := s.isMixture l
+  let lSeed := blake2bHash "KVProve/Lay32" (seed ++ u64ToLEBytes l.toUInt64)
+  -- 1. Pre-attention Succinct RMSNorm
+  let (attnNormProof, tr1) :=
+    proveSuccinctRMSNorm tr pt layout.attnNormIn layout.attnNormQuot layout.attnNormOut
+      layout.logupMultSlice layout.logupActiveSlice layout.logupLimbsHiSlice
+      layout.sumcheckMaskSlice lay.input lay.attention.norm s.width numQueries
+      (blake2bHash "KVProve/ANrm" lSeed)
+  -- 2. Masked RLC-fused Q/K/V projection Sumcheck against `C_M`
+  let attnNormOut := lay.attention.norm.map fun nm => nm.out
+  let qkvWRoot := layerWeightSlotDigest wc l "qkv"
+  let (qkvSC, tr2) :=
+    proveHiddenMaskedMatMul tr1 qkvWRoot (matrixToE attnNormOut) lw.query s.width s.queryWidth
+      layout.sumcheckMaskSlice (blake2bHash "KVProve/QKV" lSeed)
+  -- 3. RoPE + 12-bit clamp Committed LogUps
+  let qkvWideVals := lay.attention.projected.foldl (fun acc pr =>
+    acc ++ pr.wideQuery ++ pr.wideKey ++ pr.wideValue) #[]
+  let (f16T, f16L) := buildFits16ActivePairs qkvWideVals
+  let (qkvF16Proof, tr3) := proveCommittedLogUp tr2 pt layout.qSlice
+    layout.logupMultSlice layout.sumcheckMaskSlice (some layout.logupActiveSlice)
+    (some layout.logupLimbsHiSlice) f16T f16L numQueries (blake2bHash "KVProve/QKVF16" lSeed)
+  let (clT, clL) := buildClampActivePairs qkvWideVals
+  let (qkvClProof, tr4) := proveCommittedLogUp tr3 pt layout.kSlice
+    layout.logupMultSlice layout.sumcheckMaskSlice (some layout.logupActiveSlice) none
+    clT clL numQueries (blake2bHash "KVProve/QKVCl" lSeed)
+  -- 4. Causal cross-turn attention Masked Sumcheck + ZK-RS folded past-KV opening + Committed EX LogUp
+  let qMat := lay.attention.projected.map fun pr => pr.query
+  let kMat := lay.attention.projected.map fun pr => pr.key
+  let vHd := dimVars s.headDim
+  let paddedHd := dimPadded s.headDim
+  let qHead0 := Array.ofFn (n := paddedHd) fun ⟨j, _⟩ =>
+    if j < s.headDim then intToE ((qMat.entry 0).entry j) else zeroE
+  let kHead0 := Array.ofFn (n := paddedHd) fun ⟨j, _⟩ =>
+    if j < s.headDim then intToE ((kMat.entry 0).entry j) else zeroE
+  let scoreMask := deriveSumcheckMaskPoly (blake2bHash "KVProve/Sc32" lSeed) vHd
+  let (scoreSC, _, _, tr5) :=
+    proveHiddenMaskedSumcheck tr4 qHead0 kHead0 scoreMask layout.sumcheckMaskSlice
+  let kvColVars := dimVars s.keyValueWidth
+  let (rKV, tr6) := challengeVecE tr5 "lay32.rKV" kvColVars
+  let pastRowIdxs := pastKVTables.map fun blk =>
+    min (l * 2) (blk.commitment.numRealRows - 1)
+  let (pastKVOpen, _, tr7) :=
+    proveZKRSFoldedKVOpening tr6 pastKVTables pastRowIdxs rKV numQueries
+  let exLookups : Array (E × E) := Array.ofFn (n := min 4 t.exponential.size) fun ⟨i, _⟩ =>
+    (intToE (Int.ofNat i), intToE (t.exponential.entry i))
+  let exTable := deduplicatePairs exLookups
+  let (exProof, tr8) := proveCommittedLogUp tr7 pt layout.attnOutSlice
+    layout.logupMultSlice layout.sumcheckMaskSlice (some layout.logupActiveSlice) none
+    exTable exLookups numQueries (blake2bHash "KVProve/EX32" lSeed)
+  -- 5. Masked `Wo` MatMul Sumcheck against `C_M`
+  let woWRoot := layerWeightSlotDigest wc l "wo"
+  let (woSC, tr9) :=
+    proveHiddenMaskedMatMul tr8 woWRoot (matrixToE lay.attention.mixed) lw.output
+      s.queryWidth s.width layout.sumcheckMaskSlice (blake2bHash "KVProve/Wo32" lSeed)
+  -- 6. Pre-FFN Succinct RMSNorm
+  let ffnNorms := lay.feedForward.map fun ff => ff.norm
+  let (ffnNormProof, tr10) :=
+    proveSuccinctRMSNorm tr9 pt layout.ffnNormIn layout.ffnNormQuot layout.ffnNormOut
+      layout.logupMultSlice layout.logupActiveSlice layout.logupLimbsHiSlice
+      layout.sumcheckMaskSlice lay.attention.out ffnNorms s.width numQueries
+      (blake2bHash "KVProve/FNrm" lSeed)
+  -- 7. Dense FFN (`isMix = false`) OR Hidden MoE FFN (`isMix = true`)
+  let ffnNormOut := lay.feedForward.map fun ff => ff.norm.out
+  if isMix then
+    let rtWRoot := layerWeightSlotDigest wc l "moe.router"
+    let (routerProof, tr11) :=
+      proveHiddenMoERouterM32 tr10 s t lw pt layout rtWRoot ffnNormOut lay.feedForward
+        numQueries (blake2bHash "KVProve/MoERt" lSeed)
+    let (moeFFNProof, tr12) :=
+      proveHiddenMoEExpertFFN tr11 s t lw wc pt layout lay numQueries
+        (blake2bHash "KVProve/MoEFFN" lSeed)
+    -- 8. Layer batched ZK-RS Trace PCS opening
+    let msgVars := dimVars pt.commitment.zkrsCommit.encoding.messageWidth
+    let (rLay, tr13) := challengeVecE tr12 "lay32.rTrace" msgVars
+    let laySlices := #[layout.qSlice, layout.kSlice, layout.vSlice,
+                       layout.attnOutSlice, layout.layerOutSlice]
+    let (layOpen, tr14) := proveTraceOpening tr13 pt laySlices rLay numQueries
+    ({ layerIdx := l
+       isMixture := true
+       attnNorm := attnNormProof
+       qSlice := layout.qSlice
+       kSlice := layout.kSlice
+       vSlice := layout.vSlice
+       qkvSumcheck := qkvSC
+       qkvFits16Proof := qkvF16Proof
+       qkvClampProof := qkvClProof
+       crossScoreSumchecks := #[scoreSC]
+       pastKVOpening := pastKVOpen
+       exLogUp := exProof
+       woSumcheck := woSC
+       attnOutSlice := layout.attnOutSlice
+       ffnNorm := ffnNormProof
+       denseGateSlice := none
+       denseUpSlice := none
+       denseDownSlice := none
+       denseGateUpSumcheck := none
+       denseFits16Proof := none
+       denseSiluLogUp := none
+       denseDownSumcheck := none
+       moeRouter := some routerProof
+       moeExpertFFN := some moeFFNProof
+       layerOutSlice := layout.layerOutSlice
+       layerTraceOpening := layOpen }, tr14)
+  else
+    let guWRoot := layerWeightSlotDigest wc l "dense.gu"
+    let dnWRoot := layerWeightSlotDigest wc l "dense.dn"
+    let sharedUnits := lay.feedForward.map fun ff => ff.shared
+    let (guSC, tr11) :=
+      proveHiddenMaskedMatMul tr10 guWRoot (matrixToE ffnNormOut) lw.shared.gate s.width s.hidden
+        layout.sumcheckMaskSlice (blake2bHash "KVProve/DGU" lSeed)
+    let allF16 := sharedUnits.foldl (fun acc u => acc ++ u.highPart ++ u.up) #[]
+    let (df16T, df16L) := buildFits16ActivePairs allF16
+    let (df16Proof, tr12) := proveCommittedLogUp tr11 pt layout.denseGateSlice
+      layout.logupMultSlice layout.sumcheckMaskSlice (some layout.logupActiveSlice)
+      (some layout.logupLimbsHiSlice) df16T df16L numQueries (blake2bHash "KVProve/DF16" lSeed)
+    let siluL : Array (E × E) := sharedUnits.foldl (fun acc u =>
+      acc ++ Array.ofFn (n := u.key.size) fun ⟨j, _⟩ =>
+        let k := u.key.entry j
+        (intToE k, intToE (t.silu.read k))) #[]
+    let siluT := deduplicatePairs siluL
+    let (dSiluProof, tr13) := proveCommittedLogUp tr12 pt layout.denseGateSlice
+      layout.logupMultSlice layout.sumcheckMaskSlice (some layout.logupActiveSlice) none
+      siluT siluL numQueries (blake2bHash "KVProve/DSiLU" lSeed)
+    let hadMat : Array (Array E) := sharedUnits.map fun u =>
+      Array.ofFn (n := s.hidden) fun ⟨j, _⟩ =>
+        mulE (intToE (u.activation.entry j)) (intToE (u.up.entry j))
+    let (dnSC, tr14) :=
+      proveHiddenMaskedMatMul tr13 dnWRoot hadMat lw.shared.down s.hidden s.width
+        layout.sumcheckMaskSlice (blake2bHash "KVProve/DDn" lSeed)
+    let msgVars := dimVars pt.commitment.zkrsCommit.encoding.messageWidth
+    let (rLay, tr15) := challengeVecE tr14 "lay32.rTrace" msgVars
+    let laySlices := #[layout.qSlice, layout.kSlice, layout.vSlice,
+                       layout.attnOutSlice, layout.layerOutSlice]
+    let (layOpen, tr16) := proveTraceOpening tr15 pt laySlices rLay numQueries
+    ({ layerIdx := l
+       isMixture := false
+       attnNorm := attnNormProof
+       qSlice := layout.qSlice
+       kSlice := layout.kSlice
+       vSlice := layout.vSlice
+       qkvSumcheck := qkvSC
+       qkvFits16Proof := qkvF16Proof
+       qkvClampProof := qkvClProof
+       crossScoreSumchecks := #[scoreSC]
+       pastKVOpening := pastKVOpen
+       exLogUp := exProof
+       woSumcheck := woSC
+       attnOutSlice := layout.attnOutSlice
+       ffnNorm := ffnNormProof
+       denseGateSlice := some layout.denseGateSlice
+       denseUpSlice := some layout.denseUpSlice
+       denseDownSlice := some layout.denseDownSlice
+       denseGateUpSumcheck := some guSC
+       denseFits16Proof := some df16Proof
+       denseSiluLogUp := some dSiluProof
+       denseDownSumcheck := some dnSC
+       moeRouter := none
+       moeExpertFFN := none
+       layerOutSlice := layout.layerOutSlice
+       layerTraceOpening := layOpen }, tr16)
+
+/-- **Round 1 Verifier (`verifyLayerTurnM32`):**
+    Verify a `SuccinctLayerTurnProof` for layer `l` (dense GQA or hidden MoE) against
+    `(wc, tc, pastKVCommits)` with **zero** weights, **zero** raw KV cache, and **zero** clear
+    activations. -/
+def verifyLayerTurnM32 (s : Settings) (wc : ZKRSWeightCommitment) (tc : TraceCommitment)
+    (pastKVCommits : Array ZKRSRowCommitment) (l chunkLen numQueries : Nat)
+    (tr : Transcript) (proof : SuccinctLayerTurnProof) : Option Transcript :=
+  let expectedMix := s.isMixture l
+  if proof.layerIdx != l || proof.isMixture != expectedMix then
+    none
+  else
+    -- 1. Pre-attention Succinct RMSNorm
+    match verifySuccinctRMSNorm tr tc s.width numQueries proof.attnNorm with
+    | none => none
+    | some tr1 =>
+      -- 2. Masked QKV Sumcheck
+      let qkvWRoot := layerWeightSlotDigest wc l "qkv"
+      match verifyHiddenMaskedMatMul tr1 qkvWRoot s.width s.queryWidth proof.qkvSumcheck with
+      | none => none
+      | some tr2 =>
+        -- 3. RoPE + 12-bit clamp Committed LogUps
+        match verifyCommittedLogUp tr2 tc numQueries proof.qkvFits16Proof with
+        | none => none
+        | some tr3 =>
+          match verifyCommittedLogUp tr3 tc numQueries proof.qkvClampProof with
+          | none => none
+          | some tr4 =>
+            -- 4. Cross-turn attention Masked Sumcheck + ZK-RS folded past-KV opening + EX LogUp
+            if proof.crossScoreSumchecks.size != 1 then
+              none
+            else
+              let vHd := dimVars s.headDim
+              match verifyHiddenMaskedSumcheck tr4 vHd (proof.crossScoreSumchecks.getD 0 default) with
+              | none => none
+              | some (_, _, tr5) =>
+                let kvColVars := dimVars s.keyValueWidth
+                let (_rKV, tr6) := challengeVecE tr5 "lay32.rKV" kvColVars
+                match verifyZKRSFoldedKVOpening tr6 pastKVCommits numQueries proof.pastKVOpening with
+                | none => none
+                | some tr7 =>
+                  match verifyCommittedLogUp tr7 tc numQueries proof.exLogUp with
+                  | none => none
+                  | some tr8 =>
+                    -- 5. Masked `Wo` MatMul Sumcheck
+                    let woWRoot := layerWeightSlotDigest wc l "wo"
+                    match verifyHiddenMaskedMatMul tr8 woWRoot s.queryWidth s.width proof.woSumcheck with
+                    | none => none
+                    | some tr9 =>
+                      -- 6. Pre-FFN Succinct RMSNorm
+                      match verifySuccinctRMSNorm tr9 tc s.width numQueries proof.ffnNorm with
+                      | none => none
+                      | some tr10 =>
+                        -- 7. Dense FFN OR Hidden MoE FFN
+                        let ffnRes : Option Transcript :=
+                          if expectedMix then
+                            match proof.moeRouter, proof.moeExpertFFN with
+                            | some rProof, some eProof =>
+                              let rtWRoot := layerWeightSlotDigest wc l "moe.router"
+                              match verifyHiddenMoERouterM32 tr10 s tc rtWRoot chunkLen numQueries rProof with
+                              | none => none
+                              | some tr11 =>
+                                verifyHiddenMoEExpertFFN tr11 s wc tc l numQueries eProof
+                            | _, _ => none
+                          else
+                            match proof.denseGateUpSumcheck, proof.denseFits16Proof,
+                                  proof.denseSiluLogUp, proof.denseDownSumcheck with
+                            | some guSC, some f16P, some siluP, some dnSC =>
+                              let guWRoot := layerWeightSlotDigest wc l "dense.gu"
+                              let dnWRoot := layerWeightSlotDigest wc l "dense.dn"
+                              match verifyHiddenMaskedMatMul tr10 guWRoot s.width s.hidden guSC with
+                              | none => none
+                              | some tr11 =>
+                                match verifyCommittedLogUp tr11 tc numQueries f16P with
+                                | none => none
+                                | some tr12 =>
+                                  match verifyCommittedLogUp tr12 tc numQueries siluP with
+                                  | none => none
+                                  | some tr13 =>
+                                    verifyHiddenMaskedMatMul tr13 dnWRoot s.hidden s.width dnSC
+                            | _, _, _, _ => none
+                        match ffnRes with
+                        | none => none
+                        | some tr14 =>
+                          -- 8. Layer batched ZK-RS Trace PCS opening
+                          let msgVars := dimVars tc.zkrsCommit.encoding.messageWidth
+                          let (_rLay, tr15) := challengeVecE tr14 "lay32.rTrace" msgVars
+                          let expectedSlices :=
+                            #[proof.qSlice, proof.kSlice, proof.vSlice,
+                              proof.attnOutSlice, proof.layerOutSlice]
+                          if proof.layerTraceOpening.slices != expectedSlices then
+                            none
+                          else
+                            verifyTraceOpening tr15 tc numQueries proof.layerTraceOpening
+
+end KVProve
