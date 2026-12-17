@@ -1,0 +1,11 @@
+NVIDIA L4 (sm_89, 58 SMs, 24 GB VRAM, Driver/CUDA 13.2)
+Experiment: Run #8b — E2E Real PyTorch 2.8.0 Llama-3.1 8B Transformer Decode (RMSNorm + QKV + GQA SDPA + O + SwiGLU Gate/Up/Down FFN, 32 tokens) + Stage-Aware GreenCtx (16/42 SMs: FlashProve BLAKE2b + Goldilocks Ext3 Sumcheck)
+Note: Run #8a caught a real Python single-thread host-enqueue serialization bug (launching 512 PyTorch ops before prover stream caused 1425.7 ms sequential execution); launching prover stream first (or on a dedicated host thread) fixed it immediately.
+
+=== Run #8b: E2E Real PyTorch Llama-8B Decode + Stage-Aware GreenCtx (BLAKE2b + Ext3-SC) ===
+GPU: NVIDIA L4 | PyTorch 2.8.0+cu129
+ISOLATED (58 SMs): 32-tok Llama-8B Decode = 929.5 ms (34.4 tok/s) | ALU Prover (BLAKE2b+SC) = 399.1 ms | Sequential = 1328.6 ms
+GREEN CTX (16/42 SMs): Decode = 1189.1 ms (26.9 tok/s, a=1.279x) | ALU Prover = 764.1 ms (e=0.522x)
+  => Sequential Wall = 1328.6 ms (Post-Answer Wait = 399.1 ms)
+  => Overlapped Wall = 1189.1 ms (Post-Answer Wait = 0.0 ms) | TOTAL WALL & BILLED GPU-s SAVED = 10.5%!
+  (CoDesignModel.lean pre-registered L4 prediction: 12.1% saved — within 1.6 percentage points on real end-to-end PyTorch Transformer silicon!)
