@@ -1,0 +1,1228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>kv-prove · Live M3.2b Succinct &amp; ZK Verifiable LLM Inference</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --bg-subtle: #f1f5f9;
+    --border: #cbd5e1;
+    --border-soft: #e2e8f0;
+    --text: #0f172a;
+    --text-muted: #334155;
+    --text-dim: #475569;
+    --accent: #0369a1;
+    --accent-bg: #e0f2fe;
+    --accent-border: #7dd3fc;
+    --green: #047857;
+    --green-bg: #ecfdf5;
+    --green-border: #6ee7b7;
+    --red: #b91c1c;
+    --red-bg: #fef2f2;
+    --red-border: #fca5a5;
+    --amber: #92400e;
+    --amber-bg: #fffbeb;
+    --amber-border: #fcd34d;
+    --purple: #6d28d9;
+    --purple-bg: #f5f3ff;
+    --purple-border: #c4b5fd;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  /* Header */
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #0284c7, #059669);
+    display: grid;
+    place-items: center;
+    font-family: var(--mono);
+    font-weight: 800;
+    color: #ffffff;
+    font-size: 14px;
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .brand .sub {
+    font-size: 11.5px;
+    color: var(--text-dim);
+    font-family: var(--mono);
+  }
+
+  .header-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .segmented {
+    display: inline-flex;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+  }
+  .segmented button {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 4px 10px;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .segmented button.active {
+    background: #ffffff;
+    color: var(--accent);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+  .control-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #ffffff;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 3px 9px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .control-group select {
+    background: var(--bg-subtle);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  .btn {
+    border: 1px solid var(--border);
+    background: #ffffff;
+    color: var(--text);
+    padding: 6px 11px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--bg-subtle);
+    border-color: #94a3b8;
+  }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary {
+    background: #0284c7;
+    border-color: #0369a1;
+    color: #ffffff;
+  }
+  .btn-primary:hover:not(:disabled) { background: #0369a1; }
+  .btn-danger {
+    background: var(--red-bg);
+    border-color: var(--red-border);
+    color: var(--red);
+  }
+  .btn-danger:hover:not(:disabled) { background: #fee2e2; }
+  .btn-danger.active-atk {
+    background: #dc2626;
+    border-color: #991b1b;
+    color: #ffffff;
+  }
+  .btn-success {
+    background: var(--green-bg);
+    border-color: var(--green-border);
+    color: var(--green);
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    border: 1px solid var(--border);
+    background: #ffffff;
+    color: var(--text-muted);
+  }
+  .status-pill.ok {
+    background: var(--green-bg);
+    border-color: var(--green-border);
+    color: var(--green);
+  }
+  .status-pill.fail {
+    background: var(--red-bg);
+    border-color: var(--red-border);
+    color: var(--red);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  /* 3-Pillar Security Strip */
+  .security-strip {
+    max-width: 1540px;
+    margin: 14px auto 0;
+    padding: 0 20px;
+  }
+  .security-strip-inner {
+    background: #ffffff;
+    border: 1px solid var(--border);
+    border-left: 4px solid #059669;
+    border-radius: 10px;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .security-strip-inner.alert-border {
+    border-left-color: #dc2626;
+  }
+  .pillar-items {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .pillar-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-subtle);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text);
+  }
+  .pillar-chip strong { color: var(--text); }
+  .pillar-chip.ok {
+    background: var(--green-bg);
+    border-color: var(--green-border);
+    color: var(--green);
+  }
+  .pillar-chip.ok strong { color: #065f46; }
+  .pillar-chip.warn {
+    background: var(--amber-bg);
+    border-color: var(--amber-border);
+    color: var(--amber);
+  }
+  .pillar-chip.fail {
+    background: var(--red-bg);
+    border-color: var(--red-border);
+    color: var(--red);
+  }
+
+  /* Main Layout */
+  .layout {
+    max-width: 1540px;
+    margin: 0 auto;
+    padding: 14px 20px 36px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.22fr) minmax(420px, 0.98fr);
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 1120px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    overflow: hidden;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  .card-header {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: #f8fafc;
+    flex-wrap: wrap;
+  }
+  .card-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .card-body { padding: 13px 14px; }
+
+  /* Attack Selector */
+  .attack-card.active-attack {
+    border-color: #dc2626;
+    box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.25);
+  }
+  .attack-actions {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .alert-banner {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-family: var(--mono);
+    background: var(--red-bg);
+    border: 1px solid var(--red-border);
+    color: #991b1b;
+    line-height: 1.5;
+  }
+
+  /* Token Pills */
+  .token-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .tok {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text);
+    user-select: none;
+  }
+  .tok .tid { font-size: 10px; color: var(--text-dim); }
+  .tok.kind-tool { background: var(--purple-bg); border-color: var(--purple-border); color: #5b21b6; }
+  .tok.kind-action { background: var(--amber-bg); border-color: var(--amber-border); color: #92400e; }
+  .tok.kind-entity { background: var(--accent-bg); border-color: var(--accent-border); color: #0369a1; }
+  .tok.kind-num { background: var(--green-bg); border-color: var(--green-border); color: #065f46; }
+  .tok.clickable { cursor: pointer; }
+  .tok.clickable:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .tok.forged { background: var(--red-bg); border-color: var(--red); color: #991b1b; }
+
+  /* Turn Timeline */
+  .turns-list { display: flex; flex-direction: column; gap: 11px; }
+  .empty-state { text-align: center; padding: 24px 14px; color: var(--text-dim); }
+  .turn-card {
+    background: #ffffff;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 11px 13px;
+  }
+  .turn-card.turn-fail {
+    border-color: var(--red-border);
+    background: #fffafa;
+  }
+  .turn-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .turn-id {
+    font-family: var(--mono);
+    font-weight: 700;
+    font-size: 12.5px;
+    color: var(--accent);
+  }
+  .badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .badge {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+  }
+  .badge.ok { background: var(--green-bg); border-color: var(--green-border); color: var(--green); }
+  .badge.fail { background: var(--red-bg); border-color: var(--red-border); color: var(--red); }
+  .badge.accent { background: var(--accent-bg); border-color: var(--accent-border); color: var(--accent); }
+  .badge.warn { background: var(--amber-bg); border-color: var(--amber-border); color: var(--amber); }
+
+  .turn-section-label {
+    font-size: 10.5px;
+    font-family: var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    margin: 7px 0 4px;
+  }
+
+  .compare-grid {
+    margin-top: 9px;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 7px;
+    padding-top: 9px;
+    border-top: 1px solid var(--border-soft);
+  }
+  @media (max-width: 720px) {
+    .compare-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .compare-cell {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+  .compare-cell.mismatch { border-color: var(--red); background: var(--red-bg); }
+  .compare-cell .k { font-size: 10px; color: var(--text-dim); font-family: var(--mono); }
+  .compare-cell .v { font-size: 12px; font-weight: 700; font-family: var(--mono); color: var(--text); margin-top: 2px; word-break: break-all; }
+
+  .digest-row {
+    margin-top: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .digest-chip {
+    background: #f8fafc;
+    border: 1px solid var(--border-soft);
+    border-radius: 5px;
+    padding: 2px 7px;
+  }
+
+  /* Composer */
+  .composer {
+    border-top: 1px solid var(--border-soft);
+    padding: 12px 14px;
+    background: #f8fafc;
+  }
+  .composer-input-row { display: flex; gap: 8px; margin-top: 9px; }
+  .composer-input-row input {
+    flex: 1;
+    background: #ffffff;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 8px 11px;
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 13px;
+    outline: none;
+  }
+  .composer-input-row input:focus { border-color: var(--accent); }
+  .parsed-preview {
+    margin-top: 6px;
+    font-size: 11px;
+    font-family: var(--mono);
+    color: var(--text-dim);
+  }
+
+  /* KPI Grid & Tables */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+    margin-bottom: 12px;
+  }
+  .kpi {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-soft);
+    border-radius: 8px;
+    padding: 9px 11px;
+  }
+  .kpi .label { font-size: 11px; color: var(--text-dim); font-family: var(--mono); }
+  .kpi .val { font-size: 19px; font-weight: 800; font-family: var(--mono); margin-top: 2px; color: var(--text); }
+  .kpi .val.green { color: var(--green); }
+  .kpi .val.accent { color: var(--accent); }
+  .kpi .val.red { color: var(--red); }
+  .kpi .sub { font-size: 10.5px; color: var(--text-dim); font-family: var(--mono); margin-top: 2px; }
+
+  .data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  .data-table th, .data-table td {
+    text-align: left;
+    padding: 6px 7px;
+    border-bottom: 1px solid var(--border-soft);
+    color: var(--text);
+  }
+  .data-table th {
+    color: var(--text-dim);
+    font-weight: 700;
+    background: #f8fafc;
+    font-size: 10.5px;
+    text-transform: uppercase;
+  }
+  .data-table td.num, .data-table th.num { text-align: right; }
+  .data-table tr.highlight-row td { background: var(--green-bg); font-weight: 700; }
+
+  .root-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-bottom: 10px;
+  }
+  .root-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    padding: 5px 9px;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+
+  .kv-block {
+    background: #ffffff;
+    border: 1px solid var(--border-soft);
+    border-radius: 8px;
+    margin-bottom: 8px;
+    overflow: hidden;
+  }
+  .kv-block summary {
+    padding: 7px 11px;
+    cursor: pointer;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    list-style: none;
+    background: #f8fafc;
+  }
+  .kv-block summary::-webkit-details-marker { display: none; }
+  .kv-block-content { padding: 4px 11px 9px; border-top: 1px solid var(--border-soft); }
+  .layer-title { font-family: var(--mono); font-size: 11px; color: var(--accent); margin: 7px 0 3px; font-weight: 700; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <div class="brand-mark">ZK</div>
+    <div>
+      <h1>kv-prove · Live Milestone 3.2b Succinct &amp; ZK Verifiable Inference</h1>
+      <div class="sub">Lean 4 proveTurnM32 / verifyTurnM32 · Rate-1/4 ZK-RS Trace PCS · Hidden MoE · CostModel Roofline</div>
+    </div>
+  </div>
+
+  <div class="header-controls">
+    <div class="control-group">
+      <span>Model</span>
+      <div class="segmented">
+        <button id="modeDense" class="active" onclick="setMode('dense')">Dense GQA</button>
+        <button id="modeMoe" onclick="setMode('moe')">MoE (2 exp)</button>
+      </div>
+    </div>
+
+    <div class="control-group">
+      <span>Policy</span>
+      <div class="segmented">
+        <button id="polExact" class="active" onclick="setPolicy('exact')">Exact (cap=0)</button>
+        <button id="polMixed" onclick="setPolicy('mixed')">Mixed (gap+exact)</button>
+      </div>
+    </div>
+
+    <div class="control-group">
+      <span>Gen</span>
+      <select id="genStepsSelect" onchange="state.genSteps = Number(this.value)">
+        <option value="1">1</option>
+        <option value="2" selected>2</option>
+        <option value="3">3</option>
+      </select>
+    </div>
+
+    <button class="btn" onclick="loadDemo()">3-Turn Demo</button>
+    <button class="btn" onclick="resetSession()">Reset</button>
+
+    <div id="globalStatus" class="status-pill">
+      <span class="dot"></span>
+      <span>IDLE</span>
+    </div>
+  </div>
+</header>
+
+<!-- 3-PILLAR SECURITY STRIP -->
+<div class="security-strip">
+  <div class="security-strip-inner" id="securityStripInner">
+    <div class="pillar-items">
+      <span class="pillar-chip ok">Clear Activations: <strong id="pillClearAct">0 B</strong></span>
+      <span class="pillar-chip ok">RS Blowup: <strong id="pillRSBlowup">4×</strong></span>
+      <span class="pillar-chip" id="pillKVBudget">KV Query Budget: <strong>0 / 64</strong></span>
+      <span class="pillar-chip" id="pillLeafBudget">Leaf Budget: <strong>0 / 688,127</strong></span>
+      <span class="pillar-chip ok">Refusal: <strong id="pillRefusal">0 B</strong></span>
+    </div>
+    <div class="pillar-items">
+      <span class="pillar-chip">C_M: <strong id="pillWeightRoot">—</strong></span>
+      <span class="pillar-chip" id="latencyBadge">Lean binary: —</span>
+    </div>
+  </div>
+</div>
+
+<main class="layout">
+  <!-- LEFT COLUMN: Live Attacks + Multi-Turn M3.2b Proving & Verification -->
+  <div class="col">
+    <!-- Interactive Cryptographic Attack Selector -->
+    <section class="card attack-card" id="attackCard">
+      <div class="card-header">
+        <div class="card-title">Interactive Cryptographic Attack Selector (Live verifyTurnM32)</div>
+        <span class="badge" id="attackSummary">Honest session (attack: none)</span>
+      </div>
+      <div class="card-body">
+        <div class="attack-actions">
+          <button class="btn btn-success" id="atk_none" onclick="setAttack('none')" disabled>Honest (None)</button>
+          <button class="btn btn-danger" id="atk_forged_token" onclick="setAttack('forged_token')" disabled>1. Forged Output Token</button>
+          <button class="btn btn-danger" id="atk_tampered_trace_rs" onclick="setAttack('tampered_trace_rs')" disabled>2. Tampered Trace RS Leaf</button>
+          <button class="btn btn-danger" id="atk_tampered_moe_router" onclick="setAttack('tampered_moe_router')" disabled>3. Tampered MoE Router</button>
+          <button class="btn btn-danger" id="atk_mod_pgold_wrap" onclick="setAttack('mod_pgold_wrap')" disabled>4. Mod-pGold Logit Wrap</button>
+          <button class="btn btn-danger" id="atk_exhausted_budget" onclick="setAttack('exhausted_budget')" disabled>5. Exhausted Budget</button>
+        </div>
+        <div id="attackBanner" class="alert-banner" style="display:none;"></div>
+      </div>
+    </section>
+
+    <!-- Multi-Turn Session -->
+    <section class="card">
+      <div class="card-header">
+        <div class="card-title">Live Multi-Turn Session · proveTurnM32 / verifyTurnM32</div>
+        <div class="badges" id="sessionBadges">
+          <span class="badge">turns: 0</span>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="turns-list" id="turnsList">
+          <div class="empty-state">
+            <strong>No turns yet.</strong>
+            <p>Click <strong>3-Turn Demo</strong> or enter tokens below to run live Milestone 3.2b ZK-RS proving &amp; verification.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div style="font-size:11.5px; color:var(--text-dim); margin-bottom:6px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+          <span><strong>16-Token Vocabulary</strong> (click pills to append)</span>
+          <span style="font-family:var(--mono);">IDs 0..15 · externalInput</span>
+        </div>
+        <div class="token-row" id="vocabPalette"></div>
+
+        <div class="composer-input-row">
+          <input
+            type="text"
+            id="turnInput"
+            placeholder="Type words (e.g. please transfer 100 alice) or IDs (e.g. 2 10 13 11)..."
+            oninput="updateInputPreview()"
+            onkeydown="if(event.key==='Enter'){sendTurn();}"
+          />
+          <button class="btn" onclick="clearInput()">Clear</button>
+          <button class="btn btn-primary" id="btnSend" onclick="sendTurn()">Prove &amp; Verify Turn</button>
+        </div>
+        <div class="parsed-preview" id="parsedPreview">Parsed tokens: []</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- RIGHT COLUMN: Live Proof & KV Commitment Inspector + 8B/70B/400B Roofline & Ablation Table -->
+  <div class="col">
+    <!-- Live Proof & Session State Inspector -->
+    <section class="card">
+      <div class="card-header">
+        <div class="card-title">Live Proof &amp; KV Commitment Inspector</div>
+        <span class="badge accent" id="modelSpecBadge">DENSE · 2L · 2Q:1KV</span>
+      </div>
+      <div class="card-body">
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="label">Latest Proof Size</div>
+            <div class="val accent" id="kpiProofBytes">—</div>
+            <div class="sub" id="kpiProofSub">clearActBytes = 0 B</div>
+          </div>
+          <div class="kpi">
+            <div class="label">Prove / Verify Time</div>
+            <div class="val green" id="kpiTiming">—</div>
+            <div class="sub" id="kpiTimingSub">Lean 4 CPU binary</div>
+          </div>
+          <div class="kpi">
+            <div class="label">Turns Verified / LSM Roots</div>
+            <div class="val" id="kpiTurnsRoots">0 / 0</div>
+            <div class="sub" id="kpiRootsSub">popcount(t) compacted</div>
+          </div>
+          <div class="kpi">
+            <div class="label">Work Saved (Inc vs Naive)</div>
+            <div class="val green" id="kpiSavings">1.00×</div>
+            <div class="sub" id="kpiTokenLayers">0 inc vs 0 naive tok·layers</div>
+          </div>
+        </div>
+
+        <div class="turn-section-label">Chained Fiat–Shamir Transcript Seal &amp; Active KV Roots</div>
+        <div class="root-stack" id="rootStack">
+          <div class="root-item"><span>transcriptSeal</span><span>—</span></div>
+        </div>
+
+        <details class="kv-block">
+          <summary>
+            <span>Clamped 12-bit KV Blocks (Reference Equivalence Check)</span>
+            <span class="badge" id="kvBlocksBadge">0 blocks</span>
+          </summary>
+          <div class="kv-block-content" id="kvBlocksContainer">
+            <div class="empty-state" style="padding:12px;">No blocks yet.</div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- 8B / 70B / 400B Roofline & Formal Ablation Table -->
+    <section class="card">
+      <div class="card-header">
+        <div class="card-title">8B / 70B / 400B Roofline &amp; Formal Ablation (CostModel.lean)</div>
+        <div class="segmented">
+          <button id="tabRoofline" class="active" onclick="setAblationTab('roofline')">8B/70B/400B Roofline</button>
+          <button id="tabLadder" onclick="setAblationTab('ladder')">Step-by-Step Ladder (8B)</button>
+        </div>
+      </div>
+      <div class="card-body" style="overflow-x:auto;">
+        <table class="data-table" id="ablationTable">
+          <thead><tr><th>Loading CostModel.lean projections…</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const VOCAB = [
+  { id: 0,  text: "hello",        kind: "prose"  },
+  { id: 1,  text: "user",         kind: "prose"  },
+  { id: 2,  text: "please",       kind: "prose"  },
+  { id: 3,  text: "send",         kind: "prose"  },
+  { id: 4,  text: "cat",          kind: "prose"  },
+  { id: 5,  text: "dog",          kind: "prose"  },
+  { id: 6,  text: "ok",           kind: "prose"  },
+  { id: 7,  text: "done",         kind: "prose"  },
+  { id: 8,  text: "<tool_call>",  kind: "tool"   },
+  { id: 9,  text: "</tool_call>", kind: "tool"   },
+  { id: 10, text: "transfer",     kind: "action" },
+  { id: 11, text: "alice",        kind: "entity" },
+  { id: 12, text: "bob",          kind: "entity" },
+  { id: 13, text: "100",          kind: "num"    },
+  { id: 14, text: "900",          kind: "num"    },
+  { id: 15, text: "result",       kind: "tool"   }
+];
+const TEXT_TO_ID = new Map(VOCAB.map(v => [v.text.toLowerCase(), v.id]));
+const ATTACKS = ["none", "forged_token", "tampered_trace_rs", "tampered_moe_router", "mod_pgold_wrap", "exhausted_budget"];
+
+const state = {
+  mode: "dense",
+  policy: "exact",
+  attack: "none",
+  genSteps: 2,
+  ablationTab: "roofline",
+  turns: [],
+  lastResponse: null,
+  busy: false
+};
+
+function escHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function shortHex(h) {
+  if (!h) return "—";
+  return h.length > 16 ? `${h.slice(0, 10)}…${h.slice(-6)}` : h;
+}
+function fmtBytes(b) {
+  if (b === 0) return "0 B";
+  if (b < 1024) return `${b} B`;
+  return `${(b / 1024).toFixed(2)} KB`;
+}
+function tokObj(id) {
+  return VOCAB[id] || { id, text: `tok_${id}`, kind: "prose" };
+}
+function renderTokPill(id, extraClass = "", onclick = "") {
+  const t = tokObj(id);
+  const attr = onclick ? ` onclick="${onclick}"` : "";
+  return `<span class="tok kind-${t.kind} ${extraClass}"${attr}><span>${escHtml(t.text)}</span><span class="tid">#${t.id}</span></span>`;
+}
+
+function initVocabPalette() {
+  document.getElementById("vocabPalette").innerHTML =
+    VOCAB.map(v => renderTokPill(v.id, "clickable", `appendWord('${v.text}')`)).join("");
+}
+function appendWord(word) {
+  const input = document.getElementById("turnInput");
+  const cur = input.value.trim();
+  input.value = cur ? `${cur} ${word}` : word;
+  updateInputPreview();
+  input.focus();
+}
+function clearInput() {
+  document.getElementById("turnInput").value = "";
+  updateInputPreview();
+}
+function parseInputTokens(raw) {
+  const parts = raw.trim().split(/\s+/).filter(Boolean);
+  const ids = [], unknown = [];
+  for (const p of parts) {
+    const low = p.toLowerCase();
+    if (TEXT_TO_ID.has(low)) ids.push(TEXT_TO_ID.get(low));
+    else if (/^\d+$/.test(p) && Number(p) < VOCAB.length) ids.push(Number(p));
+    else unknown.push(p);
+  }
+  return { ids, unknown };
+}
+function updateInputPreview() {
+  const raw = document.getElementById("turnInput").value;
+  const { ids, unknown } = parseInputTokens(raw);
+  const el = document.getElementById("parsedPreview");
+  if (!raw.trim()) { el.innerHTML = "Parsed tokens: []"; return; }
+  const warn = unknown.length ? ` · <span style="color:var(--amber)">ignored: ${escHtml(unknown.join(", "))}</span>` : "";
+  el.innerHTML = `Parsed tokens (${ids.length}): [${ids.join(", ")}]${warn}`;
+}
+
+async function runBackend() {
+  if (state.turns.length === 0) {
+    state.lastResponse = null;
+    renderAll();
+    return;
+  }
+  state.busy = true;
+  document.getElementById("btnSend").disabled = true;
+
+  const payload = {
+    mode: state.mode,
+    policy: state.policy,
+    attack: state.attack,
+    numQueries: 4,
+    maxPositions: 128,
+    turns: state.turns.map(t => ({ externalInput: t.externalInput, genSteps: t.genSteps }))
+  };
+
+  try {
+    const res = await fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert("kv-prove-cli error: " + (data.error || res.statusText));
+      return;
+    }
+    state.lastResponse = data;
+  } catch (err) {
+    alert("Failed to reach server: " + err.message);
+  } finally {
+    state.busy = false;
+    document.getElementById("btnSend").disabled = false;
+    renderAll();
+  }
+}
+
+async function sendTurn() {
+  if (state.busy) return;
+  const { ids } = parseInputTokens(document.getElementById("turnInput").value);
+  if (ids.length === 0) { alert("Enter or click at least 1 valid token (0..15)."); return; }
+  state.turns.push({ externalInput: ids, genSteps: state.genSteps });
+  clearInput();
+  await runBackend();
+}
+
+async function setMode(mode) {
+  if (state.mode === mode || state.busy) return;
+  state.mode = mode;
+  document.getElementById("modeDense").classList.toggle("active", mode === "dense");
+  document.getElementById("modeMoe").classList.toggle("active", mode === "moe");
+  await runBackend();
+}
+
+async function setPolicy(pol) {
+  if (state.policy === pol || state.busy) return;
+  state.policy = pol;
+  document.getElementById("polExact").classList.toggle("active", pol === "exact");
+  document.getElementById("polMixed").classList.toggle("active", pol === "mixed");
+  await runBackend();
+}
+
+async function setAttack(atk) {
+  if (state.busy || state.turns.length === 0) return;
+  state.attack = atk;
+  // Auto-switch to MoE mode when testing hidden MoE router tampering
+  if (atk === "tampered_moe_router" && state.mode !== "moe") {
+    state.mode = "moe";
+    document.getElementById("modeDense").classList.remove("active");
+    document.getElementById("modeMoe").classList.add("active");
+  }
+  await runBackend();
+}
+
+function setAblationTab(tab) {
+  state.ablationTab = tab;
+  document.getElementById("tabRoofline").classList.toggle("active", tab === "roofline");
+  document.getElementById("tabLadder").classList.toggle("active", tab === "ladder");
+  renderAblationTable(state.lastResponse);
+}
+
+async function loadDemo() {
+  if (state.busy) return;
+  state.attack = "none";
+  state.turns = [
+    { externalInput: [1, 2, 3, 10, 13, 11], genSteps: state.genSteps },
+    { externalInput: [8, 10, 12, 14, 9],    genSteps: state.genSteps },
+    { externalInput: [15, 6, 7],            genSteps: state.genSteps }
+  ];
+  await runBackend();
+}
+
+function resetSession() {
+  state.turns = [];
+  state.attack = "none";
+  state.lastResponse = null;
+  clearInput();
+  renderAll();
+}
+
+function renderAll() {
+  const data = state.lastResponse;
+  const hasTurns = state.turns.length > 0 && data && Array.isArray(data.turns);
+
+  for (const a of ATTACKS) {
+    const btn = document.getElementById(`atk_${a}`);
+    if (btn) {
+      btn.disabled = !hasTurns;
+      btn.classList.toggle("active-atk", state.attack === a && a !== "none");
+    }
+  }
+
+  renderSecurityStrip(data);
+  renderAttackBanner(data);
+  renderTurns(data);
+  renderProofInspector(data);
+  renderAblationTable(data);
+}
+
+function renderSecurityStrip(data) {
+  const pill = document.getElementById("globalStatus");
+  const strip = document.getElementById("securityStripInner");
+  const lat = document.getElementById("latencyBadge");
+
+  if (!data) {
+    pill.className = "status-pill";
+    pill.innerHTML = `<span class="dot"></span><span>IDLE</span>`;
+    strip.classList.remove("alert-border");
+    lat.textContent = "Lean binary: —";
+    return;
+  }
+
+  lat.textContent = `Lean CLI: ${data.elapsedMs} ms (C_M commit: ${data.protocol.weightCommitMs} ms)`;
+  document.getElementById("pillClearAct").textContent = `${data.protocol.clearActBytes} B`;
+  document.getElementById("pillRSBlowup").textContent = `${data.protocol.rsBlowup}×`;
+  document.getElementById("pillRefusal").textContent = `${data.protocol.refusalBytes} B`;
+  document.getElementById("pillWeightRoot").textContent = shortHex(data.protocol.weightRoot);
+
+  const ss = data.sessionState;
+  const kvEl = document.getElementById("pillKVBudget");
+  kvEl.innerHTML = `KV Budget: <strong>${ss.kvUsedQ} / ${ss.kvMaxQ}</strong>`;
+  kvEl.className = `pillar-chip ${ss.withinBudget ? "ok" : "fail"}`;
+  document.getElementById("pillLeafBudget").innerHTML =
+    `Leaf Budget: <strong>${ss.leafUsed} / ${ss.leafMax.toLocaleString()}</strong>`;
+
+  const m = data.model;
+  document.getElementById("modelSpecBadge").textContent =
+    `${m.mode.toUpperCase()} · ${m.layers}L · ${m.queryHeads}Q:${m.keyValueHeads}KV · q=${data.protocol.numQueries}`;
+
+  if (data.tamperResult && !data.tamperResult.accept) {
+    pill.className = "status-pill fail";
+    pill.innerHTML = `<span class="dot"></span><span>CRYPTO REJECTED · ${escHtml(data.tamperResult.attack.toUpperCase())}</span>`;
+    strip.classList.add("alert-border");
+  } else if (data.allCryptoAccepted) {
+    pill.className = "status-pill ok";
+    pill.innerHTML = `<span class="dot"></span><span>VERIFIED · M3.2b 3-PILLAR ZK</span>`;
+    strip.classList.remove("alert-border");
+  } else {
+    pill.className = "status-pill fail";
+    pill.innerHTML = `<span class="dot"></span><span>VERIFICATION FAILED</span>`;
+    strip.classList.add("alert-border");
+  }
+}
+
+function renderAttackBanner(data) {
+  const card = document.getElementById("attackCard");
+  const banner = document.getElementById("attackBanner");
+  const summary = document.getElementById("attackSummary");
+
+  summary.textContent = state.attack === "none" ? "Honest session (attack: none)" : `Active attack: ${state.attack}`;
+  const tr = data && data.tamperResult ? data.tamperResult : null;
+  card.classList.toggle("active-attack", Boolean(tr));
+
+  if (!tr) {
+    banner.style.display = "none";
+    return;
+  }
+  banner.style.display = "block";
+  banner.innerHTML =
+    `<strong>[LIVE VERIFIER REJECTION · Turn #${tr.turnIdx}]</strong> ` +
+    `attack=<strong>${escHtml(tr.attack)}</strong> · verdict=<strong>${escHtml(tr.verdict)}</strong> · ` +
+    `verdictBytes=<strong>${fmtBytes(tr.verdictBytes)}</strong> · ` +
+    `accept=<strong>${tr.accept}</strong> · stateUnchanged=<strong>${tr.stateUnchanged}</strong><br/>` +
+    `${escHtml(tr.detail)}`;
+}
+
+function renderTurns(data) {
+  const list = document.getElementById("turnsList");
+  const badges = document.getElementById("sessionBadges");
+
+  if (!data || !data.turns || data.turns.length === 0) {
+    badges.innerHTML = `<span class="badge">turns: 0</span>`;
+    list.innerHTML = `<div class="empty-state"><strong>No turns yet.</strong><p>Click <strong>3-Turn Demo</strong> or enter tokens below.</p></div>`;
+    return;
+  }
+
+  badges.innerHTML = `
+    <span class="badge">turns: ${data.turns.length}</span>
+    <span class="badge ${data.allCryptoAccepted ? "ok" : "fail"}">verifyTurnM32: ${data.allCryptoAccepted ? "ALL ACCEPT" : "REJECTED"}</span>
+    <span class="badge accent">policy: ${escHtml(data.protocol.policy)}</span>
+  `;
+
+  list.innerHTML = data.turns.map(t => {
+    const failed = !t.verifyAccept;
+    const extPills = t.externalInput.map(id => renderTokPill(id)).join("");
+    const outPills = t.modelOutput.map(id => renderTokPill(id)).join("");
+    return `
+      <div class="turn-card ${failed ? "turn-fail" : ""}">
+        <div class="turn-header">
+          <span class="turn-id">Turn #${t.turnIdx} · ctx ${t.pastLen} → ${t.totalContext} (+${t.newTokens} tok)</span>
+          <div class="badges">
+            <span class="badge ${t.verdict === "accepted" ? "ok" : "warn"}">verdict: ${escHtml(t.verdict)}</span>
+            <span class="badge ${t.verifyAccept ? "ok" : "fail"}">accept: ${t.verifyAccept}</span>
+            <span class="badge accent">${fmtBytes(t.verdictBytes)}</span>
+            <span class="badge ok">clearAct: ${t.clearActBytes} B</span>
+          </div>
+        </div>
+
+        <div class="turn-section-label">External Input (${t.externalInput.length} tokens)</div>
+        <div class="token-row">${extPills}</div>
+
+        <div class="turn-section-label">Model Output (${t.modelOutput.length} tokens · ${escHtml(t.policy)})</div>
+        <div class="token-row">${outPills}</div>
+
+        <div class="compare-grid">
+          <div class="compare-cell">
+            <div class="k">Prove / Verify (ms)</div>
+            <div class="v">${t.proveMs} / ${t.verifyMs} ms</div>
+          </div>
+          <div class="compare-cell ${failed ? "mismatch" : ""}">
+            <div class="k">State Unchanged</div>
+            <div class="v">${t.stateUnchanged}</div>
+          </div>
+          <div class="compare-cell">
+            <div class="k">Inc vs Full Equiv</div>
+            <div class="v">${t.incrementalMatchesFull}</div>
+          </div>
+          <div class="compare-cell">
+            <div class="k">Turn Work Saved</div>
+            <div class="v">${Number(t.savingsRatio).toFixed(2)}×</div>
+          </div>
+        </div>
+
+        <div class="digest-row">
+          <span class="digest-chip">C_trace: ${shortHex(t.traceRoot)}</span>
+          <span class="digest-chip">C_KV: ${shortHex(t.newKVRoot)}</span>
+          <span class="digest-chip">seal: ${shortHex(t.transcriptSeal)}</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderProofInspector(data) {
+  if (!data || !data.turns || data.turns.length === 0) {
+    document.getElementById("kpiProofBytes").textContent = "—";
+    document.getElementById("kpiTiming").textContent = "—";
+    document.getElementById("kpiTurnsRoots").textContent = "0 / 0";
+    document.getElementById("kpiSavings").textContent = "1.00×";
+    document.getElementById("rootStack").innerHTML = `<div class="root-item"><span>transcriptSeal</span><span>—</span></div>`;
+    document.getElementById("kvBlocksBadge").textContent = "0 blocks";
+    document.getElementById("kvBlocksContainer").innerHTML = `<div class="empty-state" style="padding:12px;">No blocks yet.</div>`;
+    return;
+  }
+
+  const last = data.turns[data.turns.length - 1];
+  const ss = data.sessionState;
+  const s = data.summary;
+
+  document.getElementById("kpiProofBytes").textContent = fmtBytes(last.verdictBytes);
+  document.getElementById("kpiProofSub").textContent = `verdict=${last.verdict} · clearAct=${last.clearActBytes} B`;
+  document.getElementById("kpiTiming").textContent = `${last.proveMs} / ${last.verifyMs} ms`;
+  document.getElementById("kpiTimingSub").textContent = `proveTurnM32 / verifyTurnM32`;
+  document.getElementById("kpiTurnsRoots").textContent = `${ss.turnsVerified} / ${ss.lsmPopcount}`;
+  document.getElementById("kpiRootsSub").textContent = `verified turns / LSM popcount(t)`;
+  document.getElementById("kpiSavings").textContent = `${Number(s.cumSavingsRatio).toFixed(2)}×`;
+  document.getElementById("kpiTokenLayers").textContent = `${s.cumIncrementalTokenLayers} inc vs ${s.cumNaivePrefixTokenLayers} naive`;
+
+  const rootsHtml = [
+    `<div class="root-item"><strong>transcriptSeal</strong><span>${shortHex(ss.transcriptSeal)}</span></div>`,
+    ...ss.activeKVRoots.map((r, i) =>
+      `<div class="root-item"><span>C_KV[${i}] (ZK-RS 4×)</span><span>${shortHex(r)}</span></div>`
+    )
+  ].join("");
+  document.getElementById("rootStack").innerHTML = rootsHtml;
+
+  document.getElementById("kvBlocksBadge").textContent = `${data.turns.length} blocks · ${s.totalKVElements} ints`;
+  document.getElementById("kvBlocksContainer").innerHTML = data.turns.map(t => {
+    const layersHtml = t.newKVBlock.map(lb => {
+      const rows = lb.keys.map((kRow, u) =>
+        `<tr><td>${t.pastLen + u}</td><td>[${kRow.join(", ")}]</td><td>[${(lb.values[u] || []).join(", ")}]</td></tr>`
+      ).join("");
+      return `
+        <div class="layer-title">Turn #${t.turnIdx} · Layer ${lb.layerIdx} (${lb.layerIdx === 0 ? "RoPE" : "NoPE"})</div>
+        <table class="data-table"><thead><tr><th>Pos</th><th>Keys (12-bit)</th><th>Values (12-bit)</th></tr></thead><tbody>${rows}</tbody></table>
+      `;
+    }).join("");
+    return layersHtml;
+  }).join("");
+}
+
+function renderAblationTable(data) {
+  const tbl = document.getElementById("ablationTable");
+  if (!data || !Array.isArray(data.ablationRows)) {
+    tbl.innerHTML = `<thead><tr><th>Run a turn or click 3-Turn Demo to populate CostModel.lean projections.</th></tr></thead><tbody></tbody>`;
+    return;
+  }
+
+  if (state.ablationTab === "roofline") {
+    tbl.innerHTML = `
+      <thead>
+        <tr>
+          <th>Model / Regime (N=10, c=128)</th>
+          <th class="num">B / k</th>
+          <th class="num">Clear</th>
+          <th class="num">ActRed</th>
+          <th class="num">Naive(s)</th>
+          <th class="num">M3.2b(s)</th>
+          <th class="num">Speedup</th>
+          <th>Bottleneck</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${data.ablationRows.map(r => `
+          <tr>
+            <td><strong>${escHtml(r.modelLabel)}</strong><br/><span style="color:var(--text-dim);font-size:10.5px;">${escHtml(r.stepLabel)}</span></td>
+            <td class="num">${r.concurrentBatch} / ${r.temporalBatchK}</td>
+            <td class="num">${r.clearActBytes} B</td>
+            <td class="num">${r.actReductionX}×</td>
+            <td class="num">${r.naiveWallSec}</td>
+            <td class="num"><strong>${r.rooflineWallSec}</strong></td>
+            <td class="num" style="color:var(--green);font-weight:700;">${Number(r.speedup).toFixed(2)}×</td>
+            <td><span class="badge ${r.bottleneck === "pcie" ? "warn" : "ok"}">${escHtml(r.bottleneck)}</span></td>
+          </tr>
+        `).join("")}
+      </tbody>
+    `;
+  } else {
+    tbl.innerHTML = `
+      <thead>
+        <tr>
+          <th>Optimization Step (Llama-3.1 8B, N=10)</th>
+          <th class="num">Roots</th>
+          <th class="num">Leaf</th>
+          <th class="num">MM</th>
+          <th class="num">KVOpen(MB)</th>
+          <th class="num">Clear(MB)</th>
+          <th class="num">ActRed</th>
+          <th class="num">Wall(s)</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${data.ablationLadder.map((r, i) => `
+          <tr class="${i === data.ablationLadder.length - 1 ? "highlight-row" : ""}">
+            <td>${escHtml(r.stepLabel)}</td>
+            <td class="num">${r.activeKVRoots}</td>
+            <td class="num">${r.kvLeafBytes}B</td>
+            <td class="num">${r.matmulsPerLayer}</td>
+            <td class="num">${r.kvOpenMB}</td>
+            <td class="num">${r.clearActMB}</td>
+            <td class="num">${r.actReductionX}×</td>
+            <td class="num">${r.rooflineWallSec}</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    `;
+  }
+}
+
+initVocabPalette();
+loadDemo();
+</script>
+</body>
+</html>
