@@ -1,0 +1,26 @@
+=== Run #9: Multi-Batch E2E PyTorch Llama-8B Pareto + Naive vs cuBLAS Decode (L4) ===
+Date: 2026-12-17T19:00:49Z (20:00 CET)
+Script: prover/tests/bench_e2e_pareto_and_gemm_l4.py (branch exp1-green-ctx-bench @ d7451a26)
+GPU: NVIDIA L4 | PyTorch 2.8.0+cu129
+
+--- PART 1: Multi-Batch E2E PyTorch Llama-8B (16 steps x 16 layers) + Stage-Aware GreenCtx Pareto ---
+Isolated ALU Prover (58 SMs, 30x BLAKE2b + 30x Ext3-SC): 200.9 ms
+  B |   Split |  DecIso | DecConc |   tok/s |  alpha | PrvConc |    eta |    Eff |   Wait | Saved%
+  1 | 12/46SM | 455.7ms | 637.2ms |    25.1 | 1.398x | 356.5ms | 0.564x | 1.279x |  0.0ms |   3.0%
+  1 | 16/42SM | 455.7ms | 564.5ms |    28.3 | 1.239x | 410.4ms | 0.489x | 1.297x |  0.0ms |  14.0%
+  1 | 24/34SM | 455.7ms | 526.7ms |    30.4 | 1.156x | 510.3ms | 0.394x | 1.259x |  0.0ms |  19.8%
+  4 | 12/46SM | 534.3ms | 741.7ms |    86.3 | 1.388x | 353.1ms | 0.569x | 1.289x |  0.0ms |  -0.9%
+  4 | 16/42SM | 534.3ms | 691.1ms |    92.6 | 1.294x | 367.6ms | 0.546x | 1.320x |  0.0ms |   6.0%
+  4 | 24/34SM | 534.3ms | 653.1ms |    98.0 | 1.222x | 452.9ms | 0.444x | 1.262x |  0.0ms |  11.2%
+  8 | 12/46SM | 614.0ms | 903.3ms |   141.7 | 1.471x | 351.3ms | 0.572x | 1.252x |  0.0ms | -10.8%
+  8 | 16/42SM | 614.0ms | 833.4ms |   153.6 | 1.357x | 398.3ms | 0.504x | 1.241x |  0.0ms |  -2.3%
+  8 | 24/34SM | 614.0ms | 763.2ms |   167.7 | 1.243x | 484.3ms | 0.415x | 1.219x |  0.0ms |   6.3%
+ 16 | 12/46SM | 790.1ms | 1217.4ms |   210.3 | 1.541x | 333.2ms | 0.603x | 1.252x |  0.0ms | -22.9%
+ 16 | 16/42SM | 790.1ms | 1106.7ms |   231.3 | 1.401x | 396.1ms | 0.507x | 1.221x |  0.0ms | -11.7%
+ 16 | 24/34SM | 790.1ms | 989.3ms |   258.8 | 1.252x | 515.2ms | 0.390x | 1.189x |  0.0ms |   0.2%
+
+--- PART 2: P2-M4 Evidence — FlashProve-style k_gemm_naive vs NVIDIA cuBLAS FP16 (Llama-8B 1 Layer) ---
+B= 1 | 32-Layer Llama-8B GEMMs: k_gemm_naive =  180.67 ms vs cuBLAS FP16 =  45.43 ms => cuBLAS Speedup =  3.98x
+B= 4 | 32-Layer Llama-8B GEMMs: k_gemm_naive =  402.57 ms vs cuBLAS FP16 =  48.90 ms => cuBLAS Speedup =  8.23x
+B=16 | 32-Layer Llama-8B GEMMs: k_gemm_naive = 1652.69 ms vs cuBLAS FP16 =  50.93 ms => cuBLAS Speedup = 32.45x
+E2E_RUN9_DONE

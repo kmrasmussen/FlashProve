@@ -1,0 +1,12 @@
+=== Run #10: Dynamic Two-Phase vs Static Green Context Scheduler (L4) ===
+Date: 2026-12-17T19:02:14Z (20:02 CET)
+Script: prover/tests/bench_dynamic_green_ctx_l4.py (branch exp1-green-ctx-bench @ 82fb598f)
+GPU: NVIDIA L4 | PyTorch 2.8.0+cu129
+Isolated ALU Prover (58 SMs): 202.3 ms
+Green Context Partition: 16/42 SMs (Dynamic promotes to 58 SMs when prover finishes)
+  B |  SeqWall | StaticWall | StatSave |  DynWall |  DynSave | DynWait | SwitchStep
+  1 |  658.9ms |    574.3ms |    12.8% |  565.5ms |    14.2% |   0.0ms | step 11/16
+  4 |  737.4ms |    697.1ms |     5.5% |  645.4ms |    12.5% |   0.0ms | step  8/16
+  8 |  818.4ms |    828.9ms |    -1.3% |  754.6ms |     7.8% |   0.0ms | step  7/16
+ 16 |  991.9ms |   1094.7ms |   -10.4% |  959.0ms |     3.3% |   0.0ms | step  5/16
+E2E_RUN10_DONE
