@@ -125,6 +125,63 @@ def commitTrace (turnIndex chunkLen numQueries : Nat) (tb : TraceTableBuilder)
       zkrsCommit := zkrsC }
   (tc, { commitment := tc, table := zkrsT })
 
+/-- **Milestone 4.7b Virtualized Trace Commitment (`commitTraceVirtualM47b`):**
+    Commits the reduced virtual-residual / KV-deduplicated Turn-`t` trace table `tb` under
+    canonical FlashProve ZK-RS parameters (`rsBlowup = 4`, `maskSymbolsPerRow = max 1 numQueries`,
+    `foldedMaskRows = 1`) with domain-separated randomness `"KVProve/TrVirt47b"`.
+    Because `kSlice`, `vSlice`, `ffnNormIn`, and `layerOutSlice` are omitted from `tb`,
+    `commitTraceVirtualM47b` commits strictly fewer rows and elements than `commitTrace`. -/
+def commitTraceVirtualM47b (turnIndex chunkLen numQueries : Nat) (tb : TraceTableBuilder)
+    (traceSeed : ByteArray) : TraceCommitment × ProverTraceTable :=
+  let rows := if tb.rows.size == 0 then #[Array.replicate (max 1 tb.messageWidth) (0 : F)] else tb.rows
+  let params := canonicalTraceZKRSParams (max 1 tb.messageWidth) (max 1 numQueries)
+  let (zkrsC, zkrsT) := commitZKRSTable rows params (blake2bHash "KVProve/TrVirt47b" traceSeed)
+  let tc : TraceCommitment :=
+    { turnIndex := turnIndex
+      chunkLen := chunkLen
+      zkrsCommit := zkrsC }
+  (tc, { commitment := tc, table := zkrsT })
+
+/-- Exact committed real-row count of `commitTrace` when `tb.rows.size > 0`. -/
+theorem commitTrace_numRealRows (turnIndex chunkLen numQueries : Nat) (tb : TraceTableBuilder)
+    (traceSeed : ByteArray) (hPos : 0 < tb.rows.size) :
+    (commitTrace turnIndex chunkLen numQueries tb traceSeed).1.zkrsCommit.numRealRows =
+      tb.rows.size := by
+  unfold commitTrace commitZKRSTable
+  have hNe : (tb.rows.size == 0) = false := by
+    cases h : tb.rows.size with
+    | zero => omega
+    | succ _ => rfl
+  simp [hNe]
+
+/-- Exact committed real-row count of `commitTraceVirtualM47b` when `tb.rows.size > 0`. -/
+theorem commitTraceVirtualM47b_numRealRows (turnIndex chunkLen numQueries : Nat)
+    (tb : TraceTableBuilder) (traceSeed : ByteArray) (hPos : 0 < tb.rows.size) :
+    (commitTraceVirtualM47b turnIndex chunkLen numQueries tb traceSeed).1.zkrsCommit.numRealRows =
+      tb.rows.size := by
+  unfold commitTraceVirtualM47b commitZKRSTable
+  have hNe : (tb.rows.size == 0) = false := by
+    cases h : tb.rows.size with
+    | zero => omega
+    | succ _ => rfl
+  simp [hNe]
+
+/-- Exact committed message width of `commitTrace`. -/
+theorem commitTrace_messageWidth (turnIndex chunkLen numQueries : Nat) (tb : TraceTableBuilder)
+    (traceSeed : ByteArray) :
+    (commitTrace turnIndex chunkLen numQueries tb traceSeed).1.zkrsCommit.encoding.messageWidth =
+      max 1 tb.messageWidth := by
+  unfold commitTrace commitZKRSTable canonicalTraceZKRSParams
+  simp
+
+/-- Exact committed message width of `commitTraceVirtualM47b`. -/
+theorem commitTraceVirtualM47b_messageWidth (turnIndex chunkLen numQueries : Nat)
+    (tb : TraceTableBuilder) (traceSeed : ByteArray) :
+    (commitTraceVirtualM47b turnIndex chunkLen numQueries tb traceSeed).1.zkrsCommit.encoding.messageWidth =
+      max 1 tb.messageWidth := by
+  unfold commitTraceVirtualM47b commitZKRSTable canonicalTraceZKRSParams
+  simp
+
 /-! ## 2. Batched ZK-RS Trace PCS Opening & Verification -/
 
 /-- Serialize a `TraceSliceRef` canonically for Fiat–Shamir transcript absorption. -/

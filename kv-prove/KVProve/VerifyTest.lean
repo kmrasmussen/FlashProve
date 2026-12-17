@@ -88,6 +88,23 @@ open KVProve
 #print axioms KVProve.m47a_reblinded_maskRatio_O1
 #print axioms KVProve.exec_proveTurnM47a_asymptotic_composition
 
+-- Milestone 4.7b Extrinsic Cost, Roofline & Asymptotics Axioms
+#print axioms KVProve.proveTurnM47b_refusedHandsOutNoProof
+#print axioms KVProve.proveTurnM47b_zero_clear_activations
+#print axioms KVProve.proveTurnM47b_refused_when_budget_exhausted
+#print axioms KVProve.verifyTurnM47b_rejects_refusedEmpty
+#print axioms KVProve.verifyTurnM47b_rejects_exhausted_budget
+#print axioms KVProve.packLayerTraceVirtualM47b_rows_strict_lt
+#print axioms KVProve.exec_m47b_traceRows_strict_lt_m46
+#print axioms KVProve.exec_m47b_traceElems_strict_lt_m46
+#print axioms KVProve.prod_m47b_traceElems_strict_lt_m46
+#print axioms KVProve.roofline_m47b_strict_lt_m46_8xH100_B24
+#print axioms KVProve.roofline_m47b_strict_lt_m46_8B
+#print axioms KVProve.roofline_m47b_strict_lt_m46_70B
+#print axioms KVProve.m47b_classification_is_constantFactor
+#print axioms KVProve.m47b_traceElems_constant_factor_strict_lt
+#print axioms KVProve.exec_proveTurnM47b_constant_factor_composition
+
 namespace KVProveVerifyTest
 
 /-! ## 1. Synthetic Dense GQA Model Fixture (`L=2, d=8, H=2, Gk=1, dh=4, hidden=16, V=16`) -/
@@ -1220,6 +1237,208 @@ def runM47aTests : IO UInt32 := do
   IO.println "\nALL MILESTONE 4.7a TESTS PASSED (5-Turn Dense GQA + 5-Turn Hidden MoE + Binary LSM Merges + Refusal Discipline + 13/13 Adversarial Rejections)!"
   return 0
 
+
+/-! ## 8. Milestone 4.7b — Live Flagship End-to-End Tests (M4.6 vs. M4.7b + Attack 13b) -/
+
+def runM47bTests : IO UInt32 := do
+  IO.println "\n================================================================================"
+  IO.println "MILESTONE 4.7b LIVE FLAGSHIP TEST SUITE (Virtualized Residuals + (K, V) Dedup)"
+  IO.println "================================================================================"
+  let s := mkSettings
+  let tables := mkTables 16 4
+  let weights := mkWeights s
+  let macKey : ByteArray := blake2bHash "KVProve/TestKey" "m47b-test-mac-key".toUTF8
+  let extInputs : Array (Array Nat) := #[#[1, 2], #[3, 4]]
+
+  let mut genKV := KVCache.empty s.layers
+  let mut honestTurns : Array Turn := #[]
+  for idx in List.range extInputs.size do
+    match generateGreedyTurn s tables weights genKV extInputs[idx]! 2 with
+    | none =>
+      IO.println s!"FAIL: M4.7b Dense generation failed at Turn {idx + 1}"
+      return 1
+    | some (turn, kvNext) =>
+      honestTurns := honestTurns.push turn
+      genKV := kvNext
+
+  let (wcD, pwD) := commitZKRSWeights s weights 24
+
+  -- [7a] Dense GQA: Live Side-by-Side M4.6 (Before) vs. M4.7b (After)
+  IO.println "\n[7a] Dense GQA (L=2, d=8): Live M4.6 (Before) vs. M4.7b (After)"
+  let mut ps46D := ProverStateM32.init s wcD 4 4
+  let mut st46D := SessionStateM32.init wcD.root 4 4
+  let mut ps47D := ProverStateM32.init s wcD 4 4
+  let mut st47D := SessionStateM32.init wcD.root 4 4
+  let mut savedM47Proof : VirtualTurnProofM47b := default
+  let mut savedM47StBefore : SessionStateM32 := st47D
+  let mut savedM47Turn : Turn := default
+  let mut savedM47Spans : Array PolicySpan := #[]
+  let mut savedTurn0KVCommit : ZKRSRowCommitment := default
+  for idx in List.range honestTurns.size do
+    let turn := honestTurns[idx]!
+    let spans : Array PolicySpan := (PolicySpan.allExact turn.modelOutput.size).toArray
+    let (v46, ps46Next) := proveTurnM46 s tables weights pwD ps46D turn spans none macKey 4
+    let (v47, ps47Next) := proveTurnM47b s tables weights pwD ps47D turn spans none macKey 4
+    match v46, v47 with
+    | .accepted p46, .accepted p47 =>
+      let (ok46, st46Next) := verifyTurnM46 s wcD st46D turn spans none macKey 4 v46
+      let (ok47, st47Next) := verifyTurnM47b s wcD st47D turn spans none macKey 4 v47
+      if !ok46 || !ok47 then
+        IO.println s!"FAIL: Dense M4.7b/M4.6 verification failed on Turn {idx + 1} (ok46={ok46}, ok47={ok47})"
+        return 1
+      let rows46 := m46TraceRowsCommitted p46
+      let rows47 := m47bTraceRowsCommitted p47
+      let elems46 := m46TraceElemsCommitted p46
+      let elems47 := m47bTraceElemsCommitted p47
+      let b46 := batchedTurnProofM46Bytes p46
+      let b47 := virtualTurnProofM47bBytes p47
+      if !(rows47 < rows46 && elems47 < elems46 && m47bTurnExplicitActivationBytes p47 == 0) then
+        IO.println s!"FAIL: M4.7b Dense did not strictly reduce committed trace rows/elems on Turn {idx + 1}"
+        return 1
+      if idx == 0 then
+        savedTurn0KVCommit := p47.newKVCommit
+      if idx == 1 then
+        savedM47Proof := p47
+        savedM47StBefore := st47D
+        savedM47Turn := turn
+        savedM47Spans := spans
+      IO.println s!"  Dense T{idx + 1}: accept={ok47} | traceRows: {rows46} -> {rows47} | traceElems: {elems46} -> {elems47} | proofBytes: {b46} -> {b47} B | clearAct={m47bTurnExplicitActivationBytes p47} B -> PASS"
+      ps46D := ps46Next
+      st46D := st46Next
+      ps47D := ps47Next
+      st47D := st47Next
+    | _, _ =>
+      IO.println s!"FAIL: Unexpected refusal on honest Dense Turn {idx + 1}"
+      return 1
+
+  -- [7b] Hidden MoE: Live Side-by-Side M4.6 (Before) vs. M4.7b (After)
+  IO.println "\n[7b] Hidden MoE (L=2, experts=2): Live M4.6 (Before) vs. M4.7b (After)"
+  let sMoE : Settings := { s with experts := 2, expertHidden := 8 }
+  let mkMoELw (l seed : Nat) : LayerWeights :=
+    let isMix := sMoE.isMixture l
+    let shH := if isMix then sMoE.expertHidden else sMoE.hidden
+    { query := mkMatrix sMoE.width sMoE.queryWidth (seed + 10)
+      key := mkMatrix sMoE.width sMoE.keyValueWidth (seed + 20)
+      value := mkMatrix sMoE.width sMoE.keyValueWidth (seed + 30)
+      output := mkMatrix sMoE.queryWidth sMoE.width (seed + 40)
+      shared := mkGatedWeights sMoE.width shH (seed + 50)
+      router := if isMix then mkMatrix sMoE.width sMoE.experts (seed + 60) else #[]
+      routed := if isMix then
+          tabulate sMoE.experts fun e =>
+            mkGatedWeights sMoE.width sMoE.expertHidden (seed + 70 + e * 10)
+        else #[] }
+  let weightsMoE : Weights :=
+    { embedding := mkMatrix sMoE.vocabulary sMoE.width 1
+      perLayer := tabulate sMoE.layers fun l => mkMoELw l (100 * (l + 1))
+      head := mkMatrix sMoE.width sMoE.vocabulary 999 }
+  let mut genKVMoE := KVCache.empty sMoE.layers
+  let mut moeTurns : Array Turn := #[]
+  for idx in List.range 2 do
+    match generateGreedyTurn sMoE tables weightsMoE genKVMoE extInputs[idx]! 2 with
+    | none =>
+      IO.println s!"FAIL: MoE M4.7b generation failed at Turn {idx + 1}"
+      return 1
+    | some (turn, kvNext) =>
+      moeTurns := moeTurns.push turn
+      genKVMoE := kvNext
+  let (wcM, pwM) := commitZKRSWeights sMoE weightsMoE 24
+  let mut ps46M := ProverStateM32.init sMoE wcM 4 4
+  let mut st46M := SessionStateM32.init wcM.root 4 4
+  let mut ps47M := ProverStateM32.init sMoE wcM 4 4
+  let mut st47M := SessionStateM32.init wcM.root 4 4
+  for idx in List.range moeTurns.size do
+    let turn := moeTurns[idx]!
+    let spans : Array PolicySpan := (PolicySpan.allExact turn.modelOutput.size).toArray
+    let (v46, ps46Next) := proveTurnM46 sMoE tables weightsMoE pwM ps46M turn spans none macKey 4
+    let (v47, ps47Next) := proveTurnM47b sMoE tables weightsMoE pwM ps47M turn spans none macKey 4
+    match v46, v47 with
+    | .accepted p46, .accepted p47 =>
+      let (ok46, st46Next) := verifyTurnM46 sMoE wcM st46M turn spans none macKey 4 v46
+      let (ok47, st47Next) := verifyTurnM47b sMoE wcM st47M turn spans none macKey 4 v47
+      let ls1 := p47.layerSummaries.getD 1 default
+      if !ok46 || !ok47 || !ls1.isMixture || ls1.moeSelectorSlice.isNone then
+        IO.println s!"FAIL: MoE M4.7b verification failed on Turn {idx + 1}"
+        return 1
+      let rows46 := m46TraceRowsCommitted p46
+      let rows47 := m47bTraceRowsCommitted p47
+      let elems46 := m46TraceElemsCommitted p46
+      let elems47 := m47bTraceElemsCommitted p47
+      let b46 := batchedTurnProofM46Bytes p46
+      let b47 := virtualTurnProofM47bBytes p47
+      if !(rows47 < rows46 && elems47 < elems46 && m47bTurnExplicitActivationBytes p47 == 0) then
+        IO.println s!"FAIL: M4.7b MoE did not strictly reduce committed trace rows/elems on Turn {idx + 1}"
+        return 1
+      IO.println s!"  MoE   T{idx + 1}: accept={ok47} | traceRows: {rows46} -> {rows47} | traceElems: {elems46} -> {elems47} | proofBytes: {b46} -> {b47} B | clearAct={m47bTurnExplicitActivationBytes p47} B -> PASS"
+      ps46M := ps46Next
+      st46M := st46Next
+      ps47M := ps47Next
+      st47M := st47Next
+    | _, _ =>
+      IO.println s!"FAIL: Unexpected refusal on honest MoE Turn {idx + 1}"
+      return 1
+
+  -- [7c] M4.7b Refusal Discipline (`refusedHandsOutNoProofM47b`)
+  let exhaustedBudget47 : BudgetState :=
+    { st47D.budget with kvBlockUsedQueries := st47D.budget.kvBlockMaskBudget }
+  let psEx47 : ProverStateM32 :=
+    { ps47D with session := { ps47D.session with budget := exhaustedBudget47 } }
+  let stEx47 : SessionStateM32 := { st47D with budget := exhaustedBudget47 }
+  let (refV47, _) := proveTurnM47b s tables weights pwD psEx47 savedM47Turn savedM47Spans none macKey 4
+  let (verRef47, _) := verifyTurnM47b s wcD stEx47 savedM47Turn savedM47Spans none macKey 4 refV47
+  let (verAccEx47, _) := verifyTurnM47b s wcD stEx47 savedM47Turn savedM47Spans none macKey 4 (.accepted savedM47Proof)
+  if turnVerdictM47bBytes refV47 != 0 || verRef47 || verAccEx47 then
+    IO.println "FAIL: M4.7b refusal discipline check failed"
+    return 1
+  IO.println s!"\n[7c] M4.7b Refusal Discipline: bytes={turnVerdictM47bBytes refV47}, verifyRefused={verRef47}, verifyExhausted={verAccEx47} -> PASS"
+
+  -- [7d] Attack 13b: Forged Virtual Residual Sum & Cross-Commitment (K, V) Substitution
+  IO.println "\n[7d] Attack 13b (Completing 13/13 Adversarial Rejection Suite)"
+  let ls0 := savedM47Proof.layerSummaries[0]!
+  -- 13b-1: Forge `virtualResidualClaim.layerOutEval` (violating `layerOutEval = attnIn + attnOut + ffnOut`)
+  let badVR1 : VirtualResidualClaim :=
+    { ls0.virtualResidualClaim with layerOutEval := addE ls0.virtualResidualClaim.layerOutEval oneE }
+  let badProof13a : VirtualTurnProofM47b :=
+    { savedM47Proof with
+      layerSummaries := savedM47Proof.layerSummaries.set! 0 { ls0 with virtualResidualClaim := badVR1 } }
+  let (ok13a, st13a) :=
+    verifyTurnM47b s wcD savedM47StBefore savedM47Turn savedM47Spans none macKey 4 (.accepted badProof13a)
+  -- 13b-2: Forge `virtualResidualClaim.attnOutEval` & `layerOutEval` together (passes sum equation,
+  --        but violates Trace PCS `claimedEvals` binding!)
+  let badVR2 : VirtualResidualClaim :=
+    { ls0.virtualResidualClaim with
+      attnOutEval := addE ls0.virtualResidualClaim.attnOutEval oneE
+      layerOutEval := addE ls0.virtualResidualClaim.layerOutEval oneE }
+  let badProof13b : VirtualTurnProofM47b :=
+    { savedM47Proof with
+      layerSummaries := savedM47Proof.layerSummaries.set! 0 { ls0 with virtualResidualClaim := badVR2 } }
+  let (ok13b, st13b) :=
+    verifyTurnM47b s wcD savedM47StBefore savedM47Turn savedM47Spans none macKey 4 (.accepted badProof13b)
+  -- 13b-3: Tamper with `kvCrossCommitEval.kEval` (cross-commitment K evaluation forgery)
+  let badKC3 : KVCrossCommitClaim :=
+    { ls0.kvCrossCommitEval with kEval := addE ls0.kvCrossCommitEval.kEval oneE }
+  let badProof13c : VirtualTurnProofM47b :=
+    { savedM47Proof with
+      layerSummaries := savedM47Proof.layerSummaries.set! 0 { ls0 with kvCrossCommitEval := badKC3 } }
+  let (ok13c, st13c) :=
+    verifyTurnM47b s wcD savedM47StBefore savedM47Turn savedM47Spans none macKey 4 (.accepted badProof13c)
+  -- 13b-4: Swap `newKVCommit` with Turn 0's `ZKRSRowCommitment` (cross-commitment substitution
+  --        between `C_trace` and `newKVCommit`!)
+  let badProof13d : VirtualTurnProofM47b :=
+    { savedM47Proof with newKVCommit := savedTurn0KVCommit }
+  let (ok13d, st13d) :=
+    verifyTurnM47b s wcD savedM47StBefore savedM47Turn savedM47Spans none macKey 4 (.accepted badProof13d)
+  let ok13 := ok13a || ok13b || ok13c || ok13d
+  let unchanged13 :=
+    st13a.turnsVerified == savedM47StBefore.turnsVerified &&
+    st13b.turnsVerified == savedM47StBefore.turnsVerified &&
+    st13c.turnsVerified == savedM47StBefore.turnsVerified &&
+    st13d.turnsVerified == savedM47StBefore.turnsVerified
+  IO.println s!"  Attack 13b (Forged virtual residual & cross-commit (K,V) substitution): accept={ok13} (badSum={ok13a}, badBind={ok13b}, badKEval={ok13c}, swapKVCommit={ok13d}), stateUnchanged={unchanged13} -> {if !ok13 && unchanged13 then "REJECTED (PASS)" else "FAIL"}"
+  if ok13 || !unchanged13 then return 1
+
+  IO.println "\nALL MILESTONE 4.7b TESTS PASSED (Live Dense GQA + Hidden MoE + Refusal Discipline + 13/13 Adversarial Rejections)!"
+  return 0
+
 end KVProveVerifyTest
 
 def main : IO UInt32 := do
@@ -1229,4 +1448,6 @@ def main : IO UInt32 := do
   if rc2 != 0 then return rc2
   let rc3 ← KVProveVerifyTest.runM46Tests
   if rc3 != 0 then return rc3
-  KVProveVerifyTest.runM47aTests
+  let rc4 ← KVProveVerifyTest.runM47aTests
+  if rc4 != 0 then return rc4
+  KVProveVerifyTest.runM47bTests

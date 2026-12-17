@@ -136,6 +136,11 @@ structure ProverConfig where
       `O(1)` mask-to-data ratio `q / D0` for unbounded horizon `N → ∞`, eliminating static
       `(N_max - 1) · q` Turn-1 KV mask blowup). -/
   explicitLSMReblind : Bool := false
+  /-- Milestone 4.7b: virtualize linear residual additions (`attnRes = x + attnAdd`,
+      `layerOut = attnRes + ffnAdd`) and deduplicate `(K, V)` from `C_trace^(t)` by binding
+      directly against `C_KV^(t)` (`newKVCommit`), saving `2 * width + 4 * keyValueWidth`
+      committed trace elements per token per layer. -/
+  virtualizeResidualsAndDedupKV : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- Locked Milestone 3b baseline configuration. -/
@@ -163,6 +168,20 @@ def ProverConfig.m46FullZK : ProverConfig :=
 def ProverConfig.m47aFullZK : ProverConfig :=
   { ProverConfig.m46FullZK with
     explicitLSMReblind := true }
+
+/-- Full Milestone 4.7b Flagship End-to-End configuration: M4.6 Full 3-Pillar ZK +
+    Virtualized Residual Additions & `(K, V)` Trace Deduplication in `C_trace^(t)`
+    (strict every-turn, zero policy relaxation). -/
+def ProverConfig.m47bFullZK : ProverConfig :=
+  { ProverConfig.m46FullZK with
+    virtualizeResidualsAndDedupKV := true }
+
+/-- Unified Milestone 4.7 Flagship End-to-End configuration: M4.6 Full 3-Pillar ZK +
+    Explicit Binary-LSM Re-Blinding (`M4.7a`) + Virtualized Residuals & `(K, V)` Trace
+    Deduplication (`M4.7b`). -/
+def ProverConfig.m47FullZK : ProverConfig :=
+  { ProverConfig.m47aFullZK with
+    virtualizeResidualsAndDedupKV := true }
 
 /-- Tracks both FlashProve's Leaf-Table query budget (`batches-per-leaf-table = 688,127` in
     `docs/figures.tsv`) and per-KV-block blinding/salting parameters for multi-turn weight hiding. -/

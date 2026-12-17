@@ -370,12 +370,12 @@ def printFormalAblationTable : IO Unit := do
   IO.println "9. FORMAL ABLATION TABLE (Layer 1 Attribution + Layer 2 Roofline Interactions)"
   IO.println "================================================================================"
   IO.println "  (a) Step-by-Step Optimization Ladder (Llama-3.1 8B, N=10, c=128, 1xH100 B=1, q=128):"
-  IO.println ("  " ++ padR 29 "Optimization Step" ++ padL 6 "Roots" ++ padL 5 "Leaf" ++
+  IO.println ("  " ++ padR 31 "Optimization Step" ++ padL 6 "Roots" ++ padL 5 "Leaf" ++
     padL 4 "MM" ++ padL 7 "Rounds" ++ padL 9 "Barriers" ++ padL 10 "Turn(MB)" ++
     padL 11 "Clear(MB)" ++ padL 9 "Wall(s)" ++ padL 9 "Speedup" ++ padL 11 "Bottleneck")
   for (label, cfg) in ablationLadderSteps do
     let r := evalAblationRow label "Llama-3.1 8B" llama8BSettings hw8B 10 128 1 .everyTurn cfg 128
-    IO.println ("  " ++ padR 29 r.stepLabel ++
+    IO.println ("  " ++ padR 31 r.stepLabel ++
       padL 6 s!"{r.activeKVRoots}" ++
       padL 5 s!"{r.kvLeafBytes}B" ++
       padL 4 s!"{r.matmulsPerLayer}" ++
@@ -386,6 +386,14 @@ def printFormalAblationTable : IO Unit := do
       padL 9 (fmtUsAsSec r.rooflineWallUs) ++
       padL 9 (fmtRatio r.naiveWallUs r.rooflineWallUs) ++
       padL 11 r.bottleneck.label)
+  IO.println ""
+  IO.println "  M4.7b Per-Token Trace Element Breakdown (General Virtual Residuals vs. Incremental KV Dedup):"
+  for (mName, s) in [("Llama-3.1 8B", llama8BSettings), ("Llama-3.1 70B", llama70BSettings), ("Maverick 400B", maverickSettings)] do
+    let baseE := layerTraceElemsPerToken s
+    let vrE := virtualResidualElemsPerToken s
+    let kvE := dedupKVElemsPerToken s
+    let totSaved := layerTraceElemsSavedM47b s
+    IO.println s!"    {padR 15 mName}: base={baseE} | virtualRes={vrE} ({fmtPct1 vrE baseE}, general) + dedupKV={kvE} ({fmtPct1 kvE baseE}, incremental-only) = {totSaved} ({fmtPct1 totSaved baseE} total)"
   IO.println ""
   IO.println "  (b) Long-Horizon Turn 65 Ablation (past=64 -> 1 LSM root, c=128, q=128):"
   IO.println ("  " ++ padR 16 "Model" ++ padL 12 "M3b KV(MB)" ++ padL 13 "M3.2b KV(MB)" ++
@@ -423,22 +431,23 @@ def printFormalAblationTable : IO Unit := do
 
 def printFiveRegimeScoreboard : IO Unit := do
   IO.println "================================================================================"
-  IO.println "10. APPLES-TO-APPLES 5-REGIME SCOREBOARD (One-Shot vs. M3.2b vs. M4.6 vs. Naive)"
+  IO.println "10. APPLES-TO-APPLES 5-REGIME SCOREBOARD (One-Shot vs. M3.2b vs. M4.6 vs. M4.7b vs. Naive)"
   IO.println "    Strict Every-Turn (Zero Policy Relaxation), N=10, c=128, q=128"
   IO.println "================================================================================"
-  IO.println ("  " ++ padR 28 "Regime" ++ padL 11 "OneShot(s)" ++ padL 10 "M3.2b(s)" ++
-    padL 10 "M4.6(s)" ++ padL 10 "Naive(s)" ++ padL 12 "M4.6/OneSh" ++
-    padL 12 "Naive/M4.6" ++ padL 13 "Proof(MB)" ++ padL 12 "Barriers")
+  IO.println ("  " ++ padR 28 "Regime" ++ padL 10 "OneSh(s)" ++ padL 9 "M3.2b(s)" ++
+    padL 9 "M4.6(s)" ++ padL 9 "M4.7b(s)" ++ padL 10 "Naive(s)" ++ padL 12 "M4.7b/OneSh" ++
+    padL 12 "Naive/M4.7b" ++ padL 9 "Saved%" ++ padL 13 "Proof(MB)")
   for row in evalFiveRegimeScoreboard 10 128 128 do
     IO.println ("  " ++ padR 28 row.regimeLabel ++
-      padL 11 (fmtUsAsSec row.oneShotWallUs) ++
-      padL 10 (fmtUsAsSec row.m32WallUs) ++
-      padL 10 (fmtUsAsSec row.m46WallUs) ++
+      padL 10 (fmtUsAsSec row.oneShotWallUs) ++
+      padL 9 (fmtUsAsSec row.m32WallUs) ++
+      padL 9 (fmtUsAsSec row.m46WallUs) ++
+      padL 9 (fmtUsAsSec row.m47bWallUs) ++
       padL 10 (fmtUsAsSec row.naiveWallUs) ++
-      padL 12 (fmtRatio row.m46WallUs row.oneShotWallUs) ++
-      padL 12 (fmtRatio row.naiveWallUs row.m46WallUs) ++
-      padL 13 s!"{fmtBytesAsMB row.m32TurnProofBytes}->{fmtBytesAsMB row.m46TurnProofBytes}" ++
-      padL 12 s!"{row.m32Barriers}->{row.m46Barriers}")
+      padL 12 (fmtRatio row.m47bWallUs row.oneShotWallUs) ++
+      padL 12 (fmtRatio row.naiveWallUs row.m47bWallUs) ++
+      padL 9 (fmtPct1 row.traceElemsSaved row.traceElemsBase) ++
+      padL 13 s!"{fmtBytesAsMB row.m32TurnProofBytes}->{fmtBytesAsMB row.m47bTurnProofBytes}")
   IO.println ""
 
 def printLongHorizonReblindTable : IO Unit := do
