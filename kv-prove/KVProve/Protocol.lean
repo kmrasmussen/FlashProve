@@ -70,6 +70,61 @@ def WeightOpenMode.opensAtTurn (m : WeightOpenMode) (turnIndex : Nat) : Bool :=
     let kEff := max 1 k
     (turnIndex + 1) % kEff == 0
 
+/-! ## Modular ZK-Domain Prover Configuration Hooks (Milestone 3.05+)
+
+Every mode below governs **strictly ZK-domain** commitment, batching, or opening choices with
+zero change to `IntegerModel.Model` inference. Milestone 3.05 locks the Milestone 3b baseline
+variants; Milestones 3.1a/b and 3.2 will plug in new variants without rewriting the baseline. -/
+
+/-- How past committed KV blocks are organized across turns (ZK-domain only).
+    - `uncompacted`: Milestone 3b baseline — every past turn retains its own Merkle root (`O(t)`
+      active roots and `O(t)` Merkle paths per queried column).
+    - Future (Milestone 3.1a): `lsmBinary` (binary LSM-tree compaction, `≤ ⌊log2 t⌋ + 1` roots). -/
+inductive KVCompactionMode where
+  | uncompacted
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Field representation of KV-block Merkle leaves (ZK-domain only).
+    - `extE24`: Milestone 3b baseline — 24-byte cubic extension `OnBytes.E` elements per entry.
+    - Future (Milestone 3.1a): `baseF8` (8-byte Goldilocks base field `OnBytes.F`, 3× smaller). -/
+inductive KVLeafEncoding where
+  | extE24
+  deriving Repr, DecidableEq, Inhabited
+
+/-- How per-layer linear projections (`Wq/Wk/Wv/Wo/W_gate/W_up/W_down`) are proved via Sumcheck
+    (ZK-domain only).
+    - `separate7`: Milestone 3b baseline — 7 separate `BatchMatMulProof`s per layer.
+    - Future (Milestone 3.1a): `rlcFused4` (RLC-fused `Wq/Wk/Wv` and `W_gate/W_up`, 4 per layer). -/
+inductive MatMulBatchMode where
+  | separate7
+  deriving Repr, DecidableEq, Inhabited
+
+/-- How multiple column openings in a Merkle tree are serialized and verified (ZK-domain only).
+    - `individual`: Milestone 3b baseline — one independent `MerklePath` per queried column.
+    - Future (Milestone 3.1a): `multiproof` (deduplicated shared internal sibling hashes). -/
+inductive MerkleOpenMode where
+  | individual
+  deriving Repr, DecidableEq, Inhabited
+
+/-- How intermediate layer activations are transmitted or committed in `TurnProof` (ZK-domain only).
+    - `explicitInProof`: Milestone 3b baseline — intermediate matrices included in `TurnProof`.
+    - Future (Milestone 3.2): `traceCommitted` (single per-turn blinded Trace PCS root `C_trace^(t)`). -/
+inductive ActivationMode where
+  | explicitInProof
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Modular ZK-domain prover/verifier configuration bundle (zero change to `IntegerModel.Model`). -/
+structure ProverConfig where
+  kvCompaction : KVCompactionMode := .uncompacted
+  kvLeafEncoding : KVLeafEncoding := .extE24
+  matmulBatch : MatMulBatchMode := .separate7
+  merkleOpen : MerkleOpenMode := .individual
+  activationMode : ActivationMode := .explicitInProof
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Locked Milestone 3b baseline configuration. -/
+def ProverConfig.m3bBaseline : ProverConfig := {}
+
 /-- Tracks both FlashProve's Leaf-Table query budget (`batches-per-leaf-table = 688,127` in
     `docs/figures.tsv`) and per-KV-block blinding/salting parameters for multi-turn weight hiding. -/
 structure BlindingBudget where

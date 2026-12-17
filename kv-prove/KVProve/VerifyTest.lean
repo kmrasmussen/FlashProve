@@ -29,6 +29,10 @@ open KVProve
 #print axioms KVProve.logup_complete
 #print axioms KVProve.sumcheck_complete
 #print axioms KVProve.merkle_verifyPath_complete
+#print axioms KVProve.m3bBaseline_activePastKVBlocks_eq_pastBlocks
+#print axioms KVProve.m3bBaseline_merkleHashes_mono_in_pastBlocks
+#print axioms KVProve.m3bBaseline_pastKVOpeningBytes_mono_in_pastBlocks
+#print axioms KVProve.prodUncompacted_kvOpeningBytes_mono_in_t
 
 namespace KVProveVerifyTest
 
@@ -210,9 +214,24 @@ def runVerifyTests : IO UInt32 := do
       totalHashesA := totalHashesA + ctrs.merkleHashes
       totalLogupsA := totalLogupsA + ctrs.logupEntries
       totalBytesA := totalBytesA + ctrs.proofBytes
+      let activeSizes := measureActiveTableSizes proof
+      let pred := m3bBaselineTurnCost s stA.kvBlocks.size turn.tokens.size
+        tables.exponential.size 4 16 activeSizes ProverConfig.m3bBaseline
+      let lockActiveOk := ctrs.activePastKVBlocks == pred.activePastKVBlocks
+      let lockKVRowsOk := ctrs.kvRowsCommitted == pred.kvRowsCommitted
+      let lockRoundsOk := ctrs.sumcheckRounds == pred.sumcheckRounds
+      let lockHashesOk := ctrs.merkleHashes == pred.merkleHashes
+      let lockLogupsOk := ctrs.logupEntries == pred.logupEntries
+      let lockBytesOk  := ctrs.proofBytes == pred.proofBytes
+      let allLockOk := lockActiveOk && lockKVRowsOk && lockRoundsOk &&
+        lockHashesOk && lockLogupsOk && lockBytesOk
       IO.println s!"  Turn {t + 1} (chunk={turn.tokens.size}, past={stA.totalTokens}, pastBlks={stA.kvBlocks.size}): accept={ok}, prove={pMs}ms, verify={vMs}ms"
-      IO.println s!"    counters: scRounds={ctrs.sumcheckRounds}, merkleHashes={ctrs.merkleHashes}, logupEntries={ctrs.logupEntries}, kvRows={ctrs.kvRowsCommitted}, proofBytes={ctrs.proofBytes}"
+      IO.println s!"    counters: activePast={ctrs.activePastKVBlocks}, kvRows={ctrs.kvRowsCommitted}, scRounds={ctrs.sumcheckRounds}, merkleHashes={ctrs.merkleHashes}, logupEntries={ctrs.logupEntries}, proofBytes={ctrs.proofBytes}"
+      IO.println s!"    baseline: activePast={pred.activePastKVBlocks}, kvRows={pred.kvRowsCommitted}, scRounds={pred.sumcheckRounds} (det={pred.deterministicSumcheckRounds}+act={pred.activeTableSumcheckRounds}), merkleHashes={pred.merkleHashes} (pastKV={pred.pastKVOpeningHashes}), logupEntries={pred.logupEntries}, proofBytes={pred.proofBytes} (det={pred.deterministicProofBytes}+act={pred.activeTableProofBytes}, pastKV={pred.pastKVOpeningBytes}) | EXACT_LOCK={if allLockOk then "PASS" else "FAIL"}"
       IO.println s!"    state   : kvRoot={digestShortHex proof.newKVCommit.merkleRoot}.., seal={digestShortHex stNext.transcriptSeal}.."
+      if !allLockOk then
+        IO.println s!"  FAIL: Milestone 3.05 baseline lock-in mismatch on Turn {t + 1}: active={lockActiveOk}, kvRows={lockKVRowsOk}, rounds={lockRoundsOk}, hashes={lockHashesOk}, logups={lockLogupsOk}, bytes={lockBytesOk}"
+        return 1
       psA := psNext
       stA := stNext
 

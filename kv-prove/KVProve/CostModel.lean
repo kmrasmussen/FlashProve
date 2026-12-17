@@ -59,6 +59,8 @@ structure TurnSchedule where
   kvOpenMode : KVOpeningMode := .folded
   weightOpenMode : WeightOpenMode := .everyTurn
   budget : BlindingBudget := BlindingBudget.flashProveDefault
+  /-- Modular ZK-domain prover/verifier configuration (locked to Milestone 3b baseline by default). -/
+  proverConfig : ProverConfig := ProverConfig.m3bBaseline
   deriving Repr, DecidableEq
 
 /-- Hardware and model-residency profile (80 GB H100 VRAM-resident vs. 232 GB PCIe-streamed). -/
@@ -336,10 +338,50 @@ def incrementalTurnProofShape (s : Settings) (c t : Nat)
     sharedChainBytes := if opensW then sharedChainBytes s else 2048
     secondChainBytes := secondChainBytes s }
 
-/-- Turn-independent upper bound on per-turn proof size under `KVOpeningMode.folded`. -/
+/-- Turn-independent upper bound on per-turn proof size under `KVOpeningMode.folded`
+    (idealized RS-folding bound without uncompacted per-root Merkle authentication paths). -/
 def foldedProofSizeBound (s : Settings) (c : Nat) : Nat :=
   headerBytes + firstChainBytes s c + kvCommitHeaderBytes + singleKVOpenBytes s +
     s.layers * log2Ceil (max 1 s.positions) * 64 + sharedChainBytes s + secondChainBytes s
+
+/-- Active past KV Merkle roots before Turn `t` under `compaction`.
+    Under `.uncompacted` (Milestone 3b baseline), every past block retains its own root (`O(t)`). -/
+def activePastKVBlocks (pastBlocks : Nat) (compaction : KVCompactionMode) : Nat :=
+  match compaction with
+  | .uncompacted => pastBlocks
+
+/-- Bytes per KV leaf element under `enc` (`24` bytes for cubic extension `OnBytes.E`). -/
+def kvLeafElemBytes (enc : KVLeafEncoding) : Nat :=
+  match enc with
+  | .extE24 => 24
+
+/-- Number of MatMul Sumcheck proofs per transformer layer under `batchMode`. -/
+def matmulsPerLayer (batchMode : MatMulBatchMode) : Nat :=
+  match batchMode with
+  | .separate7 => 7
+
+/-- Per-past-root Merkle authentication path bytes across all layers in a folded KV opening
+    when each past block retains its own uncompacted Merkle root (closing the discrepancy
+    between `KVCommit.lean` and the idealized RS-only `singleKVOpenBytes`).
+    With `numQueries` queried columns and tree depth `d = max 1 (log2Ceil s.keyValueWidth)`:
+    `s.layers * numQueries * (32 * d + 32)` bytes per active past root. -/
+def prodKVRootMerklePathBytes (s : Settings) (numQueries : Nat := 16) : Nat :=
+  let depth := max 1 (log2Ceil s.keyValueWidth)
+  s.layers * numQueries * (32 * depth + 32)
+
+/-- Production `TurnProofShape` parameterized by `cfg : ProverConfig`, honestly exposing the
+    `O(t)` past-KV Merkle-path term `activePastKVBlocks * prodKVRootMerklePathBytes` under
+    `KVCompactionMode.uncompacted` even when RS row folding (`KVOpeningMode.folded`) is enabled. -/
+def incrementalTurnProofShapeCfg (s : Settings) (c t : Nat)
+    (layout : KVLayout) (kvOpen : KVOpeningMode) (wMode : WeightOpenMode)
+    (cfg : ProverConfig := ProverConfig.m3bBaseline) (numQueries : Nat := 16) : TurnProofShape :=
+  let base := incrementalTurnProofShape s c t layout kvOpen wMode
+  let pastBlks := pastBlockCountAt t c layout
+  let activeRoots := activePastKVBlocks pastBlks cfg.kvCompaction
+  let extraMerkleB := match kvOpen with
+    | .folded => activeRoots * prodKVRootMerklePathBytes s numQueries
+    | .perBlock => 0
+  { base with kvOpeningBytes := base.kvOpeningBytes + extraMerkleB }
 
 /-- Total proof bytes summed across all `N` turns `t = 0 .. N - 1` under Incremental KV-Cache. -/
 def incrementalTotalProofBytes (s : Settings) (sched : TurnSchedule) : Nat :=
@@ -636,5 +678,399 @@ theorem kv_fraction_bound_standard (s : Settings)
     omega
   rw [hEq]
   exact hMul
+
+/-! ## 9. Exact Milestone 3b Concrete `TurnProof` Algebraic Cost Model (Milestone 3.05 Lock-In)
+
+This section models **exact algebraic counts** for the concrete Milestone 3b `TurnProof` format
+(`Verifier.lean`'s `measureTurnProof`), kept strictly separate from Section 7's H100 wall-clock
+projections calibrated to `docs/figures.tsv`.
+
+Every structural counter (`activePastKVBlocks`, `kvRowsCommitted`, `merkleHashes`, `logupEntries`,
+`pastKVOpeningHashes`, `pastKVOpeningBytes`, `deterministicSumcheckRounds`, `deterministicProofBytes`)
+is 100% deterministic from `(s, pastBlocks, chunkLen, exTableLen, blindingRows, numQueries, cfg)`.
+The only data-dependent terms are the `4 * L + 1` `ActiveTableLogUpProof` table sizes (`attnNorm.clamp`,
+`qkvClamp`, `ffnNorm.clamp`, `silu` per layer, plus `finalNorm.clamp`), which are parameterized
+explicitly via `activeTableSizes` so there is zero approximation or fudging. -/
+
+/-- Exact algebraic counter breakdown for one concrete Milestone 3b `TurnProof`. -/
+structure ConcreteTurnCost where
+  activePastKVBlocks : Nat
+  kvRowsCommitted : Nat
+  deterministicSumcheckRounds : Nat
+  activeTableSumcheckRounds : Nat
+  sumcheckRounds : Nat
+  merkleHashes : Nat
+  pastKVOpeningHashes : Nat
+  logupEntries : Nat
+  deterministicProofBytes : Nat
+  activeTableProofBytes : Nat
+  proofBytes : Nat
+  pastKVOpeningBytes : Nat
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Exact byte size of a `MerklePath` at tree depth `depth` (`8 + 32 * depth`). -/
+def concreteMerklePathBytes (depth : Nat) : Nat :=
+  8 + 32 * depth
+
+/-- Exact BLAKE2b hashes verified in a `MerklePath` at tree depth `depth` (`1 + depth`). -/
+def concreteMerklePathHashes (depth : Nat) : Nat :=
+  1 + depth
+
+/-- Exact number of queried columns (`deriveQueryColumns` opens all columns when `paddedCols ≤ numQueries`). -/
+def concreteQueryCount (paddedCols numQueries : Nat) : Nat :=
+  min paddedCols numQueries
+
+/-- Exact Merkle hashes in one `WeightRowOpeningProof` for a `rows × cols` matrix under `topDepth`. -/
+def concreteWeightRowOpenHashes (topDepth cols numQueries : Nat) : Nat :=
+  let colDepth := log2Ceil cols
+  let q := concreteQueryCount (2 ^ colDepth) numQueries
+  concreteMerklePathHashes topDepth + q * concreteMerklePathHashes colDepth
+
+/-- Exact bytes in one `WeightRowOpeningProof` for a `rows × cols` matrix under `topDepth`. -/
+def concreteWeightRowOpenBytes (topDepth rows cols numQueries : Nat) : Nat :=
+  let paddedRows := 2 ^ log2Ceil rows
+  let colDepth := log2Ceil cols
+  let q := concreteQueryCount (2 ^ colDepth) numQueries
+  32 + 32 + concreteMerklePathBytes topDepth +
+    q * (8 + 24 * paddedRows + 32 + concreteMerklePathBytes colDepth)
+
+/-- Exact Merkle hashes in one `WeightOpeningProof` for a `rows × cols` matrix under `topDepth`. -/
+def concreteWeightOpenHashes (topDepth cols numQueries : Nat) : Nat :=
+  let colDepth := log2Ceil cols
+  let q := concreteQueryCount (2 ^ colDepth) numQueries
+  concreteMerklePathHashes topDepth + q * concreteMerklePathHashes colDepth
+
+/-- Exact bytes in one `WeightOpeningProof` for a `rows × cols` matrix under `topDepth`. -/
+def concreteWeightOpenBytes (topDepth rows cols numQueries : Nat) : Nat :=
+  let paddedRows := 2 ^ log2Ceil rows
+  let colDepth := log2Ceil cols
+  let paddedCols := 2 ^ colDepth
+  let q := concreteQueryCount paddedCols numQueries
+  24 + 32 + concreteMerklePathBytes topDepth + 24 * paddedCols +
+    q * (8 + 24 * paddedRows + 32 + concreteMerklePathBytes colDepth)
+
+/-- Exact Sumcheck rounds in one `BatchMatMulProof` for a `rows × cols` matrix. -/
+def concreteBatchMatMulRounds (rows : Nat) : Nat :=
+  log2Ceil rows
+
+/-- Exact bytes in one `BatchMatMulProof` for a `rows × cols` matrix under `topDepth`. -/
+def concreteBatchMatMulBytes (topDepth rows cols numQueries : Nat) : Nat :=
+  24 + 72 * concreteBatchMatMulRounds rows + 24 +
+    concreteWeightOpenBytes topDepth rows cols numQueries
+
+/-- Exact Merkle hashes in one `FoldedKVOpeningProof` across `numBlocks` blocks of width `kvWidth`. -/
+def concreteFoldedKVOpenHashes (kvWidth numBlocks numQueries : Nat) : Nat :=
+  if numBlocks == 0 then 0
+  else
+    let kvDepth := log2Ceil kvWidth
+    let q := concreteQueryCount (2 ^ kvDepth) numQueries
+    q * numBlocks * concreteMerklePathHashes kvDepth
+
+/-- Exact bytes in one `FoldedKVOpeningProof` across `numBlocks` blocks of width `kvWidth`
+    whose committed row counts sum to `sumBlkRows`. -/
+def concreteFoldedKVOpenBytes (kvWidth numBlocks sumBlkRows numQueries : Nat)
+    (leafEnc : KVLeafEncoding := .extE24) : Nat :=
+  if numBlocks == 0 then 0
+  else
+    let kvDepth := log2Ceil kvWidth
+    let paddedW := 2 ^ kvDepth
+    let q := concreteQueryCount paddedW numQueries
+    let elemB := kvLeafElemBytes leafEnc
+    8 * numBlocks + 24 * numBlocks + 24 * paddedW +
+      q * (8 + elemB * sumBlkRows + 32 * numBlocks + numBlocks * concreteMerklePathBytes kvDepth)
+
+/-- Exact Sumcheck rounds in a `Fits16LogUpProof` over `nVals` integers (`2 * nVals` byte limbs,
+    table size `256` with `log2Ceil 256 = 8`). -/
+def concreteFits16Rounds (nVals : Nat) : Nat :=
+  log2Ceil (2 * nVals) + 8
+
+/-- Exact bytes in a `Fits16LogUpProof` over `nVals` integers. -/
+def concreteFits16Bytes (nVals : Nat) : Nat :=
+  16 * nVals + 4 * 256 + 24 + 72 * concreteFits16Rounds nVals
+
+/-- Deterministic Sumcheck rounds in an `RMSNormProof` for `m` rows of width `d`
+    (excludes the data-dependent RHS Sumcheck rounds `log2Ceil clampActiveTable.size`). -/
+def concreteRMSNormDetRounds (m d : Nat) : Nat :=
+  m * log2Ceil d + concreteFits16Rounds (m * d) + log2Ceil (m * d)
+
+/-- Deterministic bytes in an `RMSNormProof` for `m` rows of width `d`
+    (excludes the data-dependent `20 * a + 72 * log2Ceil a` bytes of `clampProof.activeTable`). -/
+def concreteRMSNormDetBytes (m d : Nat) : Nat :=
+  24 * m + 72 * (m * log2Ceil d) + concreteFits16Bytes (m * d) +
+    24 + 72 * log2Ceil (m * d)
+
+/-- Exact LogUp lookup entries in an `RMSNormProof` for `m` rows of width `d`
+    (`2 * m * d` byte-limb lookups + `m * d` clamp lookups = `3 * m * d`). -/
+def concreteRMSNormLogupEntries (m d : Nat) : Nat :=
+  2 * (m * d) + m * d
+
+/-- Exact Sumcheck rounds contributed by data-dependent `ActiveTableLogUpProof` active tables. -/
+def concreteActiveTableRounds (activeTableSizes : Array Nat) : Nat :=
+  activeTableSizes.foldl (fun acc a => acc + log2Ceil a) 0
+
+/-- Exact proof bytes contributed by data-dependent `ActiveTableLogUpProof` active tables
+    (`16 * a` table pairs + `4 * a` multiplicities + `72 * log2Ceil a` RHS Sumcheck rounds). -/
+def concreteActiveTableBytes (activeTableSizes : Array Nat) : Nat :=
+  activeTableSizes.foldl (fun acc a => acc + 20 * a + 72 * log2Ceil a) 0
+
+/-- Exact algebraic counter prediction for one Milestone 3b `TurnProof` on a dense GQA model `s`
+    with `pastBlocks` uniform past chunks of `chunkLen` tokens (`pastLen = pastBlocks * chunkLen`).
+    When `activeTableSizes` is supplied (e.g. `Verifier.measureActiveTableSizes proof`), every
+    counter (`activePastKVBlocks`, `kvRowsCommitted`, `sumcheckRounds`, `merkleHashes`,
+    `logupEntries`, `proofBytes`) matches `Verifier.measureTurnProof proof` with exact equality. -/
+def m3bBaselineTurnCost (s : Settings) (pastBlocks chunkLen : Nat)
+    (exTableLen : Nat := 13) (blindingRows : Nat := 4) (numQueries : Nat := 16)
+    (activeTableSizes : Array Nat := #[])
+    (cfg : ProverConfig := ProverConfig.m3bBaseline) : ConcreteTurnCost :=
+  let L := s.layers
+  let d := s.width
+  let dq := s.queryWidth
+  let dkv := s.keyValueWidth
+  let H := s.queryHeads
+  let h := s.hidden
+  let V := s.vocabulary
+  let m := chunkLen
+  let activePast := activePastKVBlocks pastBlocks cfg.kvCompaction
+  let pastLen := pastBlocks * m
+  let maxTokInBlock := if activePast == 0 then 0 else m
+  let kvRows := L * 2 * m + blindingRows
+  let sumPastBlkRows := activePast * kvRows
+  let topDepth := log2Ceil (2 + 7 * L)
+  -- 1. Embedding row openings (`m` rows of `V × d`)
+  let embHashes := m * concreteWeightRowOpenHashes topDepth d numQueries
+  let embBytes := m * concreteWeightRowOpenBytes topDepth V d numQueries
+  -- 2. Per-layer deterministic costs (multiplied by `L`)
+  let qkvElems := m * (dq + 2 * dkv)
+  let ffnF16Vals := 2 * m * h
+  let siluLookups := m * h
+  let exLookups := H * (m * pastLen + triSum m)
+  let exTableSz := exTableLen + 1
+  let exRounds := log2Ceil exLookups + log2Ceil exTableSz
+  let exBytes := 4 * exTableSz + 24 + 72 * exRounds
+  let kvDepth := log2Ceil dkv
+  -- Cross-turn attention score + value-row proofs (0 when `activePast == 0`)
+  let crossScoreCount := if activePast == 0 then 0 else m * H * maxTokInBlock
+  let crossValCount := if activePast == 0 then 0 else maxTokInBlock
+  let oneKVOpenHashes := concreteFoldedKVOpenHashes dkv activePast numQueries
+  let oneKVOpenBytes := concreteFoldedKVOpenBytes dkv activePast sumPastBlkRows numQueries cfg.kvLeafEncoding
+  let layerPastKVHashes := (crossScoreCount + crossValCount) * oneKVOpenHashes
+  let layerPastKVBytes :=
+    crossScoreCount * (24 * activePast + 72 * kvDepth + oneKVOpenBytes) +
+    crossValCount * oneKVOpenBytes
+  let layerCrossScoreRounds := crossScoreCount * kvDepth
+  -- 7 per-layer MatMuls (`Wq, Wk, Wv, Wo, W_gate, W_up, W_down`)
+  let layerMatMulRounds :=
+    concreteBatchMatMulRounds d + concreteBatchMatMulRounds d + concreteBatchMatMulRounds d +
+    concreteBatchMatMulRounds dq + concreteBatchMatMulRounds d + concreteBatchMatMulRounds d +
+    concreteBatchMatMulRounds h
+  let layerMatMulHashes :=
+    concreteWeightOpenHashes topDepth dq numQueries +
+    concreteWeightOpenHashes topDepth dkv numQueries +
+    concreteWeightOpenHashes topDepth dkv numQueries +
+    concreteWeightOpenHashes topDepth d numQueries +
+    concreteWeightOpenHashes topDepth h numQueries +
+    concreteWeightOpenHashes topDepth h numQueries +
+    concreteWeightOpenHashes topDepth d numQueries
+  let layerMatMulBytes :=
+    concreteBatchMatMulBytes topDepth d dq numQueries +
+    concreteBatchMatMulBytes topDepth d dkv numQueries +
+    concreteBatchMatMulBytes topDepth d dkv numQueries +
+    concreteBatchMatMulBytes topDepth dq d numQueries +
+    concreteBatchMatMulBytes topDepth d h numQueries +
+    concreteBatchMatMulBytes topDepth d h numQueries +
+    concreteBatchMatMulBytes topDepth h d numQueries
+  let layerDetRounds :=
+    concreteRMSNormDetRounds m d +
+    layerMatMulRounds +
+    concreteFits16Rounds qkvElems + log2Ceil qkvElems +
+    layerCrossScoreRounds +
+    exRounds +
+    concreteRMSNormDetRounds m d +
+    concreteFits16Rounds ffnF16Vals + log2Ceil siluLookups
+  let layerHashes := layerMatMulHashes + layerPastKVHashes
+  let layerLogups :=
+    concreteRMSNormLogupEntries m d +
+    2 * qkvElems + qkvElems +
+    exLookups +
+    concreteRMSNormLogupEntries m d +
+    2 * ffnF16Vals + siluLookups
+  let layerDetBytes :=
+    concreteRMSNormDetBytes m d +
+    layerMatMulBytes +
+    concreteFits16Bytes qkvElems + (24 + 72 * log2Ceil qkvElems) +
+    layerPastKVBytes +
+    exBytes +
+    concreteRMSNormDetBytes m d +
+    concreteFits16Bytes ffnF16Vals + (24 + 72 * log2Ceil siluLookups)
+  -- 3. New KV commitment binding (`L * 2 * m` 1-block folded openings)
+  let realKVRows := L * 2 * m
+  let bindHashes := realKVRows * concreteFoldedKVOpenHashes dkv 1 numQueries
+  let bindBytes :=
+    realKVRows * concreteFoldedKVOpenBytes dkv 1 kvRows numQueries cfg.kvLeafEncoding
+  -- 4. Final RMSNorm + `W_head` MatMul (`d × V`) + 120-byte header
+  let headDetRounds := concreteRMSNormDetRounds m d + concreteBatchMatMulRounds d
+  let headHashes := concreteWeightOpenHashes topDepth V numQueries
+  let headLogups := concreteRMSNormLogupEntries m d
+  let headDetBytes := concreteRMSNormDetBytes m d + concreteBatchMatMulBytes topDepth d V numQueries
+  let turnHeaderBytes := 32 + 32 + 32 + 24
+  -- 5. Combine deterministic structural terms + data-dependent active-table terms
+  let detRounds := L * layerDetRounds + headDetRounds
+  let actRounds := concreteActiveTableRounds activeTableSizes
+  let detBytes := turnHeaderBytes + embBytes + L * layerDetBytes + bindBytes + headDetBytes
+  let actBytes := concreteActiveTableBytes activeTableSizes
+  { activePastKVBlocks := activePast
+    kvRowsCommitted := kvRows
+    deterministicSumcheckRounds := detRounds
+    activeTableSumcheckRounds := actRounds
+    sumcheckRounds := detRounds + actRounds
+    merkleHashes := embHashes + L * layerHashes + bindHashes + headHashes
+    pastKVOpeningHashes := L * layerPastKVHashes
+    logupEntries := L * layerLogups + headLogups
+    deterministicProofBytes := detBytes
+    activeTableProofBytes := actBytes
+    proofBytes := detBytes + actBytes
+    pastKVOpeningBytes := L * layerPastKVBytes }
+
+/-! ## 10. Milestone 3.05 Baseline Lock-In Theorems (Zero `sorry`, Standard Axioms Only) -/
+
+/-- Under the locked Milestone 3b baseline (`.uncompacted`), `activePastKVBlocks` equals
+    `pastBlocks` (`O(t)` active past roots). -/
+theorem m3bBaseline_activePastKVBlocks_eq_pastBlocks
+    (s : Settings) (pastBlocks chunkLen exTableLen blindingRows numQueries : Nat)
+    (activeTableSizes : Array Nat) :
+    (m3bBaselineTurnCost s pastBlocks chunkLen exTableLen blindingRows numQueries
+      activeTableSizes ProverConfig.m3bBaseline).activePastKVBlocks = pastBlocks := by
+  rfl
+
+/-- Under the locked Milestone 3b baseline, `kvRowsCommitted` equals `L * 2 * chunkLen + blindingRows`. -/
+theorem m3bBaseline_kvRowsCommitted_eq
+    (s : Settings) (pastBlocks chunkLen exTableLen blindingRows numQueries : Nat)
+    (activeTableSizes : Array Nat) :
+    (m3bBaselineTurnCost s pastBlocks chunkLen exTableLen blindingRows numQueries
+      activeTableSizes ProverConfig.m3bBaseline).kvRowsCommitted =
+      s.layers * 2 * chunkLen + blindingRows := by
+  rfl
+
+/-- Under the locked Milestone 3b baseline (`.uncompacted`), `merkleHashes` is monotonically
+    non-decreasing in `pastBlocks` (reflecting the `O(t)` linear growth in past-KV Merkle paths). -/
+theorem m3bBaseline_merkleHashes_mono_in_pastBlocks
+    (s : Settings) (p1 p2 chunkLen exTableLen blindingRows numQueries : Nat)
+    (activeTableSizes : Array Nat) (hLe : p1 ≤ p2) :
+    (m3bBaselineTurnCost s p1 chunkLen exTableLen blindingRows numQueries
+      activeTableSizes ProverConfig.m3bBaseline).merkleHashes ≤
+    (m3bBaselineTurnCost s p2 chunkLen exTableLen blindingRows numQueries
+      activeTableSizes ProverConfig.m3bBaseline).merkleHashes := by
+  unfold m3bBaselineTurnCost activePastKVBlocks concreteFoldedKVOpenHashes
+  dsimp only [ProverConfig.m3bBaseline]
+  have hPast :
+      ((if (p1 == 0) = true then 0 else chunkLen * s.queryHeads * (if (p1 == 0) = true then 0 else chunkLen)) +
+       (if (p1 == 0) = true then 0 else (if (p1 == 0) = true then 0 else chunkLen))) *
+      (if (p1 == 0) = true then 0 else
+        concreteQueryCount (2 ^ log2Ceil s.keyValueWidth) numQueries * p1 *
+          concreteMerklePathHashes (log2Ceil s.keyValueWidth)) ≤
+      ((if (p2 == 0) = true then 0 else chunkLen * s.queryHeads * (if (p2 == 0) = true then 0 else chunkLen)) +
+       (if (p2 == 0) = true then 0 else (if (p2 == 0) = true then 0 else chunkLen))) *
+      (if (p2 == 0) = true then 0 else
+        concreteQueryCount (2 ^ log2Ceil s.keyValueWidth) numQueries * p2 *
+          concreteMerklePathHashes (log2Ceil s.keyValueWidth)) := by
+    cases p1 with
+    | zero => simp
+    | succ k1 =>
+      cases p2 with
+      | zero => omega
+      | succ k2 =>
+        simp only [Nat.succ_ne_zero, beq_iff_eq, ↓reduceIte]
+        apply Nat.mul_le_mul_left
+        apply Nat.mul_le_mul_right
+        exact Nat.mul_le_mul_left _ hLe
+  have hLayer := Nat.add_le_add_left hPast
+    (concreteWeightOpenHashes (log2Ceil (2 + 7 * s.layers)) s.queryWidth numQueries +
+     concreteWeightOpenHashes (log2Ceil (2 + 7 * s.layers)) s.keyValueWidth numQueries +
+     concreteWeightOpenHashes (log2Ceil (2 + 7 * s.layers)) s.keyValueWidth numQueries +
+     concreteWeightOpenHashes (log2Ceil (2 + 7 * s.layers)) s.width numQueries +
+     concreteWeightOpenHashes (log2Ceil (2 + 7 * s.layers)) s.hidden numQueries +
+     concreteWeightOpenHashes (log2Ceil (2 + 7 * s.layers)) s.hidden numQueries +
+     concreteWeightOpenHashes (log2Ceil (2 + 7 * s.layers)) s.width numQueries)
+  have hMulL := Nat.mul_le_mul_left s.layers hLayer
+  omega
+
+/-- Under the locked Milestone 3b baseline (`.uncompacted`), `pastKVOpeningBytes` grows
+    monotonically in `pastBlocks`. -/
+theorem m3bBaseline_pastKVOpeningBytes_mono_in_pastBlocks
+    (s : Settings) (p1 p2 chunkLen exTableLen blindingRows numQueries : Nat)
+    (activeTableSizes : Array Nat) (hLe : p1 ≤ p2) :
+    (m3bBaselineTurnCost s p1 chunkLen exTableLen blindingRows numQueries
+      activeTableSizes ProverConfig.m3bBaseline).pastKVOpeningBytes ≤
+    (m3bBaselineTurnCost s p2 chunkLen exTableLen blindingRows numQueries
+      activeTableSizes ProverConfig.m3bBaseline).pastKVOpeningBytes := by
+  unfold m3bBaselineTurnCost activePastKVBlocks concreteFoldedKVOpenBytes kvLeafElemBytes
+  dsimp only [ProverConfig.m3bBaseline]
+  apply Nat.mul_le_mul_left
+  cases p1 with
+  | zero => simp
+  | succ k1 =>
+    cases p2 with
+    | zero => omega
+    | succ k2 =>
+      simp only [Nat.succ_ne_zero, beq_iff_eq, ↓reduceIte]
+      have hBlk :
+          8 * (k1 + 1) + 24 * (k1 + 1) + 24 * 2 ^ log2Ceil s.keyValueWidth +
+            concreteQueryCount (2 ^ log2Ceil s.keyValueWidth) numQueries *
+              (8 + 24 * ((k1 + 1) * (s.layers * 2 * chunkLen + blindingRows)) +
+                32 * (k1 + 1) + (k1 + 1) * concreteMerklePathBytes (log2Ceil s.keyValueWidth)) ≤
+          8 * (k2 + 1) + 24 * (k2 + 1) + 24 * 2 ^ log2Ceil s.keyValueWidth +
+            concreteQueryCount (2 ^ log2Ceil s.keyValueWidth) numQueries *
+              (8 + 24 * ((k2 + 1) * (s.layers * 2 * chunkLen + blindingRows)) +
+                32 * (k2 + 1) + (k2 + 1) * concreteMerklePathBytes (log2Ceil s.keyValueWidth)) := by
+        have hRows : (k1 + 1) * (s.layers * 2 * chunkLen + blindingRows) ≤
+            (k2 + 1) * (s.layers * 2 * chunkLen + blindingRows) := Nat.mul_le_mul_right _ hLe
+        have hPaths : (k1 + 1) * concreteMerklePathBytes (log2Ceil s.keyValueWidth) ≤
+            (k2 + 1) * concreteMerklePathBytes (log2Ceil s.keyValueWidth) := Nat.mul_le_mul_right _ hLe
+        have hInner :
+            8 + 24 * ((k1 + 1) * (s.layers * 2 * chunkLen + blindingRows)) +
+              32 * (k1 + 1) + (k1 + 1) * concreteMerklePathBytes (log2Ceil s.keyValueWidth) ≤
+            8 + 24 * ((k2 + 1) * (s.layers * 2 * chunkLen + blindingRows)) +
+              32 * (k2 + 1) + (k2 + 1) * concreteMerklePathBytes (log2Ceil s.keyValueWidth) := by
+          omega
+        have hQ := Nat.mul_le_mul_left (concreteQueryCount (2 ^ log2Ceil s.keyValueWidth) numQueries) hInner
+        omega
+      have hScore :
+          chunkLen * s.queryHeads * chunkLen *
+            (24 * (k1 + 1) + 72 * log2Ceil s.keyValueWidth +
+              (8 * (k1 + 1) + 24 * (k1 + 1) + 24 * 2 ^ log2Ceil s.keyValueWidth +
+                concreteQueryCount (2 ^ log2Ceil s.keyValueWidth) numQueries *
+                  (8 + 24 * ((k1 + 1) * (s.layers * 2 * chunkLen + blindingRows)) +
+                    32 * (k1 + 1) + (k1 + 1) * concreteMerklePathBytes (log2Ceil s.keyValueWidth)))) ≤
+          chunkLen * s.queryHeads * chunkLen *
+            (24 * (k2 + 1) + 72 * log2Ceil s.keyValueWidth +
+              (8 * (k2 + 1) + 24 * (k2 + 1) + 24 * 2 ^ log2Ceil s.keyValueWidth +
+                concreteQueryCount (2 ^ log2Ceil s.keyValueWidth) numQueries *
+                  (8 + 24 * ((k2 + 1) * (s.layers * 2 * chunkLen + blindingRows)) +
+                    32 * (k2 + 1) + (k2 + 1) * concreteMerklePathBytes (log2Ceil s.keyValueWidth)))) := by
+        apply Nat.mul_le_mul_left
+        omega
+      have hVal := Nat.mul_le_mul_left chunkLen hBlk
+      omega
+
+/-- In the production `CostModel`, exposing uncompacted per-root Merkle paths under
+    `ProverConfig.m3bBaseline` (`.uncompacted`) makes `kvOpeningBytes` monotonically
+    non-decreasing in turn index `t` (`O(t)` growth). -/
+theorem prodUncompacted_kvOpeningBytes_mono_in_t
+    (s : Settings) (c t1 t2 : Nat) (layout : KVLayout) (wMode : WeightOpenMode)
+    (numQueries : Nat) (hLe : t1 ≤ t2) :
+    (incrementalTurnProofShapeCfg s c t1 layout .folded wMode
+      ProverConfig.m3bBaseline numQueries).kvOpeningBytes ≤
+    (incrementalTurnProofShapeCfg s c t2 layout .folded wMode
+      ProverConfig.m3bBaseline numQueries).kvOpeningBytes := by
+  unfold incrementalTurnProofShapeCfg incrementalTurnProofShape activePastKVBlocks
+  dsimp only [ProverConfig.m3bBaseline]
+  have hPast : pastBlockCountAt t1 c layout ≤ pastBlockCountAt t2 c layout := by
+    cases layout with
+    | perTurn => exact hLe
+    | paged p =>
+      unfold pastBlockCountAt
+      exact Nat.mul_le_mul_right _ hLe
+  have hMul := Nat.mul_le_mul_right (prodKVRootMerklePathBytes s numQueries) hPast
+  omega
 
 end KVProve

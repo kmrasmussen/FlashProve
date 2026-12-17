@@ -30,8 +30,9 @@ open OnBytes
 /-! ## 1. Exact Proof Counters & Proof Bundle -/
 
 /-- Exact cryptographic work and proof-size counters emitted by `proveTurn` for direct
-    cross-checking against Milestone 2's analytical `CostModel`. -/
+    cross-checking against `CostModel.lean`. -/
 structure ExactCounters where
+  activePastKVBlocks : Nat
   sumcheckRounds : Nat
   merkleHashes : Nat
   logupEntries : Nat
@@ -208,11 +209,32 @@ def measureTurnProof (proof : TurnProof) : ExactCounters :=
   let headLogups := rmsNormLogupEntries proof.finalNorm
   let headBytes := rmsNormBytes proof.finalNorm + batchMatMulBytes proof.headProof
   let headerBytes := 32 + 32 + 32 + 24  -- roots, seal, metadata
-  { sumcheckRounds := lRounds + headRounds
+  let activePastBlks :=
+    match proof.layerProofs[0]? with
+    | none => 0
+    | some lp0 =>
+      match lp0.crossScoreProofs[0]? with
+      | none => 0
+      | some sp0 => sp0.kvOpening.rowIndices.size
+  { activePastKVBlocks := activePastBlks
+    sumcheckRounds := lRounds + headRounds
     merkleHashes := embHashes + lHashes + bindHashes + headHashes
     logupEntries := lLogups + headLogups
     kvRowsCommitted := proof.newKVCommit.committedRows
     proofBytes := headerBytes + embBytes + lBytes + bindBytes + headBytes }
+
+/-- Extract the exact `4 * L + 1` data-dependent `ActiveTableLogUpProof` table sizes from a
+    concrete `TurnProof` (`attnNorm.clamp`, `qkvClamp`, `ffnNorm.clamp`, `silu` per layer, plus
+    `finalNorm.clamp`) so `CostModel.m3bBaselineTurnCost` can separate deterministic structural
+    terms from data-dependent active-table terms with zero approximation. -/
+def measureActiveTableSizes (proof : TurnProof) : Array Nat :=
+  let layerSizes := proof.layerProofs.foldl (fun acc lp =>
+    acc
+      |>.push lp.attnNorm.clampProof.activeTable.size
+      |>.push lp.qkvClampProof.activeTable.size
+      |>.push lp.ffnNorm.clampProof.activeTable.size
+      |>.push lp.siluLogUp.activeTable.size) #[]
+  layerSizes.push proof.finalNorm.clampProof.activeTable.size
 
 /-! ## 3. Span-Adaptive Policy Check on Proved Logits -/
 
