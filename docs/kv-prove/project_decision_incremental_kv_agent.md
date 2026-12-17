@@ -508,9 +508,13 @@ Write and type-check all definitions and **exact theorem signatures** (with temp
   - All 6 FlashProve soundness modules (`Alg.SumCheck`, `Alg.Lookup`, `Cb.Gen.CodeListRSAt`, `Hash.MerklePure`/`Compile.MerkleList`, `Johnson.Desc.Plain.FoldChain`, `Johnson.TypedOracleCompiler.RecCompile.FrontRootAns`) import cleanly alongside `KVProve.*`, and all 11 bridge statements in `Soundness/Bridges.lean` type-check cleanly for audit.
 
 #### 10B. Milestone 4b — Proof Implementation (Frozen Statements, Zero `sorry`)
-- **Hard rule:** All theorem statements from Milestone 4a are **frozen** (no edits to any theorem signature).
-- Discharge every `sorry` in `Bridges.lean`, `KVFoldSound.lean`, and `MultiTurnSound.lean` (including `singleTurnStepSound_of_primitives` if added during 4a audit).
-- **Acceptance criteria for 4b:** `lake build` succeeds on `kasper-thinkpad-2` with **zero `sorry`**, and `#print axioms` on `kvFold_sound`, `multiTurnSound_underPolicy`, `multiTurnSound_exact`, and `multiTurnSound_spanAdaptive` depend **only** on `[propext, Classical.choice, Quot.sound]`.
+- **Hard rule:** All theorem statements from Milestone 4a are **frozen** (no silent edits to any theorem signature).
+- Discharge every `sorry` in `Bridges.lean`, `KVFoldSound.lean`, `MultiTurnSound.lean`, and `ZeroKnowledge.lean`.
+- **Acceptance criteria for 4b:** `lake build` succeeds on `kasper-thinkpad-2` with **zero `sorry`**, and `#print axioms` on all 30 theorems depend **only** on `[propext, Classical.choice, Quot.sound]`.
+- **Formal-Verification Catch (Vindicating the 4a → 4b Frozen-Statement Split):**
+  - On the first Milestone 4b pass, **29 / 30** frozen 3-pillar theorems discharged cleanly with **0 `sorry`** in `1.17 s` (`Bridges`: 11/11, `KVFoldSound`: 7/7, `MultiTurnSound`: 7/8, `ZeroKnowledge`: 4/4).
+  - The 1 remaining theorem (`singleTurnStepSound_of_primitives`) was **strictly false as stated** — Lean exposed a **real mod-`pGold` logit-wraparound forgery exploit in our Milestone 3b `KVProve/Verifier.lean`** (FlashProve itself is unaffected because its Second Chain range-checks all tensors): `verifyTurn` checked `spanMatchesProvedLogits` on `Int` logits while `headProof` only bound `matrixToE proof.logits` mod `goldilocksP = 2^64 - 2^32 + 1`, so adding `goldilocksP` to a fake token's logit bypassed verification.
+  - **Resolution (Approved by Kasper):** (1) Patched Milestone 3.2b (`verifyTurnM32`) with mandatory `(-pGold/2, pGold/2)` range checks on proved logits + `< pGold` LogUp bounds + **Attack 11 (mod-`pGold` logit wraparound forgery)** in `VerifyTest.lean`; (2) updated `singleTurnStepSound_of_primitives` with the exact audited preconditions (`extracted ↔ kv`, `|entry| < pGold/2`, ROM recording, `γ`/`rValCol` non-collision, `< pGold` LogUp bounds) and discharging the final `sorry` to reach **30 / 30 (0 `sorry`)**.
 
 #### 10C. Milestone 4c — End-to-End Byte-Level Wire-Format & `Rom.OComp` Compiled Verifier Soundness
 
