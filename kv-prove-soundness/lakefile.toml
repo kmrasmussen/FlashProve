@@ -1,0 +1,55 @@
+name = "kvProveSoundness"
+version = "0.1.0"
+defaultTargets = ["Soundness"]
+
+[leanOptions]
+pp.unicode.fun = true
+relaxedAutoImplicit = false
+autoImplicit = false
+
+[[require]]
+name = "verifiableInference"
+path = "../FlashProve/lean"
+
+[[require]]
+name = "mathlib"
+path = "../FlashProve/lean/.lake/packages/mathlib"
+
+[[require]]
+name = "batteries"
+path = "../FlashProve/lean/.lake/packages/batteries"
+
+[[require]]
+name = "Qq"
+path = "../FlashProve/lean/.lake/packages/Qq"
+
+[[require]]
+name = "aesop"
+path = "../FlashProve/lean/.lake/packages/aesop"
+
+[[require]]
+name = "proofwidgets"
+path = "../FlashProve/lean/.lake/packages/proofwidgets"
+
+[[require]]
+name = "importGraph"
+path = "../FlashProve/lean/.lake/packages/importGraph"
+
+[[require]]
+name = "LeanSearchClient"
+path = "../FlashProve/lean/.lake/packages/LeanSearchClient"
+
+[[require]]
+name = "plausible"
+path = "../FlashProve/lean/.lake/packages/plausible"
+
+[[require]]
+name = "Cli"
+path = "../FlashProve/lean/.lake/packages/Cli"
+
+[[lean_lib]]
+name = "KVProve"
+srcDir = "../kv-prove-m3-2b/kv-prove"
+
+[[lean_lib]]
+name = "Soundness"
