@@ -246,6 +246,51 @@ def printChunkSweepTable : IO Unit := do
         padL 11 (fmtPct1 inc.weightOpenWallUs inc.totalWallUs))
   IO.println ""
 
+def printLockedBaselineTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "7. MILESTONE 3b LOCKED BASELINE (ProverConfig.m3bBaseline, Exact Algebraic Counts)"
+  IO.println "================================================================================"
+  IO.println "  Config: kvCompaction=uncompacted, kvLeafEncoding=extE24 (24B), matmulBatch=separate7,"
+  IO.println "          merkleOpen=individual, activationMode=explicitInProof"
+  IO.println ""
+  IO.println "  (a) Tiny Synthetic GQA (L=2, d=8, H=2, Gk=1, dh=4, hidden=16, V=16, c=4, blind=4, q=16):"
+  IO.println ("  " ++ padR 7 "Turn" ++ padL 11 "ActivePast" ++ padL 8 "KVRows" ++
+    padL 12 "DetScRounds" ++ padL 13 "MerkleHashes" ++ padL 13 "PastKVHashes" ++
+    padL 13 "LogUpEntries" ++ padL 13 "DetProof(B)" ++ padL 13 "PastKV(B)")
+  for t in [0, 1, 2] do
+    let c := m3bBaselineTurnCost tinyGQASettings t 4 13 4 16 #[] ProverConfig.m3bBaseline
+    IO.println ("  " ++ padR 7 s!"T={t + 1}" ++
+      padL 11 s!"{c.activePastKVBlocks}" ++
+      padL 8 s!"{c.kvRowsCommitted}" ++
+      padL 12 s!"{c.deterministicSumcheckRounds}" ++
+      padL 13 s!"{c.merkleHashes}" ++
+      padL 13 s!"{c.pastKVOpeningHashes}" ++
+      padL 13 s!"{c.logupEntries}" ++
+      padL 13 s!"{c.deterministicProofBytes}" ++
+      padL 13 s!"{c.pastKVOpeningBytes}")
+  IO.println "  (Note: data-dependent ActiveTableLogUp sizes add exact `20*a + 72*log2Ceil a` B per active table.)"
+  IO.println ""
+  IO.println "  (b) Production 8B / 70B / 400B Uncompacted O(t) Past-KV Merkle-Path Term (c=128, q=16):"
+  IO.println ("  " ++ padR 18 "Model" ++ padL 5 "N" ++ padL 11 "ActivePast" ++
+    padL 15 "IdealFold(MB)" ++ padL 16 "Uncompacted(MB)" ++ padL 16 "PastMerkle(KB)")
+  let prodModels : List (String × Settings) :=
+    [("Llama-3.1 8B", llama8BSettings),
+     ("Llama-3.1 70B", llama70BSettings),
+     ("Maverick 400B", maverickSettings)]
+  for (name, s) in prodModels do
+    for N in [1, 5, 10, 20] do
+      let t := N - 1
+      let ideal := incrementalTurnProofShape s 128 t .perTurn .folded .everyTurn
+      let uncomp := incrementalTurnProofShapeCfg s 128 t .perTurn .folded .everyTurn
+        ProverConfig.m3bBaseline 16
+      let extraKB := (uncomp.kvOpeningBytes - ideal.kvOpeningBytes + 500) / 1000
+      IO.println ("  " ++ padR 18 name ++ padL 5 s!"{N}" ++
+        padL 11 s!"{activePastKVBlocks t .uncompacted}" ++
+        padL 15 (fmtBytesAsMB ideal.totalBytes) ++
+        padL 16 (fmtBytesAsMB uncomp.totalBytes) ++
+        padL 16 s!"{extraKB}")
+  IO.println ""
+
 def runReport : IO UInt32 := do
   let calOk ← runCalibrationCheck
   if !calOk then
@@ -263,6 +308,7 @@ def runReport : IO UInt32 := do
   printTemporalBatchTable
   printProofSizeTable
   printChunkSweepTable
+  printLockedBaselineTable
   return 0
 
 end KVProveReport
