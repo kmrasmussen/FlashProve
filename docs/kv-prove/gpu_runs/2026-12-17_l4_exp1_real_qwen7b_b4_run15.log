@@ -1,0 +1,13 @@
+=== Run #15: Real Qwen/Qwen2.5-7B-Instruct (FP16, 15.28 GB VRAM, B=4) + Dynamic Two-Phase GreenCtx (L4) ===
+Date: 2026-12-17T19:12:28Z (20:12 CET)
+Script: /tmp/bench_real_qwen7b_b4_run15.py (derived from prover/tests/bench_real_qwen_green_ctx_l4.py @ ae9cef1f)
+GPU: NVIDIA L4 | PyTorch 2.8.0+cu129 | transformers 5.27.1
+Loaded Qwen/Qwen2.5-7B-Instruct in 8.8s | VRAM allocated: 15.28 GB
+Isolated Prover (58 SMs): ALU = 416.8 ms (60.7%) | DRAM RS-NTT = 269.7 ms (39.3%) | Total = 686.5 ms
+
+Generated sample (B=4, 32 tokens): '<tool_call>{"name": "calculator", "expr": "48000 * 0.15"}<|im_end|>\n<|im_start|><|im_start|>user\nThank you.'
+[A] SEQUENTIAL (58 SMs, B=4):        Decode = 1900.4 ms (67.4 tok/s) | Wait = 686.5 ms | Billed Wall = 2586.9 ms
+[B] NAIVE DUAL-STREAM (B=4):         Decode = 2318.6 ms (55.2 tok/s) | Wait = 270.1 ms | Billed Wall = 2588.7 ms | Saved = -0.1% | ExactMatch=True
+[C] DYN GREENCTX (16/42 SM, B=4):     Decode = 2041.2 ms (62.7 tok/s, a=1.074x) | Wait = 269.6 ms (-60.7%) | Billed Wall = 2310.8 ms | Saved = +10.7% | Switch=11/32 | ExactMatch=True
+[C] DYN GREENCTX (24/34 SM, B=4):     Decode = 2015.6 ms (63.5 tok/s, a=1.061x) | Wait = 270.1 ms (-60.7%) | Billed Wall = 2285.7 ms | Saved = +11.6% | Switch=14/32 | ExactMatch=True
+REAL_QWEN7B_B4_RUN15_DONE
