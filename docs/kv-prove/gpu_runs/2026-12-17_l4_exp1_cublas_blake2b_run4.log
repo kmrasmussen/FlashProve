@@ -1,0 +1,10 @@
+NVIDIA L4 (sm_89, 58 SMs, 24 GB VRAM, Driver/CUDA 13.2)
+Commit: exp1-green-ctx-bench @ f4229fd0 (prover/tests/bench_cublas_green_ctx.cu)
+Workload A: Real NVIDIA cuBLAS FP16 Tensor-Core GEMMs (14336 x 4096 Llama-3.1 8B FFN x 48 calls = 5.64 GB weight scan/token)
+Workload B: Real FlashProve BLAKE2b Merkle subtree kernel (f2b::F, 8192 subtrees x 1024 leaves = 256 MB)
+Green Contexts: 16 SMs (cuBLAS Decode) / 42 SMs (FlashProve BLAKE2b Prover)
+
+=== L4 Real cuBLAS FP16 Decode + Real FlashProve BLAKE2b Green Contexts (SMs=58) ===
+B= 1 | cuBLAS Full=21.64ms (260.5GB/s) | 16SM-Alone=21.26ms (0.98x) | BLAKE2b Full=3.33ms | Conc 16/42: dec=22.91ms (a=1.059x) prv=5.07ms (e=0.657x) | Eff=1.601x
+B= 4 | cuBLAS Full=22.60ms (249.5GB/s) | 16SM-Alone=22.62ms (1.00x) | BLAKE2b Full=3.20ms | Conc 16/42: dec=24.19ms (a=1.070x) prv=5.32ms (e=0.601x) | Eff=1.535x
+B=16 | cuBLAS Full=22.89ms (246.3GB/s) | 16SM-Alone=22.95ms (1.00x) | BLAKE2b Full=3.20ms | Conc 16/42: dec=24.54ms (a=1.072x) prv=4.99ms (e=0.642x) | Eff=1.575x
