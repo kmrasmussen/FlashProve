@@ -122,7 +122,7 @@ def proveSumcheck (tr : Transcript) (a b : Array E) :
 private theorem toNat_pW : pW.toNat = 18446744069414584321 := rfl
 private theorem toNat_epsW : epsW.toNat = 4294967295 := rfl
 
-private theorem toNat_normF (a : UInt64) : (normF a).toNat = a.toNat % 18446744069414584321 := by
+theorem toNat_normF (a : UInt64) : (normF a).toNat = a.toNat % 18446744069414584321 := by
   have ha := a.toNat_lt
   unfold normF
   by_cases h : a < pW
@@ -133,7 +133,7 @@ private theorem toNat_normF (a : UInt64) : (normF a).toNat = a.toNat % 184467440
     rw [UInt64.lt_iff_toNat_lt, toNat_pW] at h
     omega
 
-private theorem toNat_addF (a b : UInt64) :
+theorem toNat_addF (a b : UInt64) :
     (addF a b).toNat = (a.toNat + b.toNat) % 18446744069414584321 := by
   have hx := toNat_normF a
   have hy := toNat_normF b
@@ -391,57 +391,57 @@ private theorem addF_subF (a b : F) : addF a (subF b a) = normF b := by
 
 /-! ### Extension-Field `E` Ring Laws -/
 
-private def normE_canon (x : E) : E :=
+def normE_canon (x : E) : E :=
   E.mk3 (normF x.c0) (normF x.c1) (normF x.c2)
 
-private theorem addE_comm (a b : E) : addE a b = addE b a := by
+theorem addE_comm (a b : E) : addE a b = addE b a := by
   unfold addE
   apply E.ext3
   · simp only [E.c0_mk3]; exact addF_comm _ _
   · simp only [E.c1_mk3]; exact addF_comm _ _
   · simp only [E.c2_mk3]; exact addF_comm _ _
 
-private theorem addE_assoc (a b c : E) : addE (addE a b) c = addE a (addE b c) := by
+theorem addE_assoc (a b c : E) : addE (addE a b) c = addE a (addE b c) := by
   unfold addE
   apply E.ext3
   · simp only [E.c0_mk3]; exact addF_assoc _ _ _
   · simp only [E.c1_mk3]; exact addF_assoc _ _ _
   · simp only [E.c2_mk3]; exact addF_assoc _ _ _
 
-private theorem addE_zero_left (a : E) : addE zeroE a = normE_canon a := by
+theorem addE_zero_left (a : E) : addE zeroE a = normE_canon a := by
   unfold addE zeroE normE_canon
   apply E.ext3
   · simp only [E.c0_mk3]; exact addF_zero_left _
   · simp only [E.c1_mk3]; exact addF_zero_left _
   · simp only [E.c2_mk3]; exact addF_zero_left _
 
-private theorem addE_zero_right (a : E) : addE a zeroE = normE_canon a := by
+theorem addE_zero_right (a : E) : addE a zeroE = normE_canon a := by
   rw [addE_comm, addE_zero_left]
 
-private theorem normE_zeroE : normE_canon zeroE = zeroE := rfl
+theorem normE_zeroE : normE_canon zeroE = zeroE := rfl
 
-private theorem normE_addE (a b : E) : normE_canon (addE a b) = addE a b := by
+theorem normE_addE (a b : E) : normE_canon (addE a b) = addE a b := by
   unfold normE_canon addE
   apply E.ext3
   · simp only [E.c0_mk3]; exact normF_addF _ _
   · simp only [E.c1_mk3]; exact normF_addF _ _
   · simp only [E.c2_mk3]; exact normF_addF _ _
 
-private theorem normE_mulE (a b : E) : normE_canon (mulE a b) = mulE a b := by
+theorem normE_mulE (a b : E) : normE_canon (mulE a b) = mulE a b := by
   unfold normE_canon mulE mulE0 mulE1 mulE2 mulW0 mulW1 mulW2
   apply E.ext3
   · simp only [E.c0_mk3]; exact normF_addF _ _
   · simp only [E.c1_mk3]; exact normF_addF _ _
   · simp only [E.c2_mk3]; exact normF_addF _ _
 
-private theorem addE_normE_left (a b : E) : addE (normE_canon a) b = addE a b := by
+theorem addE_normE_left (a b : E) : addE (normE_canon a) b = addE a b := by
   unfold normE_canon addE
   apply E.ext3
   · simp only [E.c0_mk3]; exact addF_normF_left _ _
   · simp only [E.c1_mk3]; exact addF_normF_left _ _
   · simp only [E.c2_mk3]; exact addF_normF_left _ _
 
-private theorem addE_normE_right (a b : E) : addE a (normE_canon b) = addE a b := by
+theorem addE_normE_right (a b : E) : addE a (normE_canon b) = addE a b := by
   rw [addE_comm, addE_normE_left, addE_comm]
 
 private theorem mulE_normE_left (a b : E) : mulE (normE_canon a) b = mulE a b := by
@@ -452,17 +452,17 @@ private theorem mulE_normE_right (a b : E) : mulE a (normE_canon b) = mulE a b :
   unfold normE_canon mulE mulE0 mulE1 mulE2 mulW0 mulW1 mulW2
   simp only [E.c0_mk3, E.c1_mk3, E.c2_mk3, mulF_normF_right]
 
-private theorem mulE_zero_left (a : E) : mulE zeroE a = zeroE := by
+theorem mulE_zero_left (a : E) : mulE zeroE a = zeroE := by
   unfold mulE mulE0 mulE1 mulE2 mulW0 mulW1 mulW2 zeroE twiceF
   simp only [E.c0_mk3, E.c1_mk3, E.c2_mk3, mulF_zero_left]
   rfl
 
-private theorem mulE_zero_right (a : E) : mulE a zeroE = zeroE := by
+theorem mulE_zero_right (a : E) : mulE a zeroE = zeroE := by
   unfold mulE mulE0 mulE1 mulE2 mulW0 mulW1 mulW2 zeroE twiceF
   simp only [E.c0_mk3, E.c1_mk3, E.c2_mk3, mulF_zero_right]
   rfl
 
-private theorem mulE_one_left (a : E) : mulE oneE a = normE_canon a := by
+theorem mulE_one_left (a : E) : mulE oneE a = normE_canon a := by
   unfold mulE mulE0 mulE1 mulE2 mulW0 mulW1 mulW2 oneE twiceF normE_canon
   simp only [E.c0_mk3, E.c1_mk3, E.c2_mk3, mulF_one_left, mulF_zero_left]
   have h0 : addF (0 : F) 0 = 0 := rfl
@@ -507,7 +507,7 @@ private theorem mulE_addE_left (a b c : E) :
   · simp only [E.c0_mk3, E.c1_mk3, E.c2_mk3, mulF_addF_left]
     rw [addF_four (mulF a.c0 b.c2) (mulF a.c0 c.c2) (mulF a.c1 b.c1) (mulF a.c1 c.c1), addF_four]
 
-private theorem mulE_addE_right (a b c : E) :
+theorem mulE_addE_right (a b c : E) :
     mulE (addE a b) c = addE (mulE a c) (mulE b c) := by
   rw [mulE_comm, mulE_addE_left, mulE_comm c a, mulE_comm c b]
 
