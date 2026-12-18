@@ -475,6 +475,113 @@ def printLongHorizonReblindTable : IO Unit := do
       padL 12 (fmtPct1 row.kvBlowupSavedBps 10_000))
   IO.println ""
 
+def fmtMsAsSec (ms : Nat) : String :=
+  fmtFixed2 ((ms + 5) / 10)
+
+def fmtErrPct1 (pred actual : Nat) : String :=
+  if actual == 0 then "--"
+  else
+    let diff := if pred ≥ actual then pred - actual else actual - pred
+    fmtPct1 diff actual
+
+def printRTX4090CalibrationAndPredictions : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "12. REAL-SILICON RTX 4090 STAGE-DECOMPOSED CALIBRATION & PRE-REGISTERED PREDICTIONS"
+  IO.println "    Hardware: RTX 4090 (sm_89, 128 SMs, 945 GB/s GDDR6X, 24.5 GB VRAM)"
+  IO.println "    Anchors:  Runs #25, #28, #31, #32, #33 (128-bit sec, unmodified cp_prove)"
+  IO.println "================================================================================"
+  IO.println "  (a) Predicted vs. Real RTX 4090 Calibration Table (17 Empirical Anchors):"
+  IO.println ("  " ++ padR 29 "Anchor (Run #)" ++
+    padL 9 "PredPure" ++ padL 9 "RealPure" ++ padL 7 "Err%" ++
+    padL 9 "PredWall" ++ padL 9 "RealWall" ++ padL 7 "Err%" ++
+    padL 9 "PredVRAM" ++ padL 9 "RealVRAM" ++ padL 7 "Err%")
+  let anchors : List (String × CalibratedModelSpec × Nat × CalibratedProverConfig × Nat × Nat × Nat) :=
+    [("Small T=64 (Run25/31/33)",   specRTXSmall,   64,  {}, 924, 2873, 4878),
+     ("Small T=64 (-spool Run33)",  specRTXSmall,   64,  { spoolMode := true }, 775, 775, 4890),
+     ("Small T=128 (Run31)",        specRTXSmall,   128, {}, 944, 2860, 4880),
+     ("Small T=256 (Run31)",        specRTXSmall,   256, {}, 1066, 2990, 5400),
+     ("Small T=512 (Run31)",        specRTXSmall,   512, {}, 1183, 3100, 5800),
+     ("125M T=64 (Run32)",          specRTX125M,    64,  {}, 1192, 3400, 5410),
+     ("500M T=64 (Run32)",          specRTX500M,    64,  {}, 1776, 4450, 6650),
+     ("Llama-1B T=64 (Run32)",      specRTXLlama1B, 64,  {}, 2781, 6450, 6920),
+     ("Llama-1B T=64 (-spool R33)", specRTXLlama1B, 64,  { spoolMode := true }, 2583, 2583, 6936),
+     ("Llama-1B T=128 (Run32)",     specRTXLlama1B, 128, {}, 3791, 7500, 9170),
+     ("Llama-1B T=128 (-spool R33)",specRTXLlama1B, 128, { spoolMode := true }, 3642, 3642, 9186),
+     ("Llama-1B T=256 (R33 fast)",  specRTXLlama1B, 256, { fastForwardPath := true }, 2801, 6618, 11726),
+     ("1.8B T=64 (Run32)",          specRTX1_8B,    64,  {}, 3847, 8210, 6930),
+     ("Small T=64 B=1 (Run28)",     specRTXSmall,   64,  { batchSize := 1 }, 922, 0, 5114),
+     ("Small T=64 B=2 (Run28)",     specRTXSmall,   64,  { batchSize := 2 }, 1495, 0, 5127),
+     ("Small T=64 B=4 (Run28)",     specRTXSmall,   64,  { batchSize := 4 }, 2508, 0, 5160),
+     ("Small T=64 B=8 (Run28)",     specRTXSmall,   64,  { batchSize := 8 }, 4744, 0, 5194)]
+  for (label, spec, tok, cfg, rPure, rWall, rVram) in anchors do
+    let r := evalCalibratedProver stageCostRTX4090 spec tok cfg
+    let wallPredStr := if rWall == 0 then "--" else s!"{r.totalWallMs}ms"
+    let wallRealStr := if rWall == 0 then "--" else s!"{rWall}ms"
+    let wallErrStr  := if rWall == 0 then "--" else fmtErrPct1 r.totalWallMs rWall
+    IO.println ("  " ++ padR 29 label ++
+      padL 9 s!"{r.pureProveBatchMs}ms" ++ padL 9 s!"{rPure}ms" ++ padL 7 (fmtErrPct1 r.pureProveBatchMs rPure) ++
+      padL 9 wallPredStr ++ padL 9 wallRealStr ++ padL 7 wallErrStr ++
+      padL 9 s!"{r.vramMB}M" ++ padL 9 s!"{rVram}M" ++ padL 7 (fmtErrPct1 r.vramMB rVram))
+  IO.println ""
+  IO.println "  (b) Physical Stage Breakdown (Predicted ms vs. Run #33 -measure):"
+  IO.println ("  " ++ padR 27 "Config" ++ padL 9 "Startup" ++ padL 7 "PoW" ++
+    padL 8 "WtOpen" ++ padL 8 "Tables" ++ padL 8 "Frame" ++ padL 9 "Closing" ++
+    padL 7 "Attn" ++ padL 7 "Fwd" ++ padL 9 "PureTot")
+  let stageRows : List (String × CalibratedModelSpec × Nat × CalibratedProverConfig) :=
+    [("Small T=64 (1-shot)",       specRTXSmall,   64,  {}),
+     ("Small T=64 (-spool)",       specRTXSmall,   64,  { spoolMode := true }),
+     ("Llama-1B T=64 (-spool)",    specRTXLlama1B, 64,  { spoolMode := true }),
+     ("Llama-1B T=128 (-spool)",   specRTXLlama1B, 128, { spoolMode := true }),
+     ("Llama-1B T=256 (cuBLAS)",   specRTXLlama1B, 256, { fastForwardPath := true })]
+  for (label, spec, tok, cfg) in stageRows do
+    let r := evalCalibratedProver stageCostRTX4090 spec tok cfg
+    IO.println ("  " ++ padR 27 label ++
+      padL 9 s!"{r.startupMs}" ++
+      padL 7 s!"{r.powMs}" ++
+      padL 8 s!"{r.sharedWeightOpenMs}" ++
+      padL 8 s!"{r.tablesMs}" ++
+      padL 8 s!"{r.frameFixedMs}" ++
+      padL 9 s!"{r.perTokenClosingMs}" ++
+      padL 7 s!"{r.attentionMs}" ++
+      padL 7 s!"{r.forwardMs}" ++
+      padL 9 s!"{r.pureProveBatchMs}")
+  IO.println ""
+  IO.println "  (c) Pre-Registered Single-Turn Llama-1B Predictions on RTX 4090 (T = 64..512):"
+  IO.println ("  " ++ padR 8 "Tokens" ++
+    padL 12 "(a) Cold(s)" ++ padL 13 "(b) Spool(s)" ++ padL 16 "(c) Spool+GEMM" ++
+    padL 11 "Spd(a/c)" ++ padL 12 "VRAM(MiB)" ++ padL 9 "Fits24G")
+  for T in [64, 128, 256, 512] do
+    let rA := evalCalibratedProver stageCostRTX4090 specRTXLlama1B T
+      { spoolMode := false, fastForwardPath := decide (T ≥ 256) }
+    let rB := evalCalibratedProver stageCostRTX4090 specRTXLlama1B T
+      { spoolMode := true,  fastForwardPath := decide (T ≥ 256) }
+    let rC := evalCalibratedProver stageCostRTX4090 specRTXLlama1B T
+      { spoolMode := true,  fastForwardPath := true }
+    IO.println ("  " ++ padR 8 s!"T={T}" ++
+      padL 12 (fmtMsAsSec rA.totalWallMs) ++
+      padL 13 (fmtMsAsSec rB.totalWallMs) ++
+      padL 16 s!"{fmtMsAsSec rC.totalWallMs} s" ++
+      padL 11 (fmtRatio rA.totalWallMs rC.totalWallMs) ++
+      padL 12 s!"{rC.vramMB}" ++
+      padL 9 s!"{rC.fitsVRAM}")
+  IO.println ""
+  IO.println "  (d) Pre-Registered Phase 3B-3D Multi-Turn Predictions (Llama-1B, c=64, N=1..10):"
+  IO.println ("  " ++ padR 5 "N" ++ padL 7 "Toks" ++
+    padL 12 "(a) Cold(s)" ++ padL 13 "(b) Spool(s)" ++ padL 14 "(c) +cuBLAS" ++
+    padL 15 "(d) +IncrKV(s)" ++ padL 10 "Spd(c/d)" ++ padL 10 "Spd(a/d)" ++
+    padL 17 "VRAM Naive->Incr")
+  for N in [1, 2, 4, 6, 8, 10] do
+    let row := evalPreRegisteredMultiTurn stageCostRTX4090 specRTXLlama1B N 64
+    IO.println ("  " ++ padR 5 s!"{N}" ++ padL 7 s!"{row.totalTokens}" ++
+      padL 12 (fmtMsAsSec row.coldNaiveWallMs) ++
+      padL 13 (fmtMsAsSec row.spoolNaiveWallMs) ++
+      padL 14 (fmtMsAsSec row.spoolFastNaiveWallMs) ++
+      padL 15 (fmtMsAsSec row.spoolFastIncrWallMs) ++
+      padL 10 (fmtRatio row.spoolFastNaiveWallMs row.spoolFastIncrWallMs) ++
+      padL 10 (fmtRatio row.coldNaiveWallMs row.spoolFastIncrWallMs) ++
+      padL 17 s!"{row.naivePeakVRAM_MB}->{row.incrPeakVRAM_MB}M")
+  IO.println ""
+
 def runReport : IO UInt32 := do
   let calOk ← runCalibrationCheck
   if !calOk then
@@ -497,6 +604,7 @@ def runReport : IO UInt32 := do
   printFormalAblationTable
   printFiveRegimeScoreboard
   printLongHorizonReblindTable
+  printRTX4090CalibrationAndPredictions
   return 0
 
 end KVProveReport
