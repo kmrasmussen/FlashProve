@@ -38,6 +38,7 @@
 #include "iop/send.h"
 #include "iop/single_rows.h"
 #include "numbers/round_names.h"
+#include "parallel.h"
 
 namespace blk {
 
@@ -430,13 +431,18 @@ inline std::vector<Row> switch_rows(const Statement &S, const SingleRows &in, co
       old.target = sample.target;
       rows.push_back(std::move(old));
     }
-  for (u64 x : at.draws()) {
+  const std::vector<u64> &draws = at.draws();
+  std::vector<std::vector<Row>> draw_rows(draws.size());
+  parallel_for(draws.size(), 16, [&](size_t idx) {
+    const u64 x = draws[idx];
+    std::vector<Row> &out = draw_rows[idx];
+    out.reserve(in.rows());
     const E *symbols = &y[at.index_of(x) * in.rows()];
     auto finish = [&](Row &gen, size_t row) {
       gen.name = "generator row";
       gen.kind = RowKind::GENERATOR;
       gen.target = symbols[row];
-      rows.push_back(std::move(gen));
+      out.push_back(std::move(gen));
     };
     // The main row and the kept rows are under one code and are read at x itself (the mask rows
     // below: at mask_position() of x).
@@ -476,7 +482,9 @@ inline std::vector<Row> switch_rows(const Statement &S, const SingleRows &in, co
       switch_add_rest(gen, g, T.rest.part, mask_tail[j], SwitchCoefficients(zk_tail));
       finish(gen, in.mask_row(j));
     }
-  }
+  });
+  for (std::vector<Row> &chunk : draw_rows)
+    for (Row &row : chunk) rows.push_back(std::move(row));
   return rows;
 }
 

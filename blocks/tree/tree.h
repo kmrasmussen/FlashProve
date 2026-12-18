@@ -22,6 +22,7 @@
 
 #include "base.h"
 #include "hash/hash.h"
+#include "parallel.h"
 #include "tree/positions.h"
 
 namespace blk {
@@ -150,33 +151,96 @@ inline size_t tree_given_count(const TreeShape &s, const PositionList &list) {
 // compared with one another. *clash, unless null, reports whether seen holds a clash at the end of
 // the walk: a vertex got two values, in this check or before it.
 [[nodiscard]] inline bool tree_check(const Digest &root, const TreeShape &s, const PositionList &list, const std::vector<Digest> &leaves,
-                                     const std::vector<Digest> &given, TreeValues *seen = nullptr, bool *clash = nullptr) {
+                                     const std::vector<Digest> &given, TreeValues *seen = nullptr, bool *clash = nullptr, unsigned threads = 0) {
   if (clash) *clash = false;
   if (leaves.size() != list.size()) return false;
-  struct Check {
-    using Value = Digest;
-    const TreeShape &shape;
-    const Tag tag;
-    const PositionList &list;
-    const std::vector<Digest> &leaves;
-    const std::vector<Digest> &from_proof;
-    TreeValues *seen;
-    size_t used;
-    const Value &note(unsigned d, u64 p, const Value &v) {
-      if (seen && d > 0) seen->put(d, p, v); // the computed root is compared with `root` instead
-      return v;
-    }
-    Value leaf(size_t i) { return note(shape.log_n, list[i], leaves[i]); }
-    bool given(unsigned d, u64 p, Value &v) {
-      if (used == from_proof.size()) return false;
-      v = note(d, p, from_proof[used++]);
-      return true;
-    }
-    Value node(unsigned d, u64 p, const Value &l, const Value &r) { return note(d, p, vertex(tag, l, r)); }
-  } side{s, s.vertex_tag(), list, leaves, given, seen, 0};
-  Digest computed;
+  const unsigned nt = threads ? detail::clamp_verify_threads(threads) : verify_threads();
+  if (nt <= 1 || list.size() < 32) {
+    struct Check {
+      using Value = Digest;
+      const TreeShape &shape;
+      const Tag tag;
+      const PositionList &list;
+      const std::vector<Digest> &leaves;
+      const std::vector<Digest> &from_proof;
+      TreeValues *seen;
+      size_t used;
+      const Value &note(unsigned d, u64 p, const Value &v) {
+        if (seen && d > 0) seen->put(d, p, v); // the computed root is compared with `root` instead
+        return v;
+      }
+      Value leaf(size_t i) { return note(shape.log_n, list[i], leaves[i]); }
+      bool given(unsigned d, u64 p, Value &v) {
+        if (used == from_proof.size()) return false;
+        v = note(d, p, from_proof[used++]);
+        return true;
+      }
+      Value node(unsigned d, u64 p, const Value &l, const Value &r) { return note(d, p, vertex(tag, l, r)); }
+    } side{s, s.vertex_tag(), list, leaves, given, seen, 0};
+    Digest computed;
+    if (seen) seen->begin();
+    const bool led = tree_walk(s, list, side, computed) && side.used == given.size() && computed == root;
+    const bool clashed = seen && seen->clashed();
+    if (clash) *clash = clashed;
+    if (seen) led && !clashed ? seen->keep() : seen->take_back();
+    return led && !clashed;
+  }
+  BLK_REQUIRE(s.valid(), "tree: not a shape");
+  BLK_REQUIRE(!list.empty() && list.log_n() == s.log_n, "tree: the list does not range over the tree's positions");
+  const Tag tag = s.vertex_tag();
   if (seen) seen->begin();
-  const bool led = tree_walk(s, list, side, computed) && side.used == given.size() && computed == root;
+  std::vector<std::pair<u64, Digest>> now(list.size()), next;
+  for (size_t i = 0; i < list.size(); i++) {
+    if (seen && s.log_n > 0) seen->put(s.log_n, list[i], leaves[i]);
+    now[i] = {list[i], leaves[i]};
+  }
+  struct PairTask {
+    u64 parent;
+    Digest left, right;
+  };
+  std::vector<PairTask> tasks;
+  std::vector<Digest> out_digests;
+  size_t used = 0;
+  bool walk_ok = true;
+  for (unsigned d = s.log_n; d > 0; d--) {
+    tasks.clear();
+    tasks.reserve(now.size());
+    for (size_t v = 0; v < now.size(); v++) {
+      const u64 place = now[v].first, parent = place >> 1;
+      if ((place & 1) == 0 && v + 1 < now.size() && now[v + 1].first == place + 1) {
+        tasks.push_back(PairTask{parent, now[v].second, now[v + 1].second});
+        v++;
+      } else {
+        if (used == given.size()) {
+          walk_ok = false;
+          break;
+        }
+        const Digest &other = given[used++];
+        if (seen) seen->put(d, place ^ 1, other); // d >= 1 > 0
+        if (place & 1)
+          tasks.push_back(PairTask{parent, other, now[v].second});
+        else
+          tasks.push_back(PairTask{parent, now[v].second, other});
+      }
+    }
+    if (!walk_ok) break;
+    out_digests.resize(tasks.size());
+    parallel_for(
+        tasks.size(), 16,
+        [&](size_t k) { out_digests[k] = vertex(tag, tasks[k].left, tasks[k].right); },
+        nt);
+    next.resize(tasks.size());
+    for (size_t k = 0; k < tasks.size(); k++) {
+      if (seen && d - 1 > 0) seen->put(d - 1, tasks[k].parent, out_digests[k]);
+      next[k] = {tasks[k].parent, out_digests[k]};
+    }
+    now.swap(next);
+  }
+  bool led = false;
+  if (walk_ok) {
+    BLK_REQUIRE(now.size() == 1, "tree: a fault in tree_walk: it did not end in one vertex");
+    led = used == given.size() && now[0].second == root;
+  }
   const bool clashed = seen && seen->clashed();
   if (clash) *clash = clashed;
   if (seen) led && !clashed ? seen->keep() : seen->take_back();

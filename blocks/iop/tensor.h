@@ -32,6 +32,7 @@
 
 #include "base.h"
 #include "field/field.h"
+#include "parallel.h"
 
 namespace blk {
 
@@ -614,26 +615,38 @@ struct Form {
       slice_of[i] = at.first->second;
     }
     std::vector<Tensor::Slice> folded(first_with.size());
-    std::vector<E> room;
-    for (size_t s = 0; s < first_with.size(); s++) folded[s] = tensors[first_with[s]].folded_slice(g, count, room);
-    Tensor::Picked last;
-    for (size_t i = 0; i < tensors.size(); i++) {
-      Tensor &v = tensors[i];
-      if (scaled) v.scalar = v.scalar * times;
-      v.fix_low(g, count, last, slice_of[i] == NO_SLICE ? nullptr : &folded[slice_of[i]]);
-    }
+    parallel_for_range(first_with.size(), 4, [&](size_t lo, size_t hi) {
+      std::vector<E> room;
+      for (size_t s = lo; s < hi; s++) folded[s] = tensors[first_with[s]].folded_slice(g, count, room);
+    });
+    parallel_for_range(tensors.size(), 64, [&](size_t lo, size_t hi) {
+      Tensor::Picked last;
+      for (size_t i = lo; i < hi; i++) {
+        Tensor &v = tensors[i];
+        if (scaled) v.scalar = v.scalar * times;
+        v.fix_low(g, count, last, slice_of[i] == NO_SLICE ? nullptr : &folded[slice_of[i]]);
+      }
+    });
     if (count <= 12 && entries.size() > (size_t(1) << count)) {  // one product per entry: the weights of all values of the low bits are computed once
       std::vector<E> weight(size_t(1) << count, E::one());
       for (unsigned t = 0; t < count; t++)
         for (size_t j = 0; j < (size_t(1) << t); j++) weight[j | (size_t(1) << t)] = weight[j] * g[t], weight[j] = weight[j] * (E::one() - g[t]);
       for (E &w : weight) w = w * times;
-      for (std::pair<u64, E> &e : entries) e.second = e.second * weight[e.first & ((u64(1) << count) - 1)], e.first >>= count;
+      const u64 mask = (u64(1) << count) - 1;
+      parallel_for_range(entries.size(), 4096, [&](size_t lo, size_t hi) {
+        for (size_t i = lo; i < hi; i++) {
+          entries[i].second = entries[i].second * weight[entries[i].first & mask];
+          entries[i].first >>= count;
+        }
+      });
     } else {
-      for (std::pair<u64, E> &e : entries) {
-        for (unsigned t = 0; t < count; t++) e.second = e.second * (((e.first >> t) & 1) ? g[t] : E::one() - g[t]);
-        e.second = e.second * times;
-        e.first = count < 64 ? e.first >> count : 0;
-      }
+      parallel_for_range(entries.size(), 4096, [&](size_t lo, size_t hi) {
+        for (size_t i = lo; i < hi; i++) {
+          for (unsigned t = 0; t < count; t++) entries[i].second = entries[i].second * (((entries[i].first >> t) & 1) ? g[t] : E::one() - g[t]);
+          entries[i].second = entries[i].second * times;
+          entries[i].first = count < 64 ? entries[i].first >> count : 0;
+        }
+      });
     }
     held.clear();
     merge_entries();
@@ -719,10 +732,33 @@ struct Form {
   }
   // The same without the engine's terms: for an engine, which adds those itself (engine_term_at()).
   void add_written_to(E *out, unsigned vars) const {
-    std::vector<E> room;
-    for (const Tensor &v : tensors) {
-      BLK_REQUIRE(v.vars() == vars, "form: a tensor with another number of variables");
-      v.add_to(out, room);
+    const unsigned nt = verify_threads();
+    if (nt > 1 && tensors.size() >= 64 && vars <= 16) {
+      const size_t len = size_t(1) << vars;
+      const unsigned workers = static_cast<unsigned>(std::min<size_t>(nt, (tensors.size() + 63) / 64));
+      std::vector<std::vector<E>> partial(workers, std::vector<E>(len, E::zero()));
+      parallel_for(
+          workers, 1,
+          [&](size_t w) {
+            const size_t lo = (w * tensors.size()) / workers;
+            const size_t hi = ((w + 1) * tensors.size()) / workers;
+            std::vector<E> room;
+            E *dst = partial[w].data();
+            for (size_t i = lo; i < hi; i++) {
+              const Tensor &v = tensors[i];
+              BLK_REQUIRE(v.vars() == vars, "form: a tensor with another number of variables");
+              v.add_to(dst, room);
+            }
+          },
+          workers);
+      for (unsigned w = 0; w < workers; w++)
+        for (size_t j = 0; j < len; j++) out[j] += partial[w][j];
+    } else {
+      std::vector<E> room;
+      for (const Tensor &v : tensors) {
+        BLK_REQUIRE(v.vars() == vars, "form: a tensor with another number of variables");
+        v.add_to(out, room);
+      }
     }
     for (const std::pair<u64, E> &e : entries) {
       BLK_REQUIRE(e.first >> vars == 0, "form: an entry beyond the vector's length");

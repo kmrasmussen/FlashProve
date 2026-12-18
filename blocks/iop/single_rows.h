@@ -29,6 +29,7 @@
 #include "iop/fold_algebra.h"
 #include "iop/relation.h"
 #include "iop/tensor.h"
+#include "parallel.h"
 
 namespace blk {
 
@@ -98,10 +99,13 @@ inline std::vector<E> single_rows_symbols(const SingleRows &s, const Opened &ope
   BLK_REQUIRE(L.kept.size() == L.members.size() && L.main_first.size() == L.members.size() && L.mask_first.size() == L.members.size(),
               "single rows: the layout's lists do not have one entry for each member");
   BLK_REQUIRE(opened.of.size() >= single_rows_oracles(s).size(), "single rows: opened columns of some oracle are missing");
-  std::vector<E> y;
-  for (size_t i = 0; i < positions; i++) {
+  const size_t stride = s.rows();
+  std::vector<E> y(positions * stride);
+  const size_t min_per_thread = (size_t(1) << L.k) >= 128 ? 4 : 32;
+  parallel_for(positions, min_per_thread, [&](size_t i) {
     std::vector<E> main(size_t(1) << L.k, E::zero()), mask(size_t(1) << L.h, E::zero());  // rows that nobody sent are 0
     std::vector<E> kept;
+    kept.reserve(s.kept_rows);
     for (size_t w = 0; w < L.members.size(); w++) {
       const Opened::Column &col = opened.of[w][i];
       BLK_REQUIRE((L.kept[w] || col.main.empty() || L.main_first[w] + col.main.size() <= main.size()) &&
@@ -115,15 +119,17 @@ inline std::vector<E> single_rows_symbols(const SingleRows &s, const Opened &ope
       for (size_t b = 0; b < col.mask.size(); b++) mask[L.mask_first[w] + b] = col.mask[b];
     }
     BLK_REQUIRE(kept.size() == s.kept_rows, "single rows: the number of kept rows is not the layout's");
-    y.push_back(fold_low(std::move(main), s.gamma.data(), L.k)[0]);
-    y.insert(y.end(), kept.begin(), kept.end());
-    if (s.masks >= 1) y.push_back(fold_low(std::move(mask), s.gamma.data(), L.h)[0]);
+    E *dst = y.data() + i * stride;
+    size_t pos = 0;
+    dst[pos++] = fold_low(std::move(main), s.gamma.data(), L.k)[0];
+    for (const E &k : kept) dst[pos++] = k;
+    if (s.masks >= 1) dst[pos++] = fold_low(std::move(mask), s.gamma.data(), L.h)[0];
     if (s.masks == 2) {
       const std::vector<E> &fresh = opened.of[L.members.size()][i].mask;
       BLK_REQUIRE(fresh.size() == size_t(1) << L.h, "single rows: the fresh mask has not as many rows as the group has mask rows");
-      y.push_back(fold_low(fresh, s.gamma.data(), L.h)[0]);
+      dst[pos++] = fold_low(fresh, s.gamma.data(), L.h)[0];
     }
-  }
+  });
   return y;
 }
 

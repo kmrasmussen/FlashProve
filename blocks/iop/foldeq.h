@@ -55,6 +55,7 @@
 #include "iop/send.h"
 #include "iop/tensor.h"
 #include "numbers/round_names.h"
+#include "parallel.h"
 #include "tree/opening.h"
 
 namespace blk {
@@ -776,7 +777,14 @@ inline bool foldeq_columns_verify(VerifierContext &V, const TableRead &table, Ta
   std::vector<F> columns;
   if (!key.read(V.ch.file_only(), list, columns, V.ch.session()) || columns.size() != list.size() * S.index.rows())
     return V.ch.refuse("the opened columns of the table do not lead to its root"), false;
-  for (u64 x : list.draws()) V.st.add_row(g, foldeq_column_row(S, x, foldeq_symbol(eq_gamma, &columns[list.index_of(x) * S.index.rows()]), at));
+  const std::vector<u64> &draws = list.draws();
+  std::vector<Row> col_rows(draws.size());
+  const size_t min_per_thread = S.index.rows() >= 1024 ? 2 : 16;
+  parallel_for(draws.size(), min_per_thread, [&](size_t i) {
+    const u64 x = draws[i];
+    col_rows[i] = foldeq_column_row(S, x, foldeq_symbol(eq_gamma, &columns[list.index_of(x) * S.index.rows()]), at);
+  });
+  for (size_t i = 0; i < col_rows.size(); i++) V.st.add_row(g, std::move(col_rows[i]));
   if (V.notes) {  // for comparing verifiers block by block; the notes change nothing
     const Row first = foldeq_column_row(S, list.draws()[0], foldeq_symbol(eq_gamma, &columns[list.index_of(list.draws()[0]) * S.index.rows()]), at);
     V.note("FOLDEQ: (Col_1)'s target", first.target);

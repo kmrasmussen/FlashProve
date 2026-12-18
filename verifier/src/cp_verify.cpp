@@ -2698,6 +2698,7 @@ static int cpStagesRun(const vector<CpStage> &stages, const char *good, int good
       if (dup2(p[1], STDOUT_FILENO) < 0) _exit(2);
       close(p[1]);
       innerThreads = stages[i].threads;
+      blk::set_verify_threads((unsigned)std::max(1, innerThreads));
       f2b::calls_begin(stages[i].name); // sets the hash-call count to 0: the parent reports its own
 #if BLK_COUNT_HASH_CALLS
       blk::hash_calls_made.store(0, std::memory_order_relaxed); // likewise for the blocks' hash
@@ -3204,6 +3205,7 @@ static int cpPlanMain(int argc, char **argv) {
   in.nthreads = (int)threads;
   if (in.nthreads < 1 || !promptPath || !replyPath) return cpUsage("-plan request wants -prompt and -reply; " THREADS_FORM);
   innerThreads = in.nthreads;
+  blk::set_verify_threads((unsigned)std::max(1, innerThreads));
   CpConf conf;
   needBytes(argv[3], conf.pol, "policy");
   bool odd = false, oP = false, oQ = false;
@@ -3346,6 +3348,7 @@ static int cpMain(int argc, char **argv) {
   if (asked > DIGEST_HALF_BITS) refuse("cp-bits-above-digest");
   cpPolicySays(policy, 0, 0); // checks -policy by its numbers only, before any file is opened
   innerThreads = nthreads; // readWords reads a large file on several threads
+  blk::set_verify_threads((unsigned)std::max(1, innerThreads));
 
   string keyB, entryB, proofB;
   CallInputs about; // what the call is about; the stage request seals it

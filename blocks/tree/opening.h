@@ -27,6 +27,7 @@
 #include "field/field.h"
 #include "hash/hash.h"
 #include "iop/message.h"
+#include "parallel.h"
 #include "tree/positions.h"
 #include "tree/tree.h"
 
@@ -166,14 +167,18 @@ inline void write_opening(Writer &w, const OracleTreeShape &s, const PositionLis
 // seen, unless null: the vertex values seen under this root so far (`TreeValues`), for a tree
 // opened at several lists. A vertex that gets a different value fails the check and sets *clash.
 [[nodiscard]] inline bool check_opening(const Digest &root, const OracleTreeShape &s, const PositionList &list, const Opening &o, TreeValues *seen = nullptr,
-                                        bool *clash = nullptr) {
+                                        bool *clash = nullptr, unsigned threads = 0) {
   if (clash) *clash = false;
   (void)opening_given(s, list); // shape and list fit each other, or the process ends
   if (o.columns.size() != list.size() * s.width() || o.salts.size() != list.size() * s.salt_bytes) return false;
   const LeafHash leaf(s);
   std::vector<Digest> leaves(list.size());
-  for (size_t i = 0; i < list.size(); i++) leaves[i] = leaf(list[i], o.columns.data() + i * s.width(), s.width(), o.salts.data() + i * s.salt_bytes);
-  return tree_check(root, s.tree(), list, leaves, o.given, seen, clash);
+  const size_t min_per_thread = s.width() >= 64 ? 1 : (s.width() >= 16 ? 4 : 16);
+  parallel_for(
+      list.size(), min_per_thread,
+      [&](size_t i) { leaves[i] = leaf(list[i], o.columns.data() + i * s.width(), s.width(), o.salts.data() + i * s.salt_bytes); },
+      threads);
+  return tree_check(root, s.tree(), list, leaves, o.given, seen, clash, threads);
 }
 
 // The verifier's entire step: reads an opening from the channel's proof and checks it. It reports a

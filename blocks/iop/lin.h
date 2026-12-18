@@ -46,6 +46,7 @@
 #include "iop/split.h"
 #include "iop/tensor.h"
 #include "numbers/round_names.h"
+#include "parallel.h"
 #include "tree/tree.h"
 
 namespace blk {
@@ -258,12 +259,19 @@ inline Row lin_dot_row(const LinShape &S, const std::vector<Tensor> &weights, co
                        const VectorLay &w_lay) {
   Row row;
   row.name = "LIN: the row weights on Omega against W at the shared point";
-  std::vector<Tensor> cut;
-  for (const Tensor &g : weights) {
-    BLK_REQUIRE(g.vars() == S.k_row(), "LIN: row weights have one variable for each row bit");
-    tensor_below(g, 0, S.k_row(), S.matrix_rows, cut);
-  }
-  for (Tensor &t : cut) row.add(omega, Part::MAIN, omega_lay.on_table(std::move(t)));
+  std::vector<std::vector<Tensor>> per_weight(weights.size());
+  parallel_for_range(weights.size(), 64, [&](size_t lo, size_t hi) {
+    for (size_t i = lo; i < hi; i++) {
+      const Tensor &g = weights[i];
+      BLK_REQUIRE(g.vars() == S.k_row(), "LIN: row weights have one variable for each row bit");
+      std::vector<Tensor> cut;
+      tensor_below(g, 0, S.k_row(), S.matrix_rows, cut);
+      per_weight[i].reserve(cut.size());
+      for (Tensor &t : cut) per_weight[i].push_back(omega_lay.on_table(std::move(t)));
+    }
+  });
+  for (std::vector<Tensor> &chunk : per_weight)
+    for (Tensor &t : chunk) row.add(omega, Part::MAIN, std::move(t));
   row.add(w, Part::MAIN, w_lay.on_table(Tensor::eq(psi.data(), S.k_col(), -E::one())));
   return row;
 }

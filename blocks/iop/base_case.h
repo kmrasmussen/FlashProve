@@ -43,6 +43,7 @@
 #include "iop/send.h"
 #include "iop/single_rows.h"
 #include "numbers/round_names.h"
+#include "parallel.h"
 
 namespace blk {
 
@@ -233,16 +234,22 @@ inline bool base_verify(VerifierContext &V, const SingleRows &S, BaseMask mask, 
   Opened opened;
   if (!read_opened(V, ids, at, opened)) return false;
   const std::vector<E> y = single_rows_symbols(S, opened, at.size());
-  for (size_t i = 0; i < at.size(); i++) {
+  std::vector<u8> ok(at.size(), 1);
+  parallel_for(at.size(), 16, [&](size_t i) {
     const Opened::Column &star = opened.of.back()[i];
     for (unsigned j = 0; j < S.rows(); j++) {
       const Code &cj = j == 0 ? code : V.st.codes().mask[S.mask_code];
       const u64 x = j == 0 ? at[i] : mask_position(code, cj, at[i]);
       const E masked = (j == 0 ? star.main[0] : star.mask[j - 1]) + lambda * y[i * S.rows() + j];
-      if (symbol_at(cj, x, m[j].data(), r[j].data()) != masked)
-        return V.ch.refuse("BASE: the encoding of the masked message differs from the opened symbols at a listed position"), false;
+      if (symbol_at(cj, x, m[j].data(), r[j].data()) != masked) {
+        ok[i] = 0;
+        break;
+      }
     }
-  }
+  });
+  for (size_t i = 0; i < at.size(); i++)
+    if (!ok[i])
+      return V.ch.refuse("BASE: the encoding of the masked message differs from the opened symbols at a listed position"), false;
   return true;
 }
 
