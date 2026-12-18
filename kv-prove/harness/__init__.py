@@ -74,7 +74,13 @@ from .pq_pki import (
 )
 from .http_server import (
     WireTurnReceipt,
+    ProviderCertSchema,
+    ModelManifestSchema,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    KVProveExtension,
     KVProveServiceState,
+    create_app,
     KVProveHTTPServer,
     compute_response_hash,
     compute_proof_blob_hash,

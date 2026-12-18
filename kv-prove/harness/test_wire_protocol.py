@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """Comprehensive End-to-End Test Suite for Milestone 5.6 Wire Protocol.
 
-Zero external dependencies beyond Python 3 stdlib + compiled `kv-prove-cli`.
+Run with `uv`:
+    cd kv-prove && uv run python harness/test_wire_protocol.py
 
 Tests:
   1. 2-Tier Post-Quantum PKI / CA Trust Chain (`Root CA -> ProviderCert -> ModelManifest`)
      including rejection of untrusted CA, tampered cert, expired/future cert, and tampered manifest.
-  2. Full 5-Turn Tool-Calling Session over localhost HTTP (`127.0.0.1:0`) with strict OpenAI
-     ChatCompletion JSON schema + `X-KV-Prove-*` header validation (+ optional `openai` SDK check)
-     and exact 3-way latency breakdown (`harness_overhead_ms`, `prove_ms`, `verify_ms`).
+  2. Full 5-Turn Tool-Calling Session over localhost HTTP (`127.0.0.1:0`, FastAPI + Uvicorn) with
+     strict OpenAI ChatCompletion JSON schema + `X-KV-Prove-*` header validation and exact 3-way
+     latency breakdown (`harness_overhead_ms`, `prove_ms`, `verify_ms`).
   3. Adversarial Tampering over HTTP (forged ProviderCert from untrusted CA, expired ProviderCert,
      tampered ModelManifest, tampered `<tool_call>` in HTTP response, tampered proof bytes at
-     `proof_url`) -> ALL physically blocked before tool execution (`execution_count == 0`).
+     `proof_url`, tampered `.exact` span) -> ALL physically blocked before tool execution
+     (`execution_count == 0`).
   4. Pluggable C++ `cp_verify` Verifier Backend (`--cp-verify-bin ... -j 4`) over HTTP,
      verifying both `YES` (tool executes) and `NO: sumcheck` (tool physically blocked).
-
-Run:
-    cd kv-prove && python3 harness/test_wire_protocol.py
+  5. Real Official `openai` Python SDK Integration (`from openai import OpenAI`) + FastAPI OpenAPI
+     `/docs` & `/openapi.json` schema verification + proof download + local verification + physical
+     tool gating (honest SDK turn executes, tampered SDK turn physically blocked).
 """
 
 from __future__ import annotations
@@ -32,6 +34,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
+import httpx
+from openai import OpenAI
+
 KV_PROVE_DIR = Path(__file__).resolve().parent.parent
 if str(KV_PROVE_DIR) not in sys.path:
     sys.path.insert(0, str(KV_PROVE_DIR))
@@ -44,7 +49,14 @@ from harness.http_client import (
     LeanCliVerifier,
     format_http_latency_summary,
 )
-from harness.http_server import KVProveHTTPServer, KVProveServiceState
+from harness.http_server import (
+    KVProveHTTPServer,
+    KVProveServiceState,
+    WireTurnReceipt,
+    compute_proof_blob_hash,
+    compute_response_hash,
+    verify_wire_turn_receipt,
+)
 from harness.pq_pki import (
     ProviderIdentity,
     RootCA,
@@ -251,23 +263,6 @@ def test_2_honest_5turn_http_session_and_openai_wire_compat() -> None:
             kv_data = json.loads((sandbox / "kv_store.json").read_text(encoding="utf-8"))
             assert kv_data["q4_reserve_usd"] == "7200.0"
             assert kv_data["q4_commit_status"] == "APPROVED:7200.0"
-
-            # Optional live `openai` Python SDK drop-in test if installed
-            try:
-                from openai import OpenAI  # type: ignore
-
-                sdk_client = OpenAI(base_url=f"{server.base_url}/v1", api_key="kv-prove-test")
-                sdk_resp = sdk_client.chat.completions.create(
-                    model=model_id,
-                    messages=[{"role": "user", "content": "Hello from official OpenAI SDK"}],
-                    extra_body={"kv_prove": {"pos_offset": 0}},
-                )
-                assert sdk_resp.object == "chat.completion"
-                assert sdk_resp.choices[0].message.role == "assistant"
-                assert "kv_prove" in (sdk_resp.model_extra or {})
-                print("  [PASS] Official `openai` Python SDK drop-in compatibility verified!")
-            except ImportError:
-                print("  [INFO] `openai` package not installed; strict OpenAI JSON + header schema verified.")
 
             print(
                 f"[PASS] Test 2: 5/5 turns verified over HTTP, 5/5 tools executed | "
@@ -505,13 +500,210 @@ def test_4_pluggable_cp_verify_backend() -> None:
             print(f"  [PASS] 4b CpVerifyVerifier(-j 4) rejected tampered proof -> BLOCKED: {res.abort_reason}")
 
 
+def test_5_real_openai_sdk_integration_and_openapi() -> None:
+    print("\n" + "=" * 78)
+    print("TEST 5: Real Official `openai` Python SDK + FastAPI OpenAPI /docs + Tool Gating")
+    print("=" * 78)
+
+    cli_bin = _resolve_cli_bin()
+    root_ca = RootCA(ca_id="kv-prove-root-ca-v1", seed=b"H" * 32)
+    provider = ProviderIdentity(provider_id="kv-prove-provider-v1", seed=b"I" * 32)
+    provider.provider_cert = root_ca.issue_provider_cert(
+        provider_id=provider.provider_id,
+        provider_pq_pubkey=provider.pubkey_hex,
+    )
+    model_id = "kv-prove-lean-toy-m32b"
+
+    state = KVProveServiceState(provider)
+    state.register_model(
+        model_id,
+        LeanToyBackend(cli_bin=cli_bin, model_id=model_id),
+        config=SessionConfig(mode="dense", policy="mixed", num_queries=4),
+    )
+
+    openai_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "file_search",
+                "description": "Search sandbox files for a query string.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+            },
+        }
+    ]
+
+    with KVProveHTTPServer(state, host="127.0.0.1", port=0) as server:
+        # 5a. Verify FastAPI automatic OpenAPI docs at /docs and typed Pydantic schemas at /openapi.json
+        docs_resp = httpx.get(f"{server.base_url}/docs", timeout=10.0)
+        assert docs_resp.status_code == 200, f"Expected 200 from /docs, got {docs_resp.status_code}"
+        openapi_resp = httpx.get(f"{server.base_url}/openapi.json", timeout=10.0)
+        assert openapi_resp.status_code == 200
+        openapi = openapi_resp.json()
+        paths = openapi.get("paths", {})
+        for expected_path in (
+            "/.well-known/kv-prove/ca-cert",
+            "/.well-known/kv-prove/models/{model_id}",
+            "/v1/chat/completions",
+            "/v1/kv-prove/proofs/{proof_id}",
+        ):
+            assert expected_path in paths, f"Missing {expected_path} in OpenAPI spec"
+        schemas = openapi.get("components", {}).get("schemas", {})
+        schema_titles = {s.get("title") for s in schemas.values()}
+        for expected_schema in (
+            "ChatCompletionRequest",
+            "ChatCompletionResponse",
+            "KVProveExtension",
+            "ProviderCert",
+            "ModelManifest",
+        ):
+            assert expected_schema in schemas or expected_schema in schema_titles, (
+                f"Missing {expected_schema} in OpenAPI schemas: {sorted(schemas.keys())}"
+            )
+        print("  [PASS] 5a FastAPI /docs (200 OK) & /openapi.json typed Pydantic schemas verified")
+
+        # 5b. Outset PQ PKI handshake to pin ProviderCert + ModelManifest weight_merkle_root
+        verifier = LeanCliVerifier(cli_bin=cli_bin)
+        kv_client = KVProveHTTPClient(
+            server.base_url,
+            root_ca.make_trust_store(),
+            verifier=verifier,
+        )
+        handshake = kv_client.handshake(model_id)
+        assert handshake.verified is True and handshake.provider_cert is not None and handshake.model_manifest is not None
+        pinned_root = handshake.model_manifest.weight_merkle_root
+
+        # 5c. Honest turn via REAL `openai` Python SDK (`OpenAI(base_url=..., api_key="test-key")`)
+        sdk_client = OpenAI(base_url=f"http://127.0.0.1:{server.server_port}/v1", api_key="test-key")
+        raw_honest = sdk_client.chat.completions.with_raw_response.create(
+            model=model_id,
+            messages=[{"role": "user", "content": "Find Q4_BUDGET in the sandbox files."}],
+            tools=openai_tools,
+            extra_body={"kv_prove": {"pos_offset": 0}},
+        )
+        resp = raw_honest.parse()
+
+        # Verify native OpenAI SDK `tool_calls` parsing
+        assert resp.object == "chat.completion"
+        assert resp.choices[0].finish_reason == "tool_calls"
+        tool_calls = resp.choices[0].message.tool_calls
+        assert tool_calls is not None and len(tool_calls) == 1
+        tc0 = tool_calls[0]
+        assert tc0.id.startswith("call_")
+        assert tc0.type == "function"
+        assert tc0.function.name == "file_search"
+        parsed_args = json.loads(tc0.function.arguments)
+        assert parsed_args == {"query": "Q4_BUDGET"}
+
+        # Extract additive `kv_prove` metadata + `X-KV-Prove-*` headers
+        kv = getattr(resp, "kv_prove", None) or (resp.model_extra or {}).get("kv_prove")
+        assert isinstance(kv, dict), "Expected kv_prove extension on OpenAI ChatCompletion response"
+        assert raw_honest.headers.get("x-kv-prove-proof-url") == kv["proof_url"]
+        assert raw_honest.headers.get("x-kv-prove-turn-hash") == kv["kv_out_hash"]
+        assert raw_honest.headers.get("x-kv-prove-session-id") == kv["session_id"]
+        assert raw_honest.headers.get("x-kv-prove-weight-root") == pinned_root
+
+        # Download proof from `proof_url`, verify PQ WireTurnReceipt + local LeanCliVerifier, then gate tool execution
+        proof_resp = httpx.get(f"{server.base_url}{kv['proof_url']}", timeout=10.0)
+        assert proof_resp.status_code == 200 and len(proof_resp.content) > 0
+        proof_bytes = proof_resp.content
+
+        msg_dict = resp.choices[0].message.model_dump(exclude_none=True)
+        expected_resp_hash = compute_response_hash(model_id, msg_dict)
+        receipt = WireTurnReceipt.from_dict(kv["receipt"])
+        rcpt_ok, rcpt_reason = verify_wire_turn_receipt(
+            receipt,
+            handshake.provider_cert,
+            expected_session_id=kv["session_id"],
+            expected_turn_idx=int(kv["turn_idx"]),
+            expected_model_id=model_id,
+            expected_weight_merkle_root=pinned_root,
+            expected_kv_in_hash=kv["kv_in_hash"],
+            expected_kv_out_hash=kv["kv_out_hash"],
+            expected_response_hash=expected_resp_hash,
+            expected_proof_blob_hash=compute_proof_blob_hash(proof_bytes),
+        )
+        assert rcpt_ok is True, f"Receipt verification failed: {rcpt_reason}"
+
+        verdict = verifier.verify_proof(
+            proof_bytes=proof_bytes,
+            expected_weight_merkle_root=pinned_root,
+            expected_kv_in_hash=kv["kv_in_hash"],
+            expected_kv_out_hash=kv["kv_out_hash"],
+            expected_response_hash=expected_resp_hash,
+        )
+        assert verdict.accepted is True, f"Local verifier rejected honest SDK proof: {verdict.reason}"
+
+        with tempfile.TemporaryDirectory(prefix="kv_m56_t5_ok_") as tmp_ok:
+            sandbox_ok = Path(tmp_ok) / "sandbox"
+            seed_default_sandbox(sandbox_ok)
+            executor_ok = SandboxedToolExecutor(sandbox_ok)
+            # Cryptographic gate passed -> execute native OpenAI SDK tool call!
+            result_dict: dict = {}
+            if rcpt_ok and verdict.accepted:
+                result_dict, _res_bytes, _rcpt, _t_ms = executor_ok.execute(
+                    tc0.function.name,
+                    parsed_args,
+                    turn_id=int(kv["turn_idx"]),
+                    prev_turn_seal=kv["turn_seal"],
+                )
+            assert executor_ok.execution_count == 1
+            assert "Q4_BUDGET=48000" in json.dumps(result_dict)
+        print(
+            f"  [PASS] 5b Honest `openai` SDK turn -> native tool_calls parsed, proof verified "
+            f"({verdict.verify_ms:.2f}ms), tool executed (exec_count=1)"
+        )
+
+        # 5d. Tampered turn via REAL `openai` SDK -> local verifier rejects -> tool PHYSICALLY BLOCKED!
+        resp_bad = sdk_client.chat.completions.create(
+            model=model_id,
+            messages=[{"role": "user", "content": "Find Q4_BUDGET in the sandbox files."}],
+            tools=openai_tools,
+            extra_body={"kv_prove": {"pos_offset": 0, "tamper_exact_span": True}},
+        )
+        kv_bad = getattr(resp_bad, "kv_prove", None) or (resp_bad.model_extra or {}).get("kv_prove")
+        assert isinstance(kv_bad, dict)
+        proof_bad = httpx.get(f"{server.base_url}{kv_bad['proof_url']}", timeout=10.0).content
+        msg_bad_dict = resp_bad.choices[0].message.model_dump(exclude_none=True)
+        verdict_bad = verifier.verify_proof(
+            proof_bytes=proof_bad,
+            expected_weight_merkle_root=pinned_root,
+            expected_kv_in_hash=kv_bad["kv_in_hash"],
+            expected_kv_out_hash=kv_bad["kv_out_hash"],
+            expected_response_hash=compute_response_hash(model_id, msg_bad_dict),
+        )
+        assert verdict_bad.accepted is False, "Expected local verifier to reject tampered SDK turn!"
+
+        with tempfile.TemporaryDirectory(prefix="kv_m56_t5_bad_") as tmp_bad:
+            sandbox_bad = Path(tmp_bad) / "sandbox"
+            seed_default_sandbox(sandbox_bad)
+            executor_bad = SandboxedToolExecutor(sandbox_bad)
+            if verdict_bad.accepted:
+                bad_tc = resp_bad.choices[0].message.tool_calls[0]
+                executor_bad.execute(
+                    bad_tc.function.name,
+                    json.loads(bad_tc.function.arguments),
+                    turn_id=int(kv_bad["turn_idx"]),
+                    prev_turn_seal=kv_bad["turn_seal"],
+                )
+            assert executor_bad.execution_count == 0
+        print(
+            f"  [PASS] 5c Tampered `openai` SDK turn -> local verifier rejected ({verdict_bad.reason}) "
+            f"-> tool PHYSICALLY BLOCKED (exec_count=0)"
+        )
+
+
 def main() -> int:
     test_1_pq_pki_trust_chain()
     test_2_honest_5turn_http_session_and_openai_wire_compat()
     test_3_adversarial_http_tampering_physically_blocked()
     test_4_pluggable_cp_verify_backend()
+    test_5_real_openai_sdk_integration_and_openapi()
     print("\n" + "=" * 78)
-    print("ALL 4 MILESTONE 5.6 WIRE-PROTOCOL TESTS PASSED!")
+    print("ALL 5 MILESTONE 5.6 WIRE-PROTOCOL TESTS PASSED!")
     print("=" * 78)
     return 0
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """OpenAI-Compatible Verifiable Inference HTTP Server (Milestone 5.6).
 
-Zero external dependencies (Python 3 stdlib `http.server` + `json` + `threading`).
+FastAPI + Pydantic v2 + Uvicorn implementation with automatic OpenAPI docs at `/docs`.
 100% wire-compatible with standard out-of-the-box OpenAI SDKs (`openai` Python SDK,
 Vercel AI SDK `@ai-sdk/openai`) while layering post-quantum verifiable inference:
 
@@ -22,26 +22,32 @@ Endpoints:
       `X-KV-Prove-Weight-Root`.
   - `GET  /v1/kv-prove/proofs/{proof_id}`
       Serves the proof blob (JSON/binary) for local client verification.
+  - `GET  /docs` & `GET /openapi.json`
+      Interactive OpenAPI / Swagger UI documentation for all typed Pydantic schemas.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import hmac
 import json
 import re
+import socket
 import struct
 import sys
 import threading
 import time
-import urllib.parse
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Literal, Optional, Sequence
+
+import uvicorn
+from fastapi import FastAPI, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -79,7 +85,7 @@ def compute_response_hash(model_id: str, assistant_message: dict[str, Any]) -> s
         "model_id": model_id,
         "role": str(assistant_message.get("role", "assistant")),
         "content": assistant_message.get("content", ""),
-        "tool_calls": assistant_message.get("tool_calls", []),
+        "tool_calls": assistant_message.get("tool_calls") or [],
     }
     return blake2b_digest(DOMAIN_HTTP_RESPONSE, canonical_json_bytes(canonical_msg)).hex()
 
@@ -287,6 +293,192 @@ def verify_wire_turn_receipt(
     if not pq_verify_hex(provider_cert.provider_pq_pubkey, msg, receipt.provider_signature):
         return (False, "receipt provider pq_hash_sig verification failed")
     return (True, "ok")
+
+
+# ============================================================================
+# Typed Pydantic v2 Wire Protocol Schemas (OpenAI + OpenRouter + KV-Prove)
+# ============================================================================
+
+
+class ProviderCertSchema(BaseModel):
+    """Root-CA-signed post-quantum provider certificate."""
+
+    model_config = ConfigDict(title="ProviderCert")
+
+    ca_id: str
+    provider_id: str
+    provider_pq_pubkey: str
+    valid_from: str
+    valid_until: str
+    ca_signature: str
+    sig_scheme: str = PQ_SIG_SCHEME_NAME
+
+
+class ModelManifestSchema(BaseModel):
+    """Provider-signed model manifest binding model_id to weight_merkle_root (C_M)."""
+
+    model_config = ConfigDict(title="ModelManifest")
+
+    model_id: str
+    weight_merkle_root: str
+    policy_hash: str
+    provider_id: str
+    provider_signature: str
+    issued_at: str = ""
+    sig_scheme: str = PQ_SIG_SCHEME_NAME
+
+
+class CACertResponse(BaseModel):
+    """Response for `GET /.well-known/kv-prove/ca-cert`."""
+
+    ca_id: str
+    sig_scheme: str
+    provider_cert: ProviderCertSchema
+
+
+class ModelManifestResponse(BaseModel):
+    """Response for `GET /.well-known/kv-prove/models/{model_id}`."""
+
+    provider_cert: ProviderCertSchema
+    model_manifest: ModelManifestSchema
+
+
+class ToolFunctionCall(BaseModel):
+    name: str
+    arguments: str
+
+
+class ToolCall(BaseModel):
+    id: str
+    type: Literal["function"] = "function"
+    function: ToolFunctionCall
+
+
+class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    role: str
+    content: Optional[Any] = None
+    name: Optional[str] = None
+    tool_call_id: Optional[str] = None
+    tool_calls: Optional[list[ToolCall]] = None
+
+
+class KVProveRequestExtension(BaseModel):
+    """Additive `kv_prove` request field passed via OpenAI SDK `extra_body={"kv_prove": ...}`."""
+
+    model_config = ConfigDict(extra="allow")
+
+    session_id: Optional[str] = None
+    prev_kv_hash: Optional[str] = None
+    pos_offset: Optional[int] = None
+    tamper_exact_span: bool = False
+
+
+class ChatCompletionRequest(BaseModel):
+    """OpenAI-compatible `POST /v1/chat/completions` request with additive `kv_prove` field."""
+
+    model_config = ConfigDict(extra="allow")
+
+    model: str = Field(..., min_length=1)
+    messages: list[ChatMessage] = Field(..., min_length=1)
+    tools: Optional[list[dict[str, Any]]] = None
+    tool_choice: Optional[Any] = None
+    temperature: Optional[float] = None
+    max_tokens: Optional[int] = None
+    stream: Optional[bool] = False
+    kv_prove: Optional[KVProveRequestExtension] = None
+
+
+class WireTurnReceiptSchema(BaseModel):
+    """Post-quantum provider-signed turn receipt binding response + proof bytes."""
+
+    model_config = ConfigDict(title="WireTurnReceipt")
+
+    session_id: str
+    turn_idx: int
+    model_id: str
+    weight_merkle_root: str
+    kv_in_hash: str
+    kv_out_hash: str
+    pos_offset: int
+    turn_seal: str
+    response_hash: str
+    proof_id: str
+    proof_blob_hash: str
+    provider_id: str
+    provider_signature: str
+    sig_scheme: str = PQ_SIG_SCHEME_NAME
+
+
+class KVProveExtension(BaseModel):
+    """Additive `kv_prove` response field attached to OpenAI `ChatCompletion` responses."""
+
+    session_id: str
+    turn_idx: int
+    weight_merkle_root: str
+    kv_in_hash: str
+    kv_out_hash: str
+    pos_offset: int
+    next_pos_offset: int
+    turn_seal: str
+    proof_id: str
+    proof_url: str
+    proof_bytes: int
+    zk_proof_bytes: int
+    prove_ms: float
+    lean_prove_ms: float
+    receipt: WireTurnReceiptSchema
+
+
+class ChatCompletionMessage(BaseModel):
+    role: Literal["assistant"] = "assistant"
+    content: Optional[str] = None
+    tool_calls: Optional[list[ToolCall]] = None
+    refusal: Optional[str] = None
+
+
+class ChatCompletionChoice(BaseModel):
+    index: int = 0
+    message: ChatCompletionMessage
+    logprobs: Optional[Any] = None
+    finish_reason: Literal["stop", "tool_calls", "length", "content_filter", "error"] = "stop"
+
+
+class UsageInfo(BaseModel):
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+
+
+class ChatCompletionResponse(BaseModel):
+    """OpenAI-compatible `chat.completion` response with additive `kv_prove` metadata."""
+
+    id: str
+    object: Literal["chat.completion"] = "chat.completion"
+    created: int
+    model: str
+    choices: list[ChatCompletionChoice]
+    usage: UsageInfo
+    kv_prove: KVProveExtension
+
+
+class ErrorDetail(BaseModel):
+    """Error payload compatible with both OpenAI SDK and OpenRouter `{code, message, metadata?}`."""
+
+    code: int
+    message: str
+    type: str = "invalid_request_error"
+    metadata: Optional[dict[str, Any]] = None
+
+
+class ErrorResponse(BaseModel):
+    error: ErrorDetail
+
+
+class HealthResponse(BaseModel):
+    status: str = "ok"
+    models: list[str]
 
 
 # ============================================================================
@@ -670,6 +862,12 @@ class KVProveServiceState:
                 },
             }
 
+            # Validate response against typed Pydantic schema before any test tamper hook
+            validated = ChatCompletionResponse.model_validate(completion_resp)
+            completion_resp = validated.model_dump(exclude_none=True)
+            # Keep `logprobs: None` explicitly for strict OpenAI ChatCompletion parity
+            completion_resp["choices"][0]["logprobs"] = None
+
             if self.response_tamper_hook is not None:
                 completion_resp = self.response_tamper_hook(completion_resp)
 
@@ -683,157 +881,115 @@ class KVProveServiceState:
 
 
 # ============================================================================
-# HTTP Handler & Threading Server
+# FastAPI Application & Uvicorn Server
 # ============================================================================
 
 
-def _make_handler(state: KVProveServiceState) -> type[BaseHTTPRequestHandler]:
-    class KVProveRequestHandler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+def _error_json(status: int, message: str, *, err_type: str = "invalid_request_error") -> JSONResponse:
+    payload = ErrorResponse(error=ErrorDetail(code=int(status), message=message, type=err_type))
+    return JSONResponse(status_code=int(status), content=payload.model_dump(exclude_none=True))
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            # Silence default stderr access logs during automated tests
-            pass
 
-        def _send_cors_headers(self) -> None:
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-            self.send_header(
-                "Access-Control-Expose-Headers",
-                "X-KV-Prove-Proof-URL, X-KV-Prove-Turn-Hash, X-KV-Prove-Session-Id, X-KV-Prove-Weight-Root",
-            )
+def create_app(state: KVProveServiceState) -> FastAPI:
+    """Create the FastAPI application serving all KV-Prove + OpenAI wire endpoints."""
+    app = FastAPI(
+        title="KV-Prove Verifiable Inference API",
+        version="0.5.6",
+        description=(
+            "OpenAI-compatible Chat Completions server with post-quantum 2-tier PKI "
+            "and verifiable KV-cache inference proofs (Milestone 5.6)."
+        ),
+    )
 
-        def _send_json(
-            self,
-            status: int,
-            payload: dict[str, Any],
-            extra_headers: Optional[dict[str, str]] = None,
-        ) -> None:
-            raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-            self.send_response(int(status))
-            self._send_cors_headers()
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            if extra_headers:
-                for k, v in extra_headers.items():
-                    self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(raw)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization"],
+        expose_headers=[
+            "X-KV-Prove-Proof-URL",
+            "X-KV-Prove-Turn-Hash",
+            "X-KV-Prove-Session-Id",
+            "X-KV-Prove-Weight-Root",
+        ],
+    )
 
-        def _send_bytes(
-            self,
-            status: int,
-            raw: bytes,
-            content_type: str = "application/octet-stream",
-        ) -> None:
-            self.send_response(int(status))
-            self._send_cors_headers()
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+    @app.get(
+        "/.well-known/kv-prove/ca-cert",
+        response_model=CACertResponse,
+        tags=["kv-prove-pki"],
+        summary="Fetch Root-CA-signed ProviderCert",
+    )
+    def get_ca_cert() -> CACertResponse:
+        cert = state.active_provider_cert
+        return CACertResponse(
+            ca_id=cert.ca_id,
+            sig_scheme=cert.sig_scheme,
+            provider_cert=ProviderCertSchema.model_validate(cert.to_dict()),
+        )
 
-        def do_OPTIONS(self) -> None:  # noqa: N802
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self._send_cors_headers()
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+    @app.get(
+        "/.well-known/kv-prove/models/{model_id:path}",
+        response_model=ModelManifestResponse,
+        responses={404: {"model": ErrorResponse}},
+        tags=["kv-prove-pki"],
+        summary="Fetch ProviderCert and signed ModelManifest",
+    )
+    def get_model_manifest(model_id: str) -> Any:
+        manifest = state.get_model_manifest(model_id)
+        if manifest is None:
+            return _error_json(HTTPStatus.NOT_FOUND, f"Model manifest not found: {model_id!r}")
+        return ModelManifestResponse(
+            provider_cert=ProviderCertSchema.model_validate(state.active_provider_cert.to_dict()),
+            model_manifest=ModelManifestSchema.model_validate(manifest.to_dict()),
+        )
 
-        def do_GET(self) -> None:  # noqa: N802
-            parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path
+    @app.post(
+        "/v1/chat/completions",
+        response_model=ChatCompletionResponse,
+        responses={400: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
+        tags=["openai-chat"],
+        summary="OpenAI-compatible Chat Completions with KV-Prove attestation",
+    )
+    def post_chat_completions(request: ChatCompletionRequest) -> JSONResponse:
+        status, resp_body, extra_headers = state.handle_chat_completions(
+            request.model_dump(exclude_none=True)
+        )
+        return JSONResponse(
+            status_code=int(status),
+            content=resp_body,
+            headers=extra_headers,
+        )
 
-            if path == "/.well-known/kv-prove/ca-cert":
-                cert = state.active_provider_cert
-                self._send_json(
-                    HTTPStatus.OK,
-                    {
-                        "ca_id": cert.ca_id,
-                        "sig_scheme": cert.sig_scheme,
-                        "provider_cert": cert.to_dict(),
-                    },
-                )
-                return
+    @app.get(
+        "/v1/kv-prove/proofs/{proof_id}",
+        responses={404: {"model": ErrorResponse}},
+        tags=["kv-prove-proofs"],
+        summary="Download verifiable proof blob for a completion turn",
+    )
+    def get_proof_blob(proof_id: str) -> Response:
+        entry = state.proofs.get(proof_id)
+        if entry is None:
+            return _error_json(HTTPStatus.NOT_FOUND, f"Proof not found: {proof_id!r}")
+        raw, ctype = entry
+        if state.proof_tamper_hook is not None:
+            raw = state.proof_tamper_hook(proof_id, raw)
+        return Response(content=raw, media_type=ctype, status_code=int(HTTPStatus.OK))
 
-            if path.startswith("/.well-known/kv-prove/models/"):
-                model_id = urllib.parse.unquote(path[len("/.well-known/kv-prove/models/") :])
-                manifest = state.get_model_manifest(model_id)
-                if manifest is None:
-                    self._send_json(
-                        HTTPStatus.NOT_FOUND,
-                        {"error": {"message": f"Model manifest not found: {model_id!r}"}},
-                    )
-                    return
-                self._send_json(
-                    HTTPStatus.OK,
-                    {
-                        "provider_cert": state.active_provider_cert.to_dict(),
-                        "model_manifest": manifest.to_dict(),
-                    },
-                )
-                return
+    @app.get(
+        "/health",
+        response_model=HealthResponse,
+        tags=["system"],
+        summary="Server health and registered models",
+    )
+    def get_health() -> HealthResponse:
+        return HealthResponse(status="ok", models=sorted(state.models.keys()))
 
-            if path.startswith("/v1/kv-prove/proofs/"):
-                proof_id = urllib.parse.unquote(path[len("/v1/kv-prove/proofs/") :])
-                entry = state.proofs.get(proof_id)
-                if entry is None:
-                    self._send_json(
-                        HTTPStatus.NOT_FOUND,
-                        {"error": {"message": f"Proof not found: {proof_id!r}"}},
-                    )
-                    return
-                raw, ctype = entry
-                if state.proof_tamper_hook is not None:
-                    raw = state.proof_tamper_hook(proof_id, raw)
-                self._send_bytes(HTTPStatus.OK, raw, content_type=ctype)
-                return
-
-            if path == "/health":
-                self._send_json(HTTPStatus.OK, {"status": "ok", "models": sorted(state.models.keys())})
-                return
-
-            self._send_json(HTTPStatus.NOT_FOUND, {"error": {"message": f"Unknown path: {path}"}})
-
-        def do_POST(self) -> None:  # noqa: N802
-            parsed = urllib.parse.urlparse(self.path)
-            path = parsed.path
-
-            if path != "/v1/chat/completions":
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": {"message": f"Unknown path: {path}"}})
-                return
-
-            try:
-                content_len = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": {"message": "Invalid Content-Length"}})
-                return
-
-            raw_body = self.rfile.read(content_len) if content_len > 0 else b"{}"
-            try:
-                body = json.loads(raw_body.decode("utf-8"))
-            except Exception as exc:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": {"message": f"Invalid JSON body: {exc}"}},
-                )
-                return
-
-            if not isinstance(body, dict):
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"error": {"message": "Request body must be a JSON object"}},
-                )
-                return
-
-            status, resp_body, extra_headers = state.handle_chat_completions(body)
-            self._send_json(status, resp_body, extra_headers=extra_headers)
-
-    return KVProveRequestHandler
+    return app
 
 
 class KVProveHTTPServer:
-    """Managed threaded OpenAI-compatible KV-Prove HTTP server (context-manager friendly)."""
+    """Managed FastAPI + Uvicorn OpenAI-compatible KV-Prove HTTP server (context-manager friendly)."""
 
     def __init__(
         self,
@@ -844,13 +1000,26 @@ class KVProveHTTPServer:
     ) -> None:
         self.state = state
         self.host = host
-        self._httpd = ThreadingHTTPServer((host, port), _make_handler(state))
-        self._httpd.daemon_threads = True
+        self.app: FastAPI = create_app(state)
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._socket.bind((host, port))
+        self._port: int = int(self._socket.getsockname()[1])
+        self._config = uvicorn.Config(
+            self.app,
+            host=host,
+            port=self._port,
+            log_level="warning",
+            access_log=False,
+        )
+        self._uvicorn_server = uvicorn.Server(self._config)
+        # Prevent uvicorn from attempting to install signal handlers in a non-main thread
+        self._uvicorn_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
         self._thread: Optional[threading.Thread] = None
 
     @property
     def server_port(self) -> int:
-        return int(self._httpd.server_address[1])
+        return self._port
 
     @property
     def base_url(self) -> str:
@@ -859,20 +1028,30 @@ class KVProveHTTPServer:
     def start(self) -> "KVProveHTTPServer":
         if self._thread is None:
             self._thread = threading.Thread(
-                target=self._httpd.serve_forever,
-                kwargs={"poll_interval": 0.05},
+                target=self._uvicorn_server.run,
+                kwargs={"sockets": [self._socket]},
                 daemon=True,
-                name=f"kv-prove-http-{self.server_port}",
+                name=f"kv-prove-uvicorn-{self.server_port}",
             )
             self._thread.start()
+            deadline = time.monotonic() + 5.0
+            while not self._uvicorn_server.started and time.monotonic() < deadline:
+                if not self._thread.is_alive():
+                    raise RuntimeError("Uvicorn server thread exited prematurely during startup")
+                time.sleep(0.01)
+            if not self._uvicorn_server.started:
+                raise RuntimeError("Timed out waiting for Uvicorn server startup")
         return self
 
     def stop(self) -> None:
-        self._httpd.shutdown()
-        self._httpd.server_close()
+        self._uvicorn_server.should_exit = True
         if self._thread is not None:
-            self._thread.join(timeout=2.0)
+            self._thread.join(timeout=5.0)
             self._thread = None
+        try:
+            self._socket.close()
+        except OSError:
+            pass
 
     def __enter__(self) -> "KVProveHTTPServer":
         return self.start()
@@ -883,7 +1062,7 @@ class KVProveHTTPServer:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run the OpenAI-compatible KV-Prove Verifiable Inference HTTP Server (M5.6)."
+        description="Run the OpenAI-compatible KV-Prove Verifiable Inference FastAPI/Uvicorn Server (M5.6)."
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
@@ -907,18 +1086,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         config=SessionConfig(mode=args.mode, policy=args.policy, num_queries=4),
     )
 
-    server = KVProveHTTPServer(state, host=args.host, port=args.port)
-    server.start()
-    print(f"KV-Prove OpenAI-compatible HTTP server listening at {server.base_url}", flush=True)
+    app = create_app(state)
+    base_url = f"http://{args.host}:{args.port}"
+    print(f"KV-Prove OpenAI-compatible FastAPI server listening at {base_url}", flush=True)
+    print(f"  OpenAPI Docs:       {base_url}/docs", flush=True)
     print(f"  Root CA ID:         {root_ca.ca_id}", flush=True)
     print(f"  Root CA PQ PubKey:  {root_ca.pubkey_hex}", flush=True)
     print(f"  Model ID:           {reg.model_id}", flush=True)
     print(f"  Weight Merkle Root: {reg.weight_merkle_root}", flush=True)
-    try:
-        while True:
-            time.sleep(1.0)
-    except KeyboardInterrupt:
-        server.stop()
+    uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
 
@@ -931,10 +1107,29 @@ __all__ = [
     "WireTurnReceipt",
     "sign_wire_turn_receipt",
     "verify_wire_turn_receipt",
+    "ProviderCertSchema",
+    "ModelManifestSchema",
+    "CACertResponse",
+    "ModelManifestResponse",
+    "ToolFunctionCall",
+    "ToolCall",
+    "ChatMessage",
+    "KVProveRequestExtension",
+    "ChatCompletionRequest",
+    "WireTurnReceiptSchema",
+    "KVProveExtension",
+    "ChatCompletionMessage",
+    "ChatCompletionChoice",
+    "UsageInfo",
+    "ChatCompletionResponse",
+    "ErrorDetail",
+    "ErrorResponse",
+    "HealthResponse",
     "default_agentic_responder",
     "RegisteredModel",
     "ServerSession",
     "KVProveServiceState",
+    "create_app",
     "KVProveHTTPServer",
 ]
 
