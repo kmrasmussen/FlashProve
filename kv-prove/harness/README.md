@@ -53,3 +53,52 @@ Raw Prompt / Verified Tool Output
 | `backends.py` | `VerifiableBackend` protocol + live `LeanToyBackend` (with outset `C_M` + signed `ProviderManifest`), Milestone 6 `FlashProveCUDABackend`, and Project 2 `VLLMGreenCtxBackend`. |
 | `agent_runner.py` | Outset `ProviderManifest` handshake, pre-action cryptographically gated 5-turn agent loop, physical tool-blocking enforcement, `session_bundle.json` writer, offline third-party `audit_session_bundle()`, and telemetry formatter. |
 | `test_e2e_harness.py` | 6-test automated suite: (1) honest 5-turn session, (2) adversarial `<tool_call>` tampering with physical tool blocking (`execution_count == 0`), (3) 3-vector `InputReceipt` forgery rejection, (4) BPE split-token & straddling delimiter boundary safety, (5) post-quantum `ProviderManifest` outset handshake & forgery rejection, (6) post-quantum `pq_hash_sig` public-key `InputReceipt` + offline third-party `session_bundle.json` audit. |
+| `pq_pki.py` | **M5.6** 2-tier 100% hash-based post-quantum PKI (`RootCATrustStore` -> `ProviderCert` -> `ModelManifest`) over Merkle-WOTS+ / BLAKE2b-256 (zero ECC). |
+| `http_server.py` | **M5.6** Zero-dep OpenAI-compatible HTTP server (`/.well-known/kv-prove/ca-cert`, `/.well-known/kv-prove/models/{model_id}`, `POST /v1/chat/completions`, `GET /v1/kv-prove/proofs/{proof_id}`). |
+| `http_client.py` | **M5.6** Zero-dep HTTP client with PQ CA chain handshake, pluggable local verifiers (`LeanCliVerifier` + C++ `CpVerifyVerifier` `-j <N>`), physical tool gating, and 3-way latency breakdown (`harness_overhead_ms`, `prove_ms`, `verify_ms`). |
+| `test_wire_protocol.py` | **M5.6** End-to-end HTTP wire-protocol test suite: PQ CA chain, 5-turn HTTP tool-calling session, OpenAI SDK wire schema, adversarial tampering (forged CA/cert/manifest/`<tool_call>`/proof bytes -> all physically blocked), and `cp_verify -j <N>` verifier integration. |
+
+## Milestone 5.6: OpenAI-Compatible Wire Protocol & Drop-In SDK Usage
+
+Run the M5.6 end-to-end HTTP wire-protocol test suite:
+
+```bash
+cd kv-prove && python3 harness/test_wire_protocol.py
+```
+
+### Drop-in Usage with Official `openai` Python SDK
+
+`POST /v1/chat/completions` returns every standard OpenAI `ChatCompletion` field (`id`, `object`, `created`, `model`, `choices[0].message.tool_calls`, `usage`), with `kv_prove` as an additive top-level JSON field and `X-KV-Prove-Proof-URL` / `X-KV-Prove-Turn-Hash` response headers:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="kv-prove-local")
+resp = client.chat.completions.create(
+    model="kv-prove-lean-toy-m32b",
+    messages=[{"role": "user", "content": "Find Q4_BUDGET and compute the 15% reserve."}],
+    extra_body={"kv_prove": {"pos_offset": 0}},
+)
+kv = resp.model_extra["kv_prove"]  # { session_id, turn_idx, kv_in_hash, kv_out_hash, proof_url, receipt }
+print(resp.choices[0].message.tool_calls, kv["proof_url"])
+```
+
+### Drop-in Usage with Vercel AI SDK (`@ai-sdk/openai`)
+
+```ts
+import { createOpenAI } from "@ai-sdk/openai";
+import { generateText } from "ai";
+
+const kvProve = createOpenAI({
+  baseURL: "http://127.0.0.1:8080/v1",
+  apiKey: "kv-prove-local",
+});
+
+const result = await generateText({
+  model: kvProve.chat("kv-prove-lean-toy-m32b"),
+  prompt: "Find Q4_BUDGET and compute the 15% reserve.",
+});
+// Read proof pointer from standard HTTP response headers:
+const proofUrl = result.response.headers?.["x-kv-prove-proof-url"];
+const turnHash = result.response.headers?.["x-kv-prove-turn-hash"];
+```
