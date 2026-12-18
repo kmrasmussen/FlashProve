@@ -1,0 +1,12 @@
+<stdin>:13: DeprecationWarning: Python 3.14 will, by default, filter extracted tar archives and reject files or modify their metadata. Use the filter argument to control this behavior.
+Extracted: ['seed_1.json', 'seed_10.json', 'seed_2.json', 'seed_3.json', 'seed_4.json', 'seed_5.json', 'seed_6.json', 'seed_7.json', 'seed_8.json', 'seed_9.json']
+seed_1: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 
+seed_2: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 
+seed_3: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 
+seed_4: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 
+seed_5: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 
+seed_6: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 
+seed_7: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 
+seed_8: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 
+seed_9: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 
+seed_10: SUMMARY: 52/52 checks passed across 7 categories. ================================================================================ RESULT: 100% BIT-FOR-BIT CUDA <-> LEAN PARITY VERIFIED (0 mismatches). 

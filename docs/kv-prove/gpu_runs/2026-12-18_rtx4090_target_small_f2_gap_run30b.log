@@ -1,0 +1,39 @@
+$ cd /tmp/rtx4090_gap/run1
+
+1. The public configuration: the parameter file, the scales, the layout of a proof's arrays
+
+   $ cp /workspace/FlashProve/prover/examples/target_small_f2_gap/policy.txt /workspace/FlashProve/prover/examples/target_small_f2_gap/KL.bin /workspace/FlashProve/prover/examples/target_small_f2_gap/layout.txt config/
+
+2. cp_commit draws a seed and commits to the weights: ivk/ is for the clients, isk/ stays with the provider
+
+   $ /workspace/FlashProve/prover/build-sm89/hc/test_build/cp_commit -weights made-up-blocks -config config -M 1 -ivk ivk -isk isk > cp_commit.log 2>&1
+
+   the commitment's ID, to be published: 39f7ed946d820f91912612649b90c6f837acfca2c53de0b7f97c76e8929a2bee
+
+3. The request: a window of made-up tokens, and the question which token comes next
+
+   $ python3 -I -B /workspace/FlashProve/prover/tools/make_request.py config/policy.txt in/example.req
+
+4. cp_prove runs the model on the request and writes the answer and its proof
+
+   $ env HOME=/tmp/rtx4090_gap/run1/home TMPDIR=/tmp/rtx4090_gap/run1/tmp /workspace/FlashProve/prover/build-sm89/hc/test_build/cp_prove -isk /tmp/rtx4090_gap/run1/isk -in /tmp/rtx4090_gap/run1/in -out /tmp/rtx4090_gap/run1/out > cp_prove.log 2>&1
+
+5. cp_verify: the client's one call, on public files alone, under the commitment ID; printed below: if cp_verify accepts, the answer and the files' lengths; then its line on what the proof covers, its accounting as one number (where proof of work is counted: with it and, in brackets, without it) with its caution on such figures, its line on the commitment, its exit status, its line on proof of work, and its last line, the verdict
+
+   $ /workspace/FlashProve/prover/build-sm89/hc/test_build/cp_verify config ivk in/example.req out/example.y out/example.proof -id 39f7ed946d820f91912612649b90c6f837acfca2c53de0b7f97c76e8929a2bee > cp_verify.log
+
+   the answer: token 376; key 1097592, entry 535744, proof 4154564 bytes
+
+covered: r=63 e=64 T=64 C=9244130 theta=323343 cap=1 s=16 sh=8 positions=63..63 tokens=none y=yes next-token=yes policy=clipped-gap above-clip=0 (places in the request, counted from 0; y=yes: the answer is about y too; it is about nothing else; above-clip: so many of the tokens named by tokens= may cost more than C, and such a token may be any token. It is no limit on the tokens that may be any token: one that costs C or less may be any token too where the committed model's logits lie close together, and no verifier sees that. All costs, each counted as at most C, add up to at most theta times the number of these tokens)
+
+accounting: as one number, by the compiled bound: 126.21 bits, proof of work counted (without it: 96.23 bits)
+
+accounting:   that the programs compute the protocol is not proved; no figure here is a security level
+
+commitment: 49 closeness rounds of the one-time files rest on another source than the bound within a third of the distance; the table has a record: the binding of the weights rests on the theorem on codes (ePrint 2025/2055, Theorem 4.6), taken as given
+
+   status 0
+
+proof of work: up to 32 bits counted in 38 rounds; with it the least round has 128.00 bits, without it 96.23 bits
+
+YES

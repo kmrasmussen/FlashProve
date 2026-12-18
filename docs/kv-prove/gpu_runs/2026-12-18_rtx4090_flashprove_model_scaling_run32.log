@@ -1,0 +1,142 @@
+# RTX 4090 (sm_89) Run #32: Real Unmodified FlashProve Model-Size Scaling (Sweep B)
+# Full cp_commit -> cp_prove -> cp_verify -> YES on RTX 4090 (24.5 GB VRAM, sm_89)
+
+## Summary
+M0_Small_T64 | L= 8 d= 512 f=1024 T= 64 | weights=0.096 GB | commit=13.84s (VRAM 17124 MiB) | prove_wall=3.03s pure=0.991s (VRAM 4878 MiB) | verify=1.729s | proof= 4151876 B | YES
+M1_125M_T64  | L= 8 d=1024 f=4096 T= 64 | weights=0.306 GB | commit=20.70s (VRAM 17212 MiB) | prove_wall=3.40s pure=1.192s (VRAM 5412 MiB) | verify=2.018s | proof= 4449196 B | YES
+M2_500M_T64  | L= 8 d=2048 f=8192 T= 64 | weights=0.957 GB | commit=32.67s (VRAM 17336 MiB) | prove_wall=4.45s pure=1.776s (VRAM 6650 MiB) | verify=2.635s | proof= 5248108 B | YES
+M3_1B_T64    | L=16 d=2048 f=8192 T= 64 | weights=1.897 GB | commit=52.74s (VRAM 17362 MiB) | prove_wall=6.45s pure=2.781s (VRAM 6920 MiB) | verify=4.519s | proof= 7628068 B | YES
+M3_1B_T128   | L=16 d=2048 f=8192 T=128 | weights=1.897 GB | commit=52.74s (VRAM 17362 MiB) | prove_wall=7.50s pure=3.791s (VRAM 9170 MiB) | verify=4.704s | proof= 8533204 B | YES
+M35_1.8B_T64 | L=24 d=2048 f=8192 T= 64 | weights=2.964 GB | commit=69.34s (VRAM 18518 MiB) | prove_wall=8.21s pure=3.847s (VRAM 6934 MiB) | verify=6.248s | proof=10350524 B | YES
+M4_2B_T64    | L=32 d=2048 f=8192 T= 64 | weights=3.961 GB | commit=OK     (VRAM 19804 MiB) | prove=FAIL (opening library: no free block of 905969664 B in lent slab, VRAM 6940 MiB)
+
+## Extracted cp_prove.log Stage & Memory Details
+==================== M1_125M_T64 ====================
+
+start-up: 1797581018.144 s since the epoch: arguments and parameter file read
+
+start-up: 1797581018.300 s since the epoch: the weight table's keepers set up
+
+# the layer groups' weights are kept in host memory, 0.306 GB in all, and loaded group by group; the largest group has 0.156 GB
+
+start-up: 1797581018.897 s since the epoch: weights read and pinned
+
+# 2 layer sub-proofs of 4 layers each, T 64, d 1024, f 4096; per sub-proof: 8 lookup calls, 16777216 key slots, 37744640 committed cells of the request in 9 matrices; kt 65536; GPU memory used 3.1 of 25.3 GB; proof 0.0004 GB; header 177 words
+
+# the chain: 5 links; 740 rows over F, 11 rows over E, 647 blocks
+
+the keeper of the weight table: W has 2^12 columns, 104448 rows, 66 units; the table has 256 rows and 2^25 columns; an opening has 2 walks over the weights and shows 53 columns
+
+start-up: 1797581019.438 s since the epoch: set-up done
+
+batch 0 leaf 0 n 1 tick 1797581020.630 loader_read 0.012 loader_rebuild 0.088 loader_waited 0.000
+
+# GPU memory at the end, GB: 5.674 of 25.253 in use: GPU copies of the set-up's constants 0.011; other buffers of the prover 0.215; rooms for streamed weights 0.537; the proof's buffer 0.000; the requests' state between layer groups 0.002; weights kept on the GPU 0.013; the sub-proofs' slab 1.611; the sub-proofs' other buffers 0.280; the opening library's set-up 0.069; not accounted for by the prover 2.936
+
+==================== M2_500M_T64 ====================
+
+start-up: 1797581057.362 s since the epoch: arguments and parameter file read
+
+start-up: 1797581057.575 s since the epoch: the weight table's keepers set up
+
+# the layer groups' weights are kept in host memory, 0.957 GB in all, and loaded group by group; the largest group has 0.491 GB
+
+start-up: 1797581058.295 s since the epoch: weights read and pinned
+
+# 2 layer sub-proofs of 4 layers each, T 64, d 2048, f 8192; per sub-proof: 8 lookup calls, 33554432 key slots, 58658816 committed cells of the request in 9 matrices; kt 65536; GPU memory used 4.0 of 25.3 GB; proof 0.0004 GB; header 177 words
+
+# the chain: 5 links; 852 rows over F, 17 rows over E, 666 blocks
+
+the keeper of the weight table: W has 2^13 columns, 172032 rows, 66 units; the table has 256 rows and 2^27 columns; an opening has 2 walks over the weights and shows 54 columns
+
+start-up: 1797581058.882 s since the epoch: set-up done
+
+batch 0 leaf 0 n 1 tick 1797581060.658 loader_read 0.015 loader_rebuild 0.130 loader_waited 0.000
+
+# GPU memory at the end, GB: 6.972 of 25.253 in use: GPU copies of the set-up's constants 0.011; other buffers of the prover 0.417; rooms for streamed weights 1.074; the proof's buffer 0.000; the requests' state between layer groups 0.003; weights kept on the GPU 0.025; the sub-proofs' slab 1.611; the sub-proofs' other buffers 0.376; the opening library's set-up 0.069; not accounted for by the prover 3.385
+
+==================== M3_1B_T64 ====================
+
+start-up: 1797581737.364 s since the epoch: arguments and parameter file read
+
+start-up: 1797581737.659 s since the epoch: the weight table's keepers set up
+
+# the layer groups' weights are kept in host memory, 1.897 GB in all, and loaded group by group; the largest group has 0.561 GB
+
+start-up: 1797581738.616 s since the epoch: weights read and pinned
+
+# 4 layer sub-proofs of 4 layers each, T 64, d 2048, f 8192; per sub-proof: 8 lookup calls, 33554432 key slots, 58658816 committed cells of the request in 9 matrices; kt 65536; GPU memory used 4.3 of 25.3 GB; proof 0.0007 GB; header 177 words
+
+# the chain: 9 links; 1584 rows over F, 33 rows over E, 1256 blocks
+
+the keeper of the weight table: W has 2^13 columns, 339968 rows, 130 units; the table has 256 rows and 2^28 columns; an opening has 2 walks over the weights and shows 54 columns
+
+start-up: 1797581739.544 s since the epoch: set-up done
+
+batch 0 leaf 0 n 1 tick 1797581742.325 loader_read 0.025 loader_rebuild 0.193 loader_waited 0.000
+
+# GPU memory at the end, GB: 7.255 of 25.253 in use: GPU copies of the set-up's constants 0.013; other buffers of the prover 0.417; rooms for streamed weights 1.342; the proof's buffer 0.000; the requests' state between layer groups 0.003; weights kept on the GPU 0.025; the sub-proofs' slab 1.611; the sub-proofs' other buffers 0.386; the opening library's set-up 0.071; not accounted for by the prover 3.386
+
+==================== M3_1B_T128 ====================
+
+start-up: 1797581803.790 s since the epoch: arguments and parameter file read
+
+start-up: 1797581804.105 s since the epoch: the weight table's keepers set up
+
+# the layer groups' weights are kept in host memory, 1.897 GB in all, and loaded group by group; the largest group has 0.561 GB
+
+start-up: 1797581805.086 s since the epoch: weights read and pinned
+
+# 4 layer sub-proofs of 4 layers each, T 128, d 2048, f 8192; per sub-proof: 8 lookup calls, 67108864 key slots, 100515840 committed cells of the request in 9 matrices; kt 65536; GPU memory used 4.6 of 25.3 GB; proof 0.0007 GB; header 177 words
+
+# the chain: 9 links; 2046 rows over F, 33 rows over E, 1330 blocks
+
+the keeper of the weight table: W has 2^13 columns, 339968 rows, 130 units; the table has 256 rows and 2^28 columns; an opening has 2 walks over the weights and shows 54 columns
+
+start-up: 1797581805.995 s since the epoch: set-up done
+
+batch 0 leaf 0 n 1 tick 1797581809.786 loader_read 0.026 loader_rebuild 0.197 loader_waited 0.000
+
+# GPU memory at the end, GB: 9.615 of 25.253 in use: GPU copies of the set-up's constants 0.012; other buffers of the prover 0.426; rooms for streamed weights 1.342; the proof's buffer 0.000; the requests' state between layer groups 0.005; weights kept on the GPU 0.025; the sub-proofs' slab 1.879; the sub-proofs' other buffers 0.387; the opening library's set-up 0.071; not accounted for by the prover 5.466
+
+==================== M35_1.8B_T64 ====================
+
+start-up: 1797582009.102 s since the epoch: arguments and parameter file read
+
+start-up: 1797582009.397 s since the epoch: the weight table's keepers set up
+
+# the layer groups' weights are kept in host memory, 2.964 GB in all, and loaded group by group; the largest group has 0.613 GB
+
+start-up: 1797582010.583 s since the epoch: weights read and pinned
+
+# 6 layer sub-proofs of 4 layers each, T 64, d 2048, f 8192; per sub-proof: 8 lookup calls, 33554432 key slots, 58658816 committed cells of the request in 9 matrices; kt 65536; GPU memory used 4.3 of 25.3 GB; proof 0.0010 GB; header 177 words
+
+# the chain: 13 links; 2316 rows over F, 49 rows over E, 1846 blocks
+
+the keeper of the weight table: W has 2^13 columns, 507904 rows, 194 units; the table has 256 rows and 2^28 columns; an opening has 2 walks over the weights and shows 54 columns
+
+start-up: 1797582011.756 s since the epoch: set-up done
+
+batch 0 leaf 0 n 1 tick 1797582015.603 loader_read 0.025 loader_rebuild 0.197 loader_waited 0.000
+
+# GPU memory at the end, GB: 7.270 of 25.253 in use: GPU copies of the set-up's constants 0.015; other buffers of the prover 0.417; rooms for streamed weights 1.342; the proof's buffer 0.000; the requests' state between layer groups 0.004; weights kept on the GPU 0.026; the sub-proofs' slab 1.611; the sub-proofs' other buffers 0.396; the opening library's set-up 0.071; not accounted for by the prover 3.388
+
+==================== M4_2B_T64 ====================
+
+start-up: 1797581908.000 s since the epoch: arguments and parameter file read
+
+start-up: 1797581908.500 s since the epoch: the weight table's keepers set up
+
+# the layer groups' weights are kept in host memory, 3.961 GB in all, and loaded group by group; the largest group has 0.613 GB
+
+start-up: 1797581909.949 s since the epoch: weights read and pinned
+
+# 8 layer sub-proofs of 4 layers each, T 64, d 2048, f 8192; per sub-proof: 8 lookup calls, 33554432 key slots, 58658816 committed cells of the request in 9 matrices; kt 65536; GPU memory used 4.3 of 25.3 GB; proof 0.0013 GB; header 177 words
+
+# the chain: 17 links; 3048 rows over F, 65 rows over E, 2436 blocks
+
+the keeper of the weight table: W has 2^13 columns, 675840 rows, 258 units; the table has 256 rows and 2^29 columns; an opening has 2 walks over the weights and shows 54 columns
+
+start-up: 1797581911.460 s since the epoch: set-up done
+
+opening library: no free block of 905969664 bytes in the GPU memory that the calling program lent; the process ends. Lend more memory, or one larger piece.
