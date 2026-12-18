@@ -1,0 +1,18 @@
+=== Run #26: RTX 4090 P2-M3 Live Verification + 5-Turn Agentic Verifiable Serving ===
+Date: 2026-12-18T07:20:49Z (08:20 CET)
+GPU: NVIDIA GeForce RTX 4090 (sm_89, 128 SMs, 72 MB L2, 24 GB GDDR6X)
+
+1. P2-M3 libkvprove_greenctx.so Live Check (ARCH=sm_89):
+   - 15/15 unit tests PASS in 0.002s
+   - LIVE RTX 4090 CudaGreenCtxBackend: 32 dec SMs / 96 prv SMs
+   - LIVE RTX 4090 P2-M3 PASS! out.shape = torch.Size([64, 4096])
+
+2. 5-Turn Agentic Verifiable Serving (All 3 Prover Stages: BLAKE2b + Ext3-SC + RS-NTT, B=4):
+Per-Turn Prover Breakdown (128 SMs): ALU (BLAKE2b+Ext3-SC) = 231.9 ms (73.4%) | DRAM (RS-NTT) = 84.0 ms (26.6%) | Total Proof = 315.8 ms
+
+[A] SEQUENTIAL (128 SMs, 5 turns, B=4): Decode = 767.7 ms (416.8 tok/s) | Post-Answer Wait = 1518.1 ms (303.6 ms/turn) | Total Billed Wall = 2285.9 ms
+[B] NAIVE DUAL-STREAM (5 turns, B=4):  Decode = 1762.2 ms (181.6 tok/s) | Post-Answer Wait = 419.8 ms (84.0 ms/turn) | Total Billed Wall = 2181.9 ms | Saved = +4.5%
+[C] STAGE-AWARE DYN GREENCTX (24/104 SM): Decode = 1320.3 ms (242.4 tok/s, a=1.720x) | Post-Answer Wait = 493.6 ms (98.7 ms/turn, -67.5%!) | Billed Wall = 1813.9 ms | Saved = +20.6% | Switches=[16, 16, 16, 16, 16]
+[C] STAGE-AWARE DYN GREENCTX (32/96 SM): Decode = 1124.3 ms (284.6 tok/s, a=1.464x) | Post-Answer Wait = 772.6 ms (154.5 ms/turn, -49.1%!) | Billed Wall = 1896.8 ms | Saved = +17.0% | Switches=[16, 16, 16, 16, 16]
+[C] STAGE-AWARE DYN GREENCTX (48/80 SM): Decode = 1058.0 ms (302.4 tok/s, a=1.378x) | Post-Answer Wait = 1125.8 ms (225.2 ms/turn, -25.8%!) | Billed Wall = 2183.8 ms | Saved = +4.5% | Switches=[16, 16, 16, 16, 16]
+E2E_5TURN_RUN12_DONE
