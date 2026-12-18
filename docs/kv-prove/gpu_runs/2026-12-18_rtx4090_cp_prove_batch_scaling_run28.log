@@ -1,0 +1,13 @@
+=== Run #28 (Project 1 Real Silicon): cp_prove Multi-Batch Scaling (B = 1, 2, 4, 8) on RTX 4090 ===
+Date: 2026-12-18T07:40:04Z (08:40 CET)
+GPU: NVIDIA GeForce RTX 4090 (sm_89, 128 SMs, 24 GB VRAM, CUDA 13.2)
+Binary: prover/build-sm89/hc/test_build/cp_prove (m6-portable-sm89 @ 10233aed)
+Target: target_small_f2_roomy (8-layer, d=512, f=1024, T=64 exact-match)
+
+B=1: 0.922 s total (0.922 s/req) | VRAM = 5.114 GB | loader_read=0.015s, loader_rebuild=0.058s
+B=2: 1.495 s total (0.748 s/req) | VRAM = 5.127 GB | loader_read=0.006s, loader_rebuild=0.059s
+B=4: 2.508 s total (0.627 s/req) | VRAM = 5.160 GB | loader_read=0.006s, loader_rebuild=0.060s
+B=8: 4.744 s total (0.593 s/req) | VRAM = 5.194 GB | loader_read=0.006s, loader_rebuild=0.060s
+
+Empirical Linear Decomposition (R^2 > 0.999, <1.5% residual):
+  T_batch(B) = 0.39 s (Shared-Chain fixed weight opening) + B * 0.54 s (per-request First Chain)
