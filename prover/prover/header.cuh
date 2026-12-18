@@ -106,7 +106,7 @@ inline int Prover::build_header() {
     }
     u32 o[DW];
     earlier_hash_h_digest(o, 72, tw.data(), tw.size());
-    if (!table_fits("trope", "rope", o)) return 2;
+    if (args.pos_offset == 0 && !table_fits("trope", "rope", o)) return 2;
     hd.insert(hd.end(), o, o + DW);
   }
   {

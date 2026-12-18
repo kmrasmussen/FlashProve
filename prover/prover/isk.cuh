@@ -847,7 +847,7 @@ inline End Prover::begin_the_batch_in_the_library() {
     const blk::IndexName *table = &mine.table;
     BatchBinds binds;
     binds.shared = [configured, table](blk::Binder &b, const blk::LinBindingRoot &root) { return blk::bind_shared_chain(b, *configured, *table, root); };
-    binds.second = [configured](blk::Binder &b, const blk::Sealed &own, const blk::Sealed &shared) { blk::bind_second_chain(b, *configured, own, shared); };
+    binds.second = [this, configured](blk::Binder &b, const blk::Sealed &own, const blk::Sealed &shared) { blk::bind_second_chain(b, *configured, own, shared, this->kv_out_bind); };
     mine.coins = batch.coins.get();
     mine.order = std::make_unique<BatchOpening>(lin_setup, frame->fixed().binding, frame->fixed().configuration, frame->proof().chains.at(2).plan, std::move(binds), closer->holder(), *mine.engine, *batch.coins,
                                                 [engine](const blk::ChainPrefix &p, unsigned bits) { return engine->search_nonce(p, bits); });

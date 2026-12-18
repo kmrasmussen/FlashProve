@@ -456,7 +456,7 @@ class UnprovedTable final {
   friend IfTested check_entry_if_tested(const Configured &, const UnprovedTable &, Reader &, const char *&, std::vector<std::pair<std::string, E>> *, const char **);
   friend IfTested check_proof_if_tested(const Configured &, const UnprovedTable &, u32, const std::vector<u8> &, const std::vector<u8> &, const E &, Reader &,
                                         const std::function<bool(VerifierContext &, const RequestPublic &, LinksResult &)> &, const std::function<void(Binder &)> &, const char *&, ProofFacts *,
-                                        const char **);
+                                        const char **, const std::vector<u8> &, const std::vector<u8> &);
   IndexKey key_;
   Setting under_;
   std::vector<u8> key_public_;

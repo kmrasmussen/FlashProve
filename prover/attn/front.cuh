@@ -190,7 +190,7 @@ struct AFront {
     Ltab[A_AO] = Ltab[A_QA] = (size_t)1 << p.la;
     Ltab[A_BA] = (size_t)1 << p.lmb;
     ncell[A_AS] = ((size_t)(5 * NI) << p.nM) + ((size_t)(5 * NI) << p.nD);
-    ncell[A_AH] = (size_t)(8 + lt) * Lam * H * Tn;
+    ncell[A_AH] = (size_t)(8 + p.lt_kv) * Lam * H * Tn;
     ncell[A_AO] = (size_t)(p.wd == 4 ? 4 : 2) * Lam * p.dq * Tn;
     ncell[A_BA] = 0; // set below, once the forest's numbers are known
     ncell[A_QA] = (size_t)2 * Lam * (2 * p.dq + 2 * p.dkv) * Tn;
@@ -277,10 +277,10 @@ struct AFront {
     }
     fws = dalA<char>(std::max(a_forward_scratch(p), a_forward_all_scratch(p)));
     nAO = 1; // TO
-    nvFM = lg + 2 * lnT - 1 + ldh;
+    nvFM = lg + p.lslM + ldh;
     nvFD = lg + lnT + ldh;
     nvE = lg + lt;
-    nvM = lB + 2 * lnT - 1 + lg;
+    nvM = lB + p.lslM + lg;
     nvD = lB + lnT + lg;
     nvF = ldh + lg + lt;
     nvH = 4 + lg + lt;
@@ -335,8 +335,8 @@ struct AFront {
     nQA = 2 * (int)psKF.size() + 5;
     nSend = 3 * psKR.size();
     for (auto &s : psKF) nSend += 7 + sc3n(s.seg == A_FD ? nvFD : nvFM, s.cnt);
-    nSend += 5 + lt + 2 + (p.wd == 4 ? 4 : 0) + sc3n(nvE, NI) + 2 + sc3n(nvM, NI) + sc3n(nvD, NI) + NI + sc3n(nvF, NI) +
-             a_scd_nout(lt, lg, Lam, NI) + sc3n(nvH, NI);
+    nSend += 5 + p.lt_kv + 2 + (p.wd == 4 ? 4 : 0) + sc3n(nvE, NI) + 2 + sc3n(nvM, NI) + sc3n(nvD, NI) + NI +
+             sc3n(nvF, NI) + a_scd_nout(lt, p.lt_kv, lg, Lam, NI) + sc3n(nvH, NI);
     const size_t nBig = (size_t)NI << std::max(std::max(nvF, nvFM), std::max(nvM, nvH));
     {
       hz::Late late; // AA and BA are first used after `hz::late_hook`
@@ -344,7 +344,7 @@ struct AFront {
       BA = dalA<T>(nBig);
     }
     const size_t mxL = std::max(std::max(Ltab[A_AS], Ltab[A_BA]), std::max((size_t)1 << p.la, (size_t)Tn));
-    vbuf = dalA<T>(64 + Lam + NI * (lt + 1));
+    vbuf = dalA<T>(64 + Lam + NI * (p.lt_kv + 1));
     As = dalA<T>(NI);
     Bs = dalA<T>(NI);
     egW = dalA<T>(p.G);
@@ -360,11 +360,11 @@ struct AFront {
     eri = dalA<T>(Tn);
     erg = dalA<T>(p.G);
     erc = dalA<T>(dh);
-    KC = dalA<T>((size_t)Lam * p.G * Tn);
+    KC = dalA<T>((size_t)Lam * p.G << p.lt_kv);
     rps = dalA<T>(64);
     KCs = dalA<T>(Lam);
-    ibs = dalA<T>((size_t)NI * lt);
-    cyD = dalA<T>(2 * lt + 1);
+    ibs = dalA<T>((size_t)NI * p.lt_kv);
+    cyD = dalA<T>(2 * p.lt_kv + 1);
     etk = dalA<T>(16);
     rF = dalA<T>(64);
     BsF = dalA<T>(NI);
@@ -401,19 +401,20 @@ struct AFront {
       ehAS.push_back(dalA<T>((size_t)1 << ((s->seg == A_RD || s->seg == A_FD ? p.nD : p.nM) - p.lmS)));
       v3.push_back(dalA<T>(8));
     }
+    const size_t nslMax = std::max((size_t)p.nT, (size_t)p.hP * p.nSM);
     for (auto &s : psKF) {
       (void)s;
       KFx x;
       x.eg = dalA<T>(p.G);
       x.ei = dalA<T>(p.B);
       x.ej = dalA<T>(p.B);
-      x.wt = dalA<T>(p.nT * p.nT);
+      x.wt = dalA<T>(nslMax);
       x.WI = dalA<T>(p.nT);
-      x.WJ = dalA<T>(p.nT);
+      x.WJ = dalA<T>(p.nTkv);
       x.phiM = dalA<T>(Tn);
       x.qf = dalA<T>((size_t)Lam * p.H * p.nT * dh);
-      x.kf = dalA<T>((size_t)Lam * p.G * p.nT * dh);
-      x.W0 = dalA<T>((size_t)p.G * p.nT * p.nT);
+      x.kf = dalA<T>((size_t)Lam * p.G * p.nTkv * dh);
+      x.W0 = dalA<T>((size_t)p.G * nslMax);
       x.h4 = dalA<T>(4);
       x.v7 = dalA<T>(8);
       x.rr = dalA<T>(64);
@@ -430,15 +431,15 @@ struct AFront {
     BE = dalA<T>((size_t)NI * p.G * Tn);
     AC = dalA<T>((size_t)NI * p.G * Tn);
     W0E = dalA<T>((size_t)p.G * Tn);
-    n2b = dalA<T>((size_t)Lam * p.G * Tn);
+    n2b = dalA<T>((size_t)Lam * p.G * p.Tkv);
     {
       hz::Late late; // AVM and AVD are first used after `hz::late_hook`
       AVM = dalA<T>((size_t)NI << nvM);
       AVD = dalA<T>((size_t)NI << nvD);
     }
-    W0VM = dalA<T>((size_t)p.G * p.nT * p.nT);
+    W0VM = dalA<T>((size_t)p.G * p.hP * p.nSM);
     W0VD = dalA<T>((size_t)p.G * p.nT);
-    wvM = dalA<T>(p.nT * p.nT);
+    wvM = dalA<T>((size_t)p.hP * p.nSM);
     wvD = dalA<T>(p.nT);
     h4E = dalA<T>(4);
     h4M = dalA<T>(4);
@@ -446,7 +447,7 @@ struct AFront {
     h4F = dalA<T>(4);
     h4H = dalA<T>(4);
     v5 = dalA<T>(8);
-    vX = dalA<T>(p.lt + 1);
+    vX = dalA<T>(p.lt_kv + 1);
     vH = dalA<T>(4);
     W0F = dalA<T>((size_t)p.G * Tn);
     W0H = dalA<T>((size_t)p.G * Tn * 16);
@@ -459,7 +460,7 @@ struct AFront {
     epg = dalA<T>(p.G);
     etbg = dalA<T>(p.G);
     etbi = dalA<T>(Tn);
-    epj = dalA<T>(Tn);
+    epj = dalA<T>((size_t)1 << p.lt_kv);
     om4 = dalA<T>(NI);
     om5 = dalA<T>(NI);
     loF = dalA<T>(dh);
@@ -479,9 +480,10 @@ struct AFront {
     size_t s = 0;
     for (int i = 0; i < 5; i++) s = std::max(s, a_table_scratch(9, ncell[i] / Ltab[i], Ltab[i]));
     engX.reserve(s);
-    eng0.reserve(std::max(s, a_scd_scratch(p.lt, p.lgk, p.HA, p.Lam)));
+    eng0.reserve(std::max(s, a_scd_scratch(p.lt, p.lt_kv, p.lgk, p.HA, p.Lam)));
+    const size_t nslMax = std::max((size_t)p.nT, (size_t)p.hP * p.nSM);
     for (size_t i = 0; i < psKF.size() + 2; i++)
-      tq.push_back({dalA<T>(p.dh), dalA<T>(p.nT * p.nT), dalA<T>(p.nT), dalA<T>(p.nT), dalA<T>(p.B)});
+      tq.push_back({dalA<T>(p.dh), dalA<T>(nslMax), dalA<T>(p.nT), dalA<T>(p.nTkv), dalA<T>(p.B)});
   }
   // q is [lam][t][H dh], and k and v are [lam][t][G dh], all int16 on the device. They must stay
   // valid until run()'s kernels have finished. Fills all cells except the zero fill, all keys, and
@@ -533,7 +535,7 @@ struct AFront {
     after_the_lookup();
     T *o_ = sends, *WAS = W, *WAH = WAS + nAS * kAS, *WAO = WAH + nAH * eAH, *WQA = WAO + nAO * eAO,
       *WBA = WQA + nQA * eQA;
-    const int n1 = (int)asp.size(), nKF = (int)psKF.size(), nKR = (int)psKR.size(), lslM = 2 * lnT - 1, lslD = lnT,
+    const int n1 = (int)asp.size(), nKF = (int)psKF.size(), nKR = (int)psKR.size(), lslM = p.lslM, lslD = lnT,
               qE = 2 * nKF, qV = qE + 1, qF = qE + 3, qJ = qE + 4;
     gc::EqList E;
     gc::OuList O;
@@ -556,7 +558,7 @@ struct AFront {
     };
     // Dynamic shared memory of the launches: smS for k_slots; smB and smC for kernels that stage B
     // or dh elements as limbs (gc::SL); smV for k_arrV (F::SP).
-    const size_t smS = (p.hP + p.nT) * sizeof(T), smB = p.B * sizeof(gc::SL), smC = dh * sizeof(gc::SL),
+    const size_t smS = (p.hP + p.nSM) * sizeof(T), smB = p.B * sizeof(gc::SL), smC = dh * sizeof(gc::SL),
                  smV = p.B * sizeof(F::SP) + 256 * sizeof(T);
     T *zsl = zkp(cR) + psW.n - psW.b, *zgW = zsl + 1, *ziW = zgW + lg, *zcW = ziW + lt, *zgX = zkp(cX) + psX.n - psX.b,
       *ziX = zgX + lg, *zgH = zkp(cH) + psH.n - psH.b + (p.wd == 4 ? 1 : 0);
@@ -586,7 +588,7 @@ struct AFront {
     for (int f = 0; f < nKF; f++) {
       PS &s = psKF[f];
       const bool dg = s.seg == A_FD;
-      T *zg = zkp(s.ci) + s.n - s.b, *zP = zg + lg, *zi = dg ? zP + lnT : zP + 2 * lnT - 1, *zj = zi + lB;
+      T *zg = zkp(s.ci) + s.n - s.b, *zP = zg + lg, *zi = dg ? zP + lnT : zP + p.lslM, *zj = zi + lB;
       E.add(zg, lg, kx[f].eg);
       E.add(zi, lB, kx[f].ei);
       E.add(zj, lB, kx[f].ej);
@@ -630,8 +632,10 @@ struct AFront {
       PS &s = psKF[f];
       const bool dg = s.seg == A_FD;
       k_rowval<<<1, 256, 0, sx>>>(p, WAH + (size_t)f * eAH, 0, s.wp, s.in, s.cnt, kx[f].eg, kx[f].v7 + 5);
-      gc::k_foldtile<<<nbk((size_t)Lam * H * p.nT * dh, 256, 2048), 256, smB, sx>>>(p, q, H, kx[f].ei, kx[f].qf);
-      gc::k_foldtile<<<nbk((size_t)Lam * p.G * p.nT * dh, 256, 2048), 256, smB, sx>>>(p, k, p.G, kx[f].ej, kx[f].kf);
+      gc::k_foldtile<<<nbk((size_t)Lam * H * p.nT * dh, 256, 2048), 256, smB, sx>>>(p, q, H, p.nT, p.T, kx[f].ei,
+                                                                                    kx[f].qf);
+      gc::k_foldtile<<<nbk((size_t)Lam * p.G * p.nTkv * dh, 256, 2048), 256, smB, sx>>>(p, k, p.G, p.nTkv, p.Tkv,
+                                                                                        kx[f].ej, kx[f].kf);
       a_s3_prep(gc::Src4{p, dg, dg ? lslD : lslM, s.in, kx[f].qf, kx[f].kf}, dg ? nvFD : nvFM, ldh, s.cnt, s.wp,
                 kx[f].W0, kx[f].h4, sx, &engX);
     }
@@ -645,11 +649,11 @@ struct AFront {
     tabs(A_AO, 1, phiAO.data(), WAO, eAO, sx, &engX);
     k_rowval<<<1, 256, 0, sx>>>(p, WAH + (size_t)nKF * eAH, 1, psW.wp, psW.in, psW.cnt, egW, v5 + 2);
     k_rhval<<<1, 256, 0, sx>>>(p, WAO, hiW, psW.wp, psW.in, psW.cnt, egW, v5 + 3);
-    k_ibval<<<lt, 256, 0, sx>>>(p, WAH + (size_t)(nKF + 1) * eAH, psX.wp, psX.in, psX.cnt, egX, vX);
+    k_ibval<<<p.lt_kv, 256, 0, sx>>>(p, WAH + (size_t)(nKF + 1) * eAH, psX.wp, psX.in, psX.cnt, egX, vX);
     k_rhval<<<1, 256, 0, sx>>>(p, WAO, hiW, psH.wp, psH.in, psH.cnt, egH, vH);
     const cudaEvent_t evE = rec(sx);
-    gc::k_dotc<<<nbk((size_t)Lam * p.G * Tn * 8, 256, 4096), 256, smC, sx>>>(p, v, ecW, n2b);
-    gc::k_arrV<<<(unsigned)std::min<size_t>((size_t)NI * p.G * p.hP * p.nT, 1 << 16), 256, smV, sx>>>(
+    gc::k_dotc<<<nbk((size_t)Lam * p.G * p.Tkv * 8, 256, 4096), 256, smC, sx>>>(p, v, p.Tkv, p.Tkv, ecW, n2b);
+    gc::k_arrV<<<(unsigned)std::min<size_t>((size_t)NI * p.G * p.hP * p.nSM, 1 << 16), 256, smV, sx>>>(
         p, 0, psW.in, psW.cnt, eil, cell[A_AS], AVM);
     gc::k_arrV<<<(unsigned)std::min<size_t>((size_t)NI * p.G * p.nT, 1 << 16), 256, smV, sx>>>(p, 1, psW.in, psW.cnt,
                                                                                                 eil, cell[A_AS], AVD);
@@ -694,11 +698,11 @@ struct AFront {
       gc::k_slots<<<1, 256, smS, sx>>>(p, dg, rr_ + lg, t.wt, t.WI, t.WJ);
       a_eq(rr_ + nv - ls, ls, t.lo, sx);
       O.add3(t.lo, ls, t.WI, lnT, kx[f].ei, lB, phiQA[2 * f]);
-      O.add3(t.lo, ls, t.WJ, lnT, kx[f].ej, lB, phiQA[2 * f + 1]);
+      O.add3(t.lo, ls, t.WJ + p.nP, lnT, kx[f].ej, lB, phiQA[2 * f + 1]);
       O.run(sx);
     }
     wait(s0, evE);
-    sendl({{v5, p.wd == 4 ? 7 : 5, nullptr, 0}, {vX, lt, nullptr, 0}, {vH, p.wd == 4 ? 4 : 2, nullptr, 0}});
+    sendl({{v5, p.wd == 4 ? 7 : 5, nullptr, 0}, {vX, p.lt_kv, nullptr, 0}, {vH, p.wd == 4 ? 4 : 2, nullptr, 0}});
     a_s3_run(gc::SrcE{p, psW.in, Zo, BE}, nvE, 0, NI, psW.wp, W0E, wk, h4E, tr, o_, rrE, As, Bs, nws(), s0, e0);
     o_ += sc3n(nvE, NI);
     wait(sx, rec(s0));
@@ -725,7 +729,7 @@ struct AFront {
       E.add(pt + (dg ? p.nD : p.nM) - p.lmS, p.lmS, phiAS[1 + dg]);
       E.add(rr_ + nv - lB, lB, t.ej);
       gc::k_slots<<<1, 256, smS, sx>>>(p, dg, rr_ + lg, t.wt, t.WI, t.WJ);
-      O.add3(loW, ls, t.WJ, lnT, t.ej, lB, phiQA[qV + dg]);
+      O.add3(loW, ls, t.WJ + p.nP, lnT, t.ej, lB, phiQA[qV + dg]);
     }
     E.run(sx);
     O.run(sx);
@@ -760,20 +764,22 @@ struct AFront {
       O.add(loF, ls, eri, lt, phiQA[qF]);
       O.run(sx);
       a_coins(tr, NI, om4);
-      gc::k_dotc<<<nbk((size_t)Lam * p.G * Tn * 8, 256, 4096), 256, smC>>>(p, k, erc, KC);
-      a_scd(lt, lg, HA, Lam, io, KC, eri, erg, om4, BsF, tr, o_, rps, KCs, s0, e0);
-      T *pj = rps, *pg = pj + lt, *pi_ = pg + lg;
-      E.add(pj, lt, epj);
+      if (p.Tkv < (1 << p.lt_kv))
+        CK(cudaMemsetAsync(KC, 0, ((size_t)Lam * p.G << p.lt_kv) * sizeof(T), s0));
+      gc::k_dotc<<<nbk((size_t)Lam * p.G * p.Tkv * 8, 256, 4096), 256, smC>>>(p, k, p.Tkv, 1 << p.lt_kv, erc, KC);
+      a_scd(lt, p.lt_kv, lg, HA, Lam, io, KC, eri, erg, om4, BsF, tr, o_, rps, KCs, s0, e0);
+      T *pj = rps, *pg = pj + p.lt_kv, *pi_ = pg + lg;
+      E.add(pj, p.lt_kv, epj);
       E.add(pi_, lt, phiAH[nKF + 4]);
       E.add(pg, lg, epg);
       E.run();
       wait(sx, rec(s0));
-      O.add(loF, ls, epj, lt, phiQA[qJ]);
+      O.add(loF, ls, epj + p.P, lt, phiQA[qJ]);
       O.run(sx);
       tabs(A_AH, 1, &phiAH[nKF + 4], WAH + (size_t)(nKF + 4) * eAH, eAH, s0, e0);
-      k_ibs<<<nbk((size_t)NI * lt), 256>>>(p, WAH + (size_t)(nKF + 4) * eAH, epg, ibs);
-      a_scd_end(lt, lg, HA, Lam, KCs, ibs, om4, ri, rg, rps, cyD, tr, s0, e0);
-      o_ += a_scd_nout(lt, lg, Lam, NI);
+      k_ibs<<<nbk((size_t)NI * p.lt_kv), 256>>>(p, WAH + (size_t)(nKF + 4) * eAH, epg, ibs);
+      a_scd_end(lt, p.lt_kv, lg, HA, Lam, KCs, ibs, om4, ri, rg, rps, cyD, tr, s0, e0);
+      o_ += a_scd_nout(lt, p.lt_kv, lg, Lam, NI);
       tabs(A_QA, nQA, phiQA.data(), WQA, eQA, sx, &engX);
       a_coins(tr, NI, om5);
       const gc::SrcH sH{p, io};

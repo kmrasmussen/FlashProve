@@ -115,20 +115,20 @@ __global__ void k_ibval(AP p, const T *U, const T *wp, const int *in, int cnt, c
     int x = y / p.G, g = y % p.G;
     s = FA(s,
            FM_(FM_(wp[x], eg[g]),
-               U[(size_t)8 * p.Lam * p.H + (size_t)(in[x] / p.HA) * p.lt * p.H + kp * p.H + g * p.HA + in[x] % p.HA]));
+               U[(size_t)8 * p.Lam * p.H + (size_t)(in[x] / p.HA) * p.lt_kv * p.H + kp * p.H + g * p.HA + in[x] % p.HA]));
   }
   s = blk_sum(s);
   if (!threadIdx.x) o[kp] = s;
 }
-// o[in lt + kappa] = sum_g eg[g] U[8 Lam H + (lam lt + kappa) H + h], in < Lam HA, kappa < lt:
+// o[in lt_kv + kappa] = sum_g eg[g] U[8 Lam H + (lam lt_kv + kappa) H + h], in < Lam HA, kappa < lt_kv:
 // the entries that k_ibval() reads, summed over g only.
 __global__ void k_ibs(AP p, const T *U, const T *eg, T *o) {
-  GSA(y, (size_t)p.Lam * p.HA * p.lt) {
-    int kp = y % p.lt, in = (int)(y / p.lt);
+  GSA(y, (size_t)p.Lam * p.HA * p.lt_kv) {
+    int kp = y % p.lt_kv, in = (int)(y / p.lt_kv);
     T s = F::zero();
     for (int g = 0; g < p.G; g++)
       s = FA(s, FM_(eg[g],
-                    U[(size_t)8 * p.Lam * p.H + (size_t)(in / p.HA) * p.lt * p.H + kp * p.H + g * p.HA + in % p.HA]));
+                    U[(size_t)8 * p.Lam * p.H + (size_t)(in / p.HA) * p.lt_kv * p.H + kp * p.H + g * p.HA + in % p.HA]));
     o[y] = s;
   }
 }
@@ -312,23 +312,24 @@ __global__ void k_sends(Tr *tr, SdJobs J, T *out) {
   }
   *tr = t;
 }
-// Sets the tile (I, J) of slot sl of region D (dg nonzero: I = J) or M (J < I). False: empty slot.
+// Sets the tile (I, J) of slot sl of region D (dg nonzero: J = nP + I) or M (J < nP + I). False: empty slot.
 __device__ __forceinline__ bool slotIJ(const AP &p, int dg, int sl, int &I, int &J) {
   if (dg) {
-    I = J = sl;
+    I = sl;
+    J = p.nP + sl;
     return true;
   }
-  const int Pp = sl / p.nT, sg = sl % p.nT;
-  if (sg == p.nT - 1) {
+  const int Pp = sl >> p.lnSM, sg = sl & (p.nSM - 1);
+  if (sg >= p.validM) {
     I = J = 0;
     return false;
   }
-  if (sg < Pp) {
+  if (sg < p.nP + Pp) {
     I = Pp;
     J = sg;
   } else {
     I = p.nT - 1 - Pp;
-    J = sg - Pp;
+    J = sg - (p.nP + Pp);
   }
   return true;
 }
@@ -341,48 +342,54 @@ __device__ __forceinline__ T eqv(const T *z, int n, int a) {
 }
 // The tile slots' weights: wt[sl] = eq(zP, sl), or 0 on an empty slot. WI[I] and WJ[J] are their
 // sums over tile row I and tile column J. zP has lnT coordinates in region D (dg nonzero), else
-// 2 lnT - 1. Launch with one block and, if dg is 0, dynamic shared memory for hP + nT elements.
+// lslM = lnT - 1 + lnSM. Launch with one block and, if dg is 0, dynamic shared memory for hP + nSM elements.
 // The loop form is public: the block-stride loop: CUDA Programming Guide (cited at k_planes()).
 __global__ void k_slots(AP p, int dg, const T *zP, T *wt, T *WI, T *WJ) {
   extern __shared__ __align__(16) char sm_[];
   T *eP = (T *)sm_, *eS = eP + p.hP;
   const int nT = p.nT, lnT = p.lnT, tid = threadIdx.x;
   if (dg) {
+    for (int j = tid; j < p.nP; j += blockDim.x) WJ[j] = F::zero();
     for (int I = tid; I < nT; I += blockDim.x) {
       const T w = eqv(zP, lnT, I);
       wt[I] = w;
       WI[I] = w;
-      WJ[I] = w;
+      WJ[p.nP + I] = w;
     }
     return;
   }
-  for (int x = tid; x < p.hP + nT; x += blockDim.x) {
+  const int nSM = p.nSM, nslM = p.hP * nSM;
+  for (int x = tid; x < p.hP + nSM; x += blockDim.x) {
     if (x < p.hP)
       eP[x] = eqv(zP, lnT - 1, x);
     else
-      eS[x - p.hP] = eqv(zP + lnT - 1, lnT, x - p.hP);
+      eS[x - p.hP] = eqv(zP + lnT - 1, p.lnSM, x - p.hP);
   }
   __syncthreads();
-  for (int sl = tid; sl < p.hP * nT; sl += blockDim.x)
-    wt[sl] = (sl % nT == nT - 1) ? F::zero() : F::mul(eP[sl / nT], eS[sl % nT]);
+  for (int sl = tid; sl < nslM; sl += blockDim.x)
+    wt[sl] = (sl % nSM >= p.validM) ? F::zero() : F::mul(eP[sl / nSM], eS[sl % nSM]);
   __syncthreads();
-  for (int x = tid; x < 2 * nT; x += blockDim.x) {
-    const int X = x >> 1;
+  for (int I = tid; I < nT; I += blockDim.x) {
     T s = F::zero();
-    for (int sl = 0; sl < p.hP * nT; sl++) {
-      int I, J;
-      if (slotIJ(p, 0, sl, I, J) && ((x & 1) ? J : I) == X) s = F::add(s, wt[sl]);
+    for (int sl = 0; sl < nslM; sl++) {
+      int i_, j_;
+      if (slotIJ(p, 0, sl, i_, j_) && i_ == I) s = F::add(s, wt[sl]);
     }
-    if (x & 1)
-      WJ[X] = s;
-    else
-      WI[X] = s;
+    WI[I] = s;
+  }
+  for (int J = tid; J < p.nTkv; J += blockDim.x) {
+    T s = F::zero();
+    for (int sl = 0; sl < nslM; sl++) {
+      int i_, j_;
+      if (slotIJ(p, 0, sl, i_, j_) && j_ == J) s = F::add(s, wt[sl]);
+    }
+    WJ[J] = s;
   }
 }
 // wv[sl] = eih[I] for slot sl's tile (I, J), or 0 on an empty slot. Launch with one block.
 // The loop form is public: the block-stride loop: CUDA Programming Guide (cited at k_planes()).
 __global__ void k_slotI(AP p, int dg, const T *eih, T *wv) {
-  const int nsl = dg ? p.nT : p.hP * p.nT;
+  const int nsl = dg ? p.nT : p.hP * p.nSM;
   for (int sl = threadIdx.x; sl < nsl; sl += blockDim.x) {
     int I, J;
     wv[sl] = slotIJ(p, dg, sl, I, J) ? eih[I] : F::zero();
@@ -423,22 +430,23 @@ __device__ __forceinline__ void s4xor(S4 &s, int w) {
 // https://www.enseignement.polytechnique.fr/profs/informatique/Eric.Goubault/Cours09/CUDA/
 // SC07_CUDA_5_Optimization_Harris.pdf.
 // The compiler hint is public: __launch_bounds__: NVIDIA's Best Practices Guide (cited at k_eqs()).
-__global__ void __launch_bounds__(256) k_foldtile(AP p, const i16 *__restrict__ x, int nh_, const T *el, T *o) {
+__global__ void __launch_bounds__(256)
+    k_foldtile(AP p, const i16 *__restrict__ x, int nh_, int nTiles, int nTok, const T *el, T *o) {
   extern __shared__ __align__(16) char sm_[];
   SL *le = (SL *)sm_;
   for (int l = threadIdx.x; l < p.B; l += 256) le[l] = ga::limbs_of(el[l]);
   __syncthreads();
-  const size_t n = (size_t)p.Lam * nh_ * p.nT * p.dh, rs = (size_t)nh_ * p.dh;
+  const size_t n = (size_t)p.Lam * nh_ * nTiles * p.dh, rs = (size_t)nh_ * p.dh;
   GSA(y, n) {
-    const int c = y % p.dh, I = (int)(y / p.dh) % p.nT, h = (int)(y / p.dh / p.nT) % nh_,
-              lam = (int)(y / p.dh / p.nT / nh_);
-    const i16 *s = x + ((size_t)lam * p.T + (size_t)I * p.B) * rs + (size_t)h * p.dh + c;
+    const int c = y % p.dh, I = (int)(y / p.dh) % nTiles, h = (int)(y / p.dh / nTiles) % nh_,
+              lam = (int)(y / p.dh / nTiles / nh_);
+    const i16 *s = x + ((size_t)lam * nTok + (size_t)I * p.B) * rs + (size_t)h * p.dh + c;
     S4 a = ga::i4zero();
     for (int l = 0; l < p.B; l++) s4mac(a, le[l], s[(size_t)l * rs]);
     st16(o + y, s4red(a));
   }
 }
-// o[(lam G + g) T + j] = sum_c ec[c] x[lam][j][g dh + c]. Launch: 256 threads, dynamic shared
+// o[(lam G + g) strideTok + j] = sum_c ec[c] x[lam][j][g dh + c]. Launch: 256 threads, dynamic shared
 // memory for dh SL. Eight threads share a sum (S4): dh int16 terms in all, within its capacity if
 // dh <= 2^14.
 // The idea is public: staging in shared memory: NVIDIA's Best Practices Guide, "Shared Memory in
@@ -446,24 +454,28 @@ __global__ void __launch_bounds__(256) k_foldtile(AP p, const i16 *__restrict__ 
 // The compiler hints and the loop forms are public: __launch_bounds__: NVIDIA's Best Practices
 // Guide (cited at k_eqs()); #pragma unroll: CUDA Programming Guide (cited at s4xor()); the
 // grid-stride loop (cited at k_outers()); the block-stride loop (cited at k_planes()).
-__global__ void __launch_bounds__(256) k_dotc(AP p, const i16 *__restrict__ x, const T *ec, T *o) {
+__global__ void __launch_bounds__(256)
+    k_dotc(AP p, const i16 *__restrict__ x, int nTok, int strideTok, const T *ec, T *o) {
   extern __shared__ __align__(16) char sm_[];
   SL *le = (SL *)sm_;
   for (int c = threadIdx.x; c < p.dh; c += 256) le[c] = ga::limbs_of(ec[c]);
   __syncthreads();
-  const size_t n = (size_t)p.Lam * p.G * p.T * 8;
+  const size_t n = (size_t)p.Lam * p.G * nTok * 8;
   for (size_t q = blockIdx.x * (size_t)256 + threadIdx.x; q < ((n + 255) / 256) * 256; q += (size_t)gridDim.x * 256) {
     const size_t y = q >> 3;
     const int u = q & 7;
     S4 a = ga::i4zero();
+    int j = 0, g = 0, lam = 0;
     if (q < n) {
-      const int j = y % p.T, g = (int)(y / p.T) % p.G, lam = (int)(y / p.T / p.G);
-      const i16 *s = x + ((size_t)lam * p.T + j) * p.dkv + (size_t)g * p.dh;
+      j = y % nTok;
+      g = (int)(y / nTok) % p.G;
+      lam = (int)(y / nTok / p.G);
+      const i16 *s = x + ((size_t)lam * nTok + j) * p.dkv + (size_t)g * p.dh;
       for (int c = u; c < p.dh; c += 8) s4mac(a, le[c], s[c]);
     }
 #pragma unroll
     for (int w = 1; w < 8; w <<= 1) s4xor(a, w);
-    if (q < n && u == 0) st16(o + y, s4red(a));
+    if (q < n && u == 0) st16(o + ((size_t)lam * p.G + g) * strideTok + j, s4red(a));
   }
 }
 // Output y = (x G + g) T + i reads row r = (lam H + h) T + i of o, rem, Zo. Launch like k_dotc().
@@ -538,7 +550,7 @@ __global__ void __launch_bounds__(256)
   extern __shared__ __align__(16) char sm_[];
   F::SP *le = (F::SP *)sm_;
   T *red = (T *)(le + p.B);
-  const int nsl = dg ? p.nT : p.hP * p.nT, B = p.B, n0 = dg ? p.nD : p.nM, tid = threadIdx.x;
+  const int nsl = dg ? p.nT : p.hP * p.nSM, B = p.B, n0 = dg ? p.nD : p.nM, tid = threadIdx.x;
   for (int l = tid; l < B; l += 256) le[l] = F::sprep(eil[l]);
   __syncthreads();
   const size_t pstr = (size_t)p.Lam * p.HA << n0, b0 = dg ? ((size_t)(5 * p.Lam * p.HA) << p.nM) : 0;
@@ -583,7 +595,7 @@ struct Src4 {
     const int c = (int)x & (p.dh - 1), sl = (int)(x >> p.ldh) & ((1 << lsl) - 1), g = (int)(x >> (p.ldh + lsl));
     int I, J;
     if (!slotIJ(p, dg, sl, I, J)) return F::zero();
-    return ld16(kf + (((size_t)(in[b] / p.HA) * p.G + g) * p.nT + J) * p.dh + c);
+    return ld16(kf + (((size_t)(in[b] / p.HA) * p.G + g) * p.nTkv + J) * p.dh + c);
   }
 };
 struct SrcE {
@@ -610,7 +622,7 @@ struct SrcV {
     int I, J;
     const T gm = *gam;
     if (!slotIJ(p, dg, sl, I, J)) return gm;
-    return F::add(gm, ld16(n2b + ((size_t)(in[b] / p.HA) * p.G + g) * p.T + J * p.B + jl));
+    return F::add(gm, ld16(n2b + ((size_t)(in[b] / p.HA) * p.G + g) * p.Tkv + J * p.B + jl));
   }
 };
 struct SrcF {
@@ -626,7 +638,7 @@ struct SrcF {
   __device__ __forceinline__ const i16 *Br(int b, size_t xt) const {
     const int g = (int)xt & (p.G - 1), i = (int)(xt >> p.lgk), lam = b / p.HA;
     const int row = io[((size_t)lam * p.H + g * p.HA + b % p.HA) * p.T + i];
-    return k + ((size_t)lam * p.T + index_below(row, p.T, INDEX_ARG_MAX)) * p.dkv + (size_t)g * p.dh;
+    return k + ((size_t)lam * p.Tkv + index_below(row, p.Tkv, INDEX_ARG_MAX)) * p.dkv + (size_t)g * p.dh;
   }
   __device__ __forceinline__ int Ai(int b, size_t x) const {
     const int c = (int)x & (p.dh - 1), g = (int)(x >> p.ldh) & (p.G - 1), i = (int)(x >> (p.ldh + p.lgk));
@@ -636,17 +648,17 @@ struct SrcF {
     const int c = (int)x & (p.dh - 1), g = (int)(x >> p.ldh) & (p.G - 1), i = (int)(x >> (p.ldh + p.lgk)),
               lam = b / p.HA;
     const int row = io[((size_t)lam * p.H + g * p.HA + b % p.HA) * p.T + i];
-    return k[((size_t)lam * p.T + index_below(row, p.T, INDEX_ARG_MAX)) * p.dkv + (size_t)g * p.dh + c];
+    return k[((size_t)lam * p.Tkv + index_below(row, p.Tkv, INDEX_ARG_MAX)) * p.dkv + (size_t)g * p.dh + c];
   }
 };
 struct SrcH {
   static constexpr bool INT = true, ROW = false;
   AP p;
-  // x = (i | g | kappa), high bits first, kappa of 4 bits. Ai: bit kappa of io, 0 if kappa >= lt.
+  // x = (i | g | kappa), high bits first, kappa of 4 bits. Ai: bit kappa of io, 0 if kappa >= lt_kv.
   const int *io;
   __device__ __forceinline__ int Ai(int b, size_t x) const {
     const int kp = (int)x & 15, g = (int)(x >> 4) & (p.G - 1), i = (int)(x >> (4 + p.lgk));
-    return kp < p.lt ? (io[((size_t)(b / p.HA) * p.H + g * p.HA + b % p.HA) * p.T + i] >> kp) & 1 : 0;
+    return kp < p.lt_kv ? (io[((size_t)(b / p.HA) * p.H + g * p.HA + b % p.HA) * p.T + i] >> kp) & 1 : 0;
   }
   __device__ __forceinline__ int Bi(int b, size_t x) const { return Ai(b, x) - 1; }
 };

@@ -841,7 +841,11 @@ public:
     const OnStream on(stream);
     Uploads uploads(stream);
     up_ = &uploads;
+#ifdef FP_COMPACT_SMEM_96K
+    BLK_REQUIRE(k <= 12, "fold: more than 12 row variables");
+#else
     BLK_REQUIRE(k <= 10, "fold: more than 10 row variables");
+#endif
     BLK_REQUIRE(!parts.empty(), "fold: no rows");
     log_ell_ = ceil_log2(ell_);
     BLK_REQUIRE(((u64)1 << log_ell_) == ell_, "fold: the message length is not a power of two");

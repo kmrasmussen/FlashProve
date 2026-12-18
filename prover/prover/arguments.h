@@ -95,6 +95,10 @@ struct Arguments {
   // blocks, filling the memory can take far longer. Without the option, the file `enabled` beside
   // `defrag` decides whether the memory gets huge pages. No byte of any file depends on the option.
   bool huge_pages = false;
+  // KV-Prove incremental multi-turn options (0 / empty = unmodified FlashProve).
+  int pos_offset = 0;
+  std::string kv_in;
+  std::string kv_out;
 
   // A name for a list of -memory keywords.
   struct Preset {
@@ -278,10 +282,12 @@ struct Arguments {
                                 : a == "-out"        ? &out
                                 : a == "-spool"      ? &spool
                                 : a == "-memory"     ? &memory
+                                : a == "-kv-in"      ? &kv_in
+                                : a == "-kv-out"     ? &kv_out
                                 SERVING_OR(: a == "-public-weights" ? &public_weights, )
                                 SERVING_OR(, : a == "-test-coins" ? &test_coins)
                                                      : nullptr;
-      if (!text && a != "-batch" && a != "-in-step" && a != "-most-batches"
+      if (!text && a != "-batch" && a != "-in-step" && a != "-most-batches" && a != "-pos-offset"
           SERVING_OR(, && a != "-test-leaf"))
         return fault("unknown option " + a);
       if (i + 1 >= argc) return fault(a + " needs a value");
@@ -294,6 +300,8 @@ struct Arguments {
         batch = (int)whole(v), batch_given = true;
       else if (a == "-in-step")
         in_step = (int)whole(v);
+      else if (a == "-pos-offset")
+        pos_offset = (int)whole(v);
 #ifndef SERVING_BUILD
       else if (a == "-test-leaf")
         test_leaf = whole(v) >= 0 ? whole(v) : -2;
@@ -301,6 +309,7 @@ struct Arguments {
       else
         most_batches = whole(v) > 0 ? whole(v) : -1;
     }
+    if (pos_offset < 0) return fault("-pos-offset takes a non-negative integer");
     if (overlap_two) overlap = true;
     if (isk.empty()) return fault("-isk is required");
     if (spool.empty() ? in.empty() || out.empty() : !in.empty() || !out.empty())

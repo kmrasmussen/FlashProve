@@ -206,10 +206,10 @@ private:
     // SCD (a_scd(), engines.cuh: a sumcheck of varying round degree) needs lt <= ga::SCD_MOST_LT,
     // and its 2 lt + lg challenges must fit A.rps (64 elements). The check below is stricter.
     static_assert(ga::SCD_MOST_LT >= 14, "the check below admits lt = 14");
-    if (lt > 14 || 2 * lt + lg > 32) {
-      printf("attention: this prover needs lt <= 14 (at most 2^14 tokens) and 2 lt + lg <= 32, where 2^lg is the "
-             "number of key-value heads; this parameter file has lt = %d and lg = %d\n",
-             lt, lg);
+    if (p.lt_kv > 14 || p.lt_kv + lt + lg > 32) {
+      printf("attention: this prover needs lt_kv <= 14 (at most 2^14 kv tokens) and lt_kv + lt + lg <= 32, where 2^lg is the "
+             "number of key-value heads; this parameter file has lt = %d, lt_kv = %d and lg = %d\n",
+             lt, p.lt_kv, lg);
       exit(2);
     }
     size_t s = 0;
@@ -361,7 +361,8 @@ private:
     };
     auto ibG = [&](int fi, int in, int kp, const T *eg, Sy w) {
       return rng(3,
-                 oAH + (size_t)fi * A.eAH + (size_t)8 * Lam * H + (size_t)(in / HA) * lt * H + (size_t)kp * H + in % HA,
+                 oAH + (size_t)fi * A.eAH + (size_t)8 * Lam * H + (size_t)(in / HA) * p.lt_kv * H + (size_t)kp * H +
+                     in % HA,
                  HA, G, eg, 1, w);
     };
     auto XLqG = [&](int fi, int X, int lam, int a, const T *eg, const T *hi, Sy w) {
@@ -468,7 +469,7 @@ private:
     // (sH2 on) shares WL's channel coordinates and table TO, not its weights or head coordinates.
     const T *egW = W.eq(zgW, lg), *egX = W.eq(zgX, lg), *egH = W.eq(zgH, lg), *hiW = W.eq(zcW, ldh - ls);
     auto inW = insOf(A.psW), inX = insOf(A.psX), inH = insOf(A.psH);
-    const size_t s5 = sl, sIB = s5 + (w4 ? 7 : 5), sH2 = sIB + lt;
+    const size_t s5 = sl, sIB = s5 + (w4 ? 7 : 5), sH2 = sIB + p.lt_kv;
     {
       AF zc = slot(s5 + 2), rh = slot(s5 + 3), rhp = slot(s5 + 4);
       for (int b = 0; b < A.psW.cnt; b++) {
@@ -490,7 +491,7 @@ private:
         W.lin(rg_);
         W.lin(rgp_);
       }
-      for (int kp = 0; kp < lt; kp++) {
+      for (int kp = 0; kp < p.lt_kv; kp++) {
         AF a = slot(sIB + kp);
         for (int b = 0; b < A.psX.cnt; b++) a = a - ibG(nKF + 1, inX[b], kp, egX, Sy(A.psX.wp + b));
         W.lin(a);
@@ -520,7 +521,7 @@ private:
         t1 = t1 - slot(s5 + 6, Sy(h2(24)));
       }
       AF kW = t0 + (t1 - t0) * Sy(zsl), kX;
-      for (int kp = 0; kp < lt; kp++) kX = kX - slot(sIB + kp, Sy(h2(kp + 16 - lt)));
+      for (int kp = 0; kp < p.lt_kv; kp++) kX = kX - slot(sIB + kp, Sy(h2(kp + 16 - p.lt_kv)));
       if (A.cR == A.cX)
         join(A.cR, kW + kX);
       else {
@@ -586,25 +587,28 @@ private:
       // SCD starts from sum_b om4_b B*_b, the B*_b of the SC3 before it: these vectors are not
       // committed. End values: KC_lam (number lam), ix's bits IBP_(b,k) (number Lam + b lt + k).
       // The verifier multiplies out the summand, so the product of lt + 1 factors needs no claim.
+      const int lt_kv = p.lt_kv;
+      const int nrounds = lt_kv + lg + lt;
       std::vector<int> degrees;
-      for (int q = 0; q < 2 * lt + lg; q++) degrees.push_back(ga::scd_degree(lt, lg, q));
+      for (int q = 0; q < nrounds; q++) degrees.push_back(ga::scd_degree(lt, lt_kv, lg, q));
       const Rec RD =
-          W.psc_degrees(degrees, rounds_of(A.rps, 2 * lt + lg), sl, lt + 1, (size_t)Lam + (size_t)NP * lt, nullptr);
+          W.psc_degrees(degrees, rounds_of(A.rps, nrounds), sl, lt_kv + 1, (size_t)Lam + (size_t)NP * lt_kv, nullptr);
       AF startD;
       for (int in = 0; in < NP; in++) startD = startD + W.shown(RF, 2 * in + 1) * Sy(A.om4 + in);
       W.row(RD, startD);
-      const T *epg = W.eq(A.rps + lt, lg);
+      const T *epg = W.eq(A.rps + lt_kv, lg);
       for (int lam = 0; lam < Lam; lam++) W.lin(W.shown(RD, lam) - XLqG(qE + 4, 1, lam, 0, epg, hiF, Sy()));
       for (int in = 0; in < NP; in++)
-        for (int kp = 0; kp < lt; kp++) W.lin(W.shown(RD, Lam + in * lt + kp) - ibG(nKF + 4, in, kp, epg, Sy()));
-      sl += a_scd_nout(lt, lg, Lam, NP);
+        for (int kp = 0; kp < lt_kv; kp++)
+          W.lin(W.shown(RD, Lam + in * lt_kv + kp) - ibG(nKF + 4, in, kp, epg, Sy()));
+      sl += a_scd_nout(lt, lt_kv, lg, Lam, NP);
       const T *rg2 = A.rrH + lt, *rk = rg2 + lg;
       const Rec RH = sc3obj(sl, A.rrH, A.nvH, NP, AF());
       const T *erg2 = W.eq(rg2, lg), *erk = W.eq(rk, 4);
       for (int in = 0; in < NP; in++) {
         W.lin(W.shown(RH, 2 * in + 1) - W.shown(RH, 2 * in));
         AF a = W.shown(RH, 2 * in);
-        for (int kp = 0; kp < lt; kp++) a = a - ibG(nKF + 5, in, kp, erg2, Sy(erk + kp));
+        for (int kp = 0; kp < lt_kv; kp++) a = a - ibG(nKF + 5, in, kp, erg2, Sy(erk + kp));
         W.lin(a);
       }
       sl += AFront::sc3n(A.nvH, NP);
@@ -682,7 +686,8 @@ public:
   void plan_rounds(blk::Plan &p, unsigned moment) const {
     const std::string where = "attention";
     blk::AttentionRounds x;
-    x.lt = (unsigned)A.P.p.lt, x.lgk = (unsigned)A.P.p.lgk, x.pairs = (unsigned)A.NI, x.Lam = (unsigned)A.P.p.Lam;
+    x.lt = (unsigned)A.P.p.lt, x.lt_kv = (unsigned)A.P.p.lt_kv, x.lgk = (unsigned)A.P.p.lgk, x.pairs = (unsigned)A.NI,
+    x.Lam = (unsigned)A.P.p.Lam;
     x.plane_messages = (unsigned)A.psKR.size();
     for (const auto &s : A.psKF) x.score.push_back({(unsigned)(s.seg == A_FD ? A.nvFD : A.nvFM), (unsigned)s.cnt});
     x.e = (unsigned)A.nvE, x.value_m = (unsigned)A.nvM, x.value_d = (unsigned)A.nvD, x.attained = (unsigned)A.nvF;
