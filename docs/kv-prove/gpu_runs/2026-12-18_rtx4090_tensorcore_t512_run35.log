@@ -1,0 +1,78 @@
+Command exited with code 0.
+
+Command output:
+python3 -u /tmp/run35_bench.py 2>&1 | tee /tmp/run35_bench.log
+exit
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+python3 -u /tmp/run35_bench.py 2>&1 | tee /tmp/run35_bench.log
+exit
+
+-- RUNPOD.IO --
+Enjoy your Pod #igaaoblhlxrt39 ^_^
+
+python3 -u /tmp/run35_bench.py 2>&1 | tee /tmp/run35_bench.log
+exit
+^@python3 -u /tmp/run35_bench.py 2>&1 | tee /tmp/run35_bench.log
+exit
+^@groups: cannot find name for group ID 109
+ _____                             _ 
+|  __ \                           | |
+| |__) |   _ _ __  _ __   ___   __| |
+|  _  / | | | '_ \| '_ \ / _ \ / _` |
+| | \ \ |_| | | | | |_) | (_) | (_| |
+|_|  \_\__,_|_| |_| .__/ \___/ \__,_|
+                  | |                
+                  |_|                
+For detailed documentation and guides, please visit:
+https://docs.runpod.io/
+and https://blog.runpod.io
+
+root@ca9c9f07008c:/# python3 -u /tmp/run35_bench.py 2>&1 | tee /tmp/run35_bench.llog
+================================================================================
+RUN #35A: FAIR TENSOR-CORE APPLES-TO-APPLES UNMODIFIED FLASHPROVE (M3_1B T=64..512)
+================================================================================
+[M3_1B_T64] SINGLE | wall=5.710s startup=2548ms pure=2018ms | [fwd=41 tbl=78 sums=11 rows=29 cls=403 attn=180 head=40 frm+end=354 fold_wn=333 fold_fin=466 claims=33 pow20=2.2(17x) pow28=321.9(8x)] | VRAM=6920 MiB | verify=4.492s (YES, rc=0) | proof=7632140 B
+  [WARN] spool verify failed for 8b8688b99434454195405019f164d8086683b11404a1d224d35c787d3305ebfb: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for a56002127a05e7587ca7d1aed5dcfe53fb05cc5c715f91cae9b9f7972fec817b: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for 8fa2aa7e35f19e3c3f82f91943a1812f5d0b3bc95d20cf5098c16798564626ea: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for 2fde7b586046ce915e09a7dfc1e02a31a3f8d27c7ec6bd3ab8f649acf78f992b: input-unreadable-request: the request file cannot be read: No such file or directory
+[M3_1B_T64] SPOOL(4x) | total_wall=10.854s (2.713s/req) | warm_avg(b1-b3)=1709.3ms | batches=[1925.0, 1829.0, 1679.0, 1620.0] | rep(b2)=[fwd=40 tbl=57 sums=9 rows=27 cls=317 attn=168 head=38 frm+end=353 fold_wn=294 fold_fin=294 claims=32 pow20=2.2(17x) pow28=165.4(8x)] | VRAM=6936 MiB | all_YES=False
+[M3_1B_T128] SINGLE | wall=5.925s startup=2606ms pure=2154ms | [fwd=46 tbl=88 sums=12 rows=31 cls=557 attn=239 head=44 frm+end=381 fold_wn=384 fold_fin=286 claims=33 pow20=2.7(17x) pow28=184.0(8x)] | VRAM=9170 MiB | verify=4.665s (YES, rc=0) | proof=8535660 B
+  [WARN] spool verify failed for 32c3911e358f71c78938418c6661f359c6cb08387b488b315e6a1ae2f4f5e036: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for cd4b18ab23b37010401509b8ca6288c62540f07da8ff3035ed1990fed8436844: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for a2c5d101dbb3d2f8aada51fceb84f1d004dee67fb420d4c21789ea7eb81423ea: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for b43d6c456386ae90eff60ee03438d2a22a8f7449b43ed0e37017a4ec1b7f97e7: input-unreadable-request: the request file cannot be read: No such file or directory
+[M3_1B_T128] SPOOL(4x) | total_wall=11.897s (2.974s/req) | warm_avg(b1-b3)=1933.0ms | batches=[2243.0, 1955.0, 1915.0, 1929.0] | rep(b2)=[fwd=44 tbl=67 sums=10 rows=28 cls=489 attn=223 head=41 frm+end=376 fold_wn=301 fold_fin=243 claims=34 pow20=2.1(17x) pow28=130.5(8x)] | VRAM=9186 MiB | all_YES=False
+[M3_1B_T256] SINGLE | wall=6.550s startup=2529ms pure=2829ms | [fwd=50 tbl=108 sums=14 rows=33 cls=1004 attn=349 head=48 frm+end=418 fold_wn=331 fold_fin=379 claims=34 pow20=1.9(17x) pow28=228.7(8x)] | VRAM=11726 MiB | verify=5.053s (YES, rc=0) | proof=10393268 B
+  [WARN] spool verify failed for a7d822d6b463e51c6eee08882a17ce1a92ceef6696d0415f7b246d007da7cb66: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for 08ab1fb20d6652d581315aa368c9251320e707ac76382d289e8c2f599db772b8: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for 469d75ba58e92f18bf10713208a34a780aa54ee0daf335a78f02800dd6231afd: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for 3a3c4d4419df89679e7496f5f89593fc19d4b660dd94fd328ef2045a6955737f: input-unreadable-request: the request file cannot be read: No such file or directory
+[M3_1B_T256] SPOOL(4x) | total_wall=14.357s (3.589s/req) | warm_avg(b1-b3)=2597.3ms | batches=[2732.0, 2609.0, 2660.0, 2523.0] | rep(b2)=[fwd=49 tbl=87 sums=12 rows=30 cls=923 attn=332 head=46 frm+end=410 fold_wn=311 fold_fin=365 claims=34 pow20=2.1(17x) pow28=262.7(8x)] | VRAM=11742 MiB | all_YES=False
+[M3_1B_T512] SINGLE | wall=8.794s startup=2507ms pure=5111ms | [fwd=71 tbl=149 sums=19 rows=37 cls=2608 attn=762 head=75 frm+end=549 fold_wn=344 fold_fin=377 claims=47 pow20=1.9(17x) pow28=228.2(8x)] | VRAM=17076 MiB | verify=6.479s (YES, rc=0) | proof=15817988 B
+  [WARN] spool verify failed for 5eb2277118e109f3857b56e2e1eba18dff0ac79fa5beba9c020dab604fd35464: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for c2ac1774e0406a23f7aeb2f0b8239b57541cd5a23f9c6a833c6357130d2b17ed: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for 06838bcefe9f7361eda67e89ae71a2ec9d6e30d503882a6cd1cab06fd00c4d8e: input-unreadable-request: the request file cannot be read: No such file or directory
+  [WARN] spool verify failed for 88b0d5fc41153bc89b4290cda5c4523b9be4edf224c09cf116bdf2f5396297b8: input-unreadable-request: the request file cannot be read: No such file or directory
+[M3_1B_T512] SPOOL(4x) | total_wall=23.821s (5.955s/req) | warm_avg(b1-b3)=4878.0ms | batches=[5105.0, 4944.0, 4843.0, 4847.0] | rep(b2)=[fwd=70 tbl=130 sums=18 rows=35 cls=2548 attn=733 head=75 frm+end=544 fold_wn=303 fold_fin=281 claims=35 pow20=2.6(17x) pow28=163.1(8x)] | VRAM=17092 MiB | all_YES=False
+
+================================================================================
+RUN #35B: INCREMENTAL KV-PROVE 8-TURN (c=64, T=64->512) ON M3_1B WITH TENSOR CORES
+================================================================================
+Turn 1 (P=  0->T= 64) | wall=5.596s pure=1944ms pure_zk=1944ms rect_fwd=0.0ms | [fwd=43 tbl=79 sums=11 rows=30 cls=427 attn=181 head=41 frm+end=362 fold_wn=334 fold_fin=355 claims=33 pow20=2.0(17x) pow28=209.7(8x)] | VRAM=6920 MiB | verify=4.487s (YES) | proof=7644836 B | ckpt=4194360 B | H_out=dacc103385e0
+Turn 2 (P= 64->T=128) | wall=7.388s pure=3674ms pure_zk=2201ms rect_fwd=1473.0ms | [fwd=43 tbl=79 sums=11 rows=30 cls=1922 attn=182 head=41 frm+end=374 fold_wn=396 fold_fin=507 claims=34 pow20=2.6(17x) pow28=416.2(8x)] | VRAM=6930 MiB | verify=4.453s (YES) | proof=7635364 B | ckpt=8388664 B | H_out=ce9bbb72c79f
+Turn 3 (P=128->T=192) | wall=8.037s pure=4286ms pure_zk=1908ms rect_fwd=2378.3ms | [fwd=41 tbl=78 sums=11 rows=29 cls=2846 attn=180 head=40 frm+end=356 fold_wn=352 fold_fin=267 claims=33 pow20=2.3(17x) pow28=138.0(8x)] | VRAM=6938 MiB | verify=4.506s (YES) | proof=7641596 B | ckpt=12582968 B | H_out=ebe2faf49af8
+Turn 4 (P=192->T=256) | wall=9.097s pure=5341ms pure_zk=2054ms rect_fwd=3287.0ms | [fwd=42 tbl=79 sums=11 rows=30 cls=3775 attn=182 head=41 frm+end=397 fold_wn=355 fold_fin=339 claims=35 pow20=2.3(17x) pow28=210.4(8x)] | VRAM=6946 MiB | verify=4.440s (YES) | proof=7637772 B | ckpt=16777272 B | H_out=48e0c892c88d
+Turn 5 (P=256->T=320) | wall=9.953s pure=6214ms pure_zk=2024ms rect_fwd=4190.0ms | [fwd=42 tbl=79 sums=11 rows=29 cls=4710 attn=180 head=41 frm+end=376 fold_wn=394 fold_fin=267 claims=35 pow20=2.0(17x) pow28=179.4(8x)] | VRAM=6954 MiB | verify=4.440s (YES) | proof=7626036 B | ckpt=20971576 B | H_out=5864ff558aec
+Turn 6 (P=320->T=384) | wall=10.893s pure=7101ms pure_zk=2009ms rect_fwd=5091.7ms | [fwd=43 tbl=79 sums=11 rows=30 cls=5635 attn=181 head=55 frm+end=364 fold_wn=348 fold_fin=271 claims=34 pow20=2.5(17x) pow28=132.5(8x)] | VRAM=6962 MiB | verify=4.513s (YES) | proof=7640692 B | ckpt=25165880 B | H_out=55a946486e88
+Turn 7 (P=384->T=448) | wall=11.863s pure=7930ms pure_zk=1958ms rect_fwd=5972.1ms | [fwd=41 tbl=78 sums=10 rows=29 cls=6534 attn=179 head=40 frm+end=361 fold_wn=347 fold_fin=225 claims=34 pow20=2.3(17x) pow28=94.4(8x)] | VRAM=6970 MiB | verify=4.450s (YES) | proof=7625212 B | ckpt=29360184 B | H_out=70ac2d68b3a5
+Turn 8 (P=448->T=512) | wall=12.771s pure=8985ms pure_zk=2123ms rect_fwd=6862.3ms | [fwd=44 tbl=79 sums=11 rows=30 cls=7447 attn=181 head=41 frm+end=363 fold_wn=341 fold_fin=361 claims=34 pow20=3.0(17x) pow28=216.8(8x)] | VRAM=6978 MiB | verify=4.597s (YES) | proof=7648852 B | ckpt=33554488 B | H_out=689ba65a5735
+[M3_1B_INC] SPOOL(P0, 4x) | total_wall=10.836s | warm_pure_avg=1668.7ms | warm_zk_avg=1668.7ms | rect_fwd=0.0ms | batches=[1975.0, 1663.0, 1652.0, 1691.0] | rep(b2)=[fwd=41 tbl=57 sums=9 rows=27 cls=336 attn=168 head=39 frm+end=357 fold_wn=282 fold_fin=252 claims=33 pow20=2.5(17x) pow28=129.1(8x)] | VRAM=7329 MiB
+[M3_1B_INC] SPOOL(P192, 4x) | total_wall=24.767s | warm_pure_avg=5181.0ms | warm_zk_avg=1878.2ms | rect_fwd=3304.4ms | batches=[5380.0, 5306.0, 5059.0, 5178.0] | rep(b2)=[fwd=41 tbl=57 sums=9 rows=27 cls=3732 attn=169 head=39 frm+end=360 fold_wn=312 fold_fin=229 claims=34 pow20=2.0(17x) pow28=124.6(8x)] | VRAM=6962 MiB
+
+ALL RUN #35A + #35B BENCHMARKS COMPLETED!
+root@ca9c9f07008c:/# exit
+exit
+Connection to ssh.runpod.io closed.

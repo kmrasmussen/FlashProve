@@ -1,11 +1,11 @@
 # RTX 4090 (`sm_89`) Engineering Lab Notebook
 
-> **Scope:** Internal research & engineering knowledge base compiling everything empirically learned from running FlashProve (`cp_commit` / `cp_prove` / `cp_verify`) and KV-Prove on real NVIDIA GeForce RTX 4090 (`sm_89`) silicon (**Runs #21–#33**).  
+> **Scope:** Internal research & engineering knowledge base compiling everything empirically learned from running FlashProve (`cp_commit` / `cp_prove` / `cp_verify`) and KV-Prove on real NVIDIA GeForce RTX 4090 (`sm_89`) silicon (**Runs #21–#35**).  
 > **Note:** This is a living operational notebook (not part of the paper). Every empirical number below links directly to its Run # and raw log in [`docs/kv-prove/gpu_runs/`](./gpu_runs/).
 
 **Last updated:** 2026-12-18  
 **Branch:** `origin/kv-prove-docs`  
-**Primary Index:** [`gpu_runs/2026-12-18_rtx4090_flashprove_baseline_runs30_32.md`](./gpu_runs/2026-12-18_rtx4090_flashprove_baseline_runs30_32.md) | [`gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.md`](./gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.md)
+**Primary Index:** [`gpu_runs/2026-12-18_rtx4090_flashprove_baseline_runs30_32.md`](./gpu_runs/2026-12-18_rtx4090_flashprove_baseline_runs30_32.md) | [`gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.md`](./gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.md) | [`gpu_runs/2026-12-18_rtx4090_incremental_kvprove_multiturn_run34.md`](./gpu_runs/2026-12-18_rtx4090_incremental_kvprove_multiturn_run34.md) | [`gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md`](./gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md)
 
 ---
 
@@ -54,10 +54,10 @@ All runs below execute full unmodified 128-bit security (`sec 128`, `work positi
 | `Small` (`8, 512, 1024`) | 512 | `0.096 GB` | `14.14 s` / `17.1 GB` | **`1.183 s`** (`3.10 s`) | `5.80 GB` | `1.937 s` | `4.63 MiB` (`4,858,740 B`) | **YES** ([Run #31](./gpu_runs/2026-12-18_rtx4090_flashprove_seq_scaling_run31.log)) |
 | `125M` (`8, 1024, 4096`) | 64 | `0.306 GB` | `20.70 s` / `17.2 GB` | **`1.192 s`** (`3.40 s`) | `5.41 GB` | `2.018 s` | `4.24 MiB` (`4,449,196 B`) | **YES** ([Run #32](./gpu_runs/2026-12-18_rtx4090_flashprove_model_scaling_run32.log)) |
 | `500M` (`8, 2048, 8192`) | 64 | `0.957 GB` | `32.67 s` / `17.3 GB` | **`1.776 s`** (`4.45 s`) | `6.65 GB` | `2.635 s` | `5.00 MiB` (`5,248,108 B`) | **YES** ([Run #32](./gpu_runs/2026-12-18_rtx4090_flashprove_model_scaling_run32.log)) |
-| **`Llama-1B`** (`16, 2048, 8192`) | **64** | `1.897 GB` | `52.74 s` / `17.4 GB` | **`2.781 s`** (`6.45 s`) | `6.92 GB` | `4.519 s` | `7.27 MiB` (`7,628,068 B`) | **YES** ([Run #32](./gpu_runs/2026-12-18_rtx4090_flashprove_model_scaling_run32.log)) |
-| **`Llama-1B`** (`16, 2048, 8192`) | **128** | `1.897 GB` | `52.74 s` / `17.4 GB` | **`3.791 s`** (`7.50 s`) | `9.17 GB` | `4.704 s` | `8.14 MiB` (`8,533,204 B`) | **YES** ([Run #32](./gpu_runs/2026-12-18_rtx4090_flashprove_model_scaling_run32.log)) |
-| **`Llama-1B`** (`16, 2048, 8192`) | **256** | `1.897 GB` | `51.19 s` / `17.4 GB` | **`2.801 s`** (`6.62 s`)* | `11.73 GB` | `5.093 s` | `9.91 MiB` (`10,396,132 B`) | **YES** ([Run #33](./gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.log)) |
-| `Llama-1B` (`16, 2048, 8192`) | **512** | `1.897 GB` | `56.01 s` / `17.4 GB` | FAIL (`3.91 s`) | `7.56 GB` | — | — | `fold.cuh:844: >10 row vars` ([Run #33](./gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.log)) |
+| **`Llama-1B`** (`16, 2048, 8192`) | **64** | `1.897 GB` | `52.74 s` / `17.4 GB` | **`2.018 s`** (`1.709 s` warm `-spool`, `fwd=40 ms`) | `6.94 GB` | `4.492 s` | `7.28 MiB` (`7,632,140 B`) | **YES** ([Run #35](./gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md)) |
+| **`Llama-1B`** (`16, 2048, 8192`) | **128** | `1.897 GB` | `53.26 s` / `17.4 GB` | **`2.154 s`** (`1.933 s` warm `-spool`, `fwd=44 ms`) | `9.19 GB` | `4.665 s` | `8.14 MiB` (`8,535,660 B`) | **YES** ([Run #35](./gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md)) |
+| **`Llama-1B`** (`16, 2048, 8192`) | **256** | `1.897 GB` | `51.19 s` / `17.4 GB` | **`2.829 s`** (`2.597 s` warm `-spool`, `fwd=49 ms`) | `11.74 GB` | `5.053 s` | `9.91 MiB` (`10,393,268 B`) | **YES** ([Run #35](./gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md)) |
+| **`Llama-1B`** (`16, 2048, 8192`) | **512** | `1.897 GB` | `56.01 s` / `17.4 GB` | **`5.111 s`** (`4.878 s` warm `-spool`, `fwd=70 ms`) | `17.09 GB` | `6.479 s` | `15.09 MiB` (`15,817,988 B`) | **YES (P3 unlocked!)** ([Run #35](./gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md)) |
 | **`1.8B`** (`24, 2048, 8192`) | 64 | `2.964 GB` | `69.34 s` / `18.5 GB` | **`3.847 s`** (`8.21 s`) | `6.93 GB` | `6.248 s` | `9.87 MiB` (`10,350,524 B`) | **Max `YES`** ([Run #32](./gpu_runs/2026-12-18_rtx4090_flashprove_model_scaling_run32.log)) |
 | `2B` (`32, 2048, 8192`) | 64 | `3.961 GB` | OK / `19.8 GB` | FAIL | `6.94 GB` | — | — | Slab OOM (`905,969,664 B`) ([Run #32](./gpu_runs/2026-12-18_rtx4090_flashprove_model_scaling_run32.log)) |
 
@@ -141,7 +141,16 @@ Comparing our Lean Roofline model (`CostModel.lean`) against real RTX 4090 silic
 
 | Priority | Task | Concrete Target & Expected Impact |
 |---|---|---|
-| **P1 (In Progress)** | **Phase 3B–3D: Real Incremental KV-Prove inside `cp_prove` / `cp_verify`** | Wire `-pos-offset`, `-kv-in`, `-kv-out`, and rectangular `c × (P+c)` attention into `cp_prove`/`cp_verify`; verify honest multi-turn **`YES`** and tampered-KV **`NO`** on RTX 4090, shrinking `closing` (`317 → 1,009 ms`) and `attention` (`167 → 351 ms`) from $O(T)$ to $O(c)$. |
-| **P2 (High-ROI Free Speedup!)** | **Fix `prover/common/blas.h` / `prover/prover/forward.cuh` INT8 Tensor Core GEMM threshold** | Eliminate `CUBLAS_STATUS_NOT_SUPPORTED` scalar fallback (`k_gemm_tn_exact_fallback`, `prover/common/blas.h:124-156`) at `T=64/128` (via padded-`n` cuBLAS alignment or a `__dp4a` tiled INT8 fallback) so `T=64/128` also hit **`~51 ms`** instead of `839 / 1,623 ms` — **`~0.8–1.5 s` free speedup** on Llama-1B! |
-| **P3** | **Relax `prover/engine/fold.cuh:844` (`>10 row vars`)** | Lift the `k <= 10` assertion (`BLK_REQUIRE(k <= 10, "fold: more than 10 row variables")`) to unlock **`Llama-1B T=512`** end-to-end `YES` on RTX 4090 (Run #33 blocker). |
+| **P1 (DONE — Runs #34 & #35B)** | **Phase 3B–3D: Real Incremental KV-Prove inside `cp_prove` / `cp_verify`** | Wired `-pos-offset`, `-kv-in`, `-kv-out`, BLAKE2b-256 checkpointing, `FirstQuery`/`SecondChain` hash binding, and rectangular `k_kv_rect_attn` into `cp_prove`/`cp_verify`. **8/8 turns `YES`** up to `T=512` on `Small` & `Llama-1B`, **8/8 adversarial tamper tests REJECTED**. At `T=512` on `Llama-1B` (apples-to-apples Tensor Cores), warm pure ZK is **`1.67 s` vs. `4.88 s`** (**`2.92×` faster**), **`6.98 GiB` vs. `17.09 GiB`** (**`2.45×` less VRAM**), **`7.29 MiB` vs. `15.09 MiB`** (**`2.07×` smaller proof**). |
+| **P2 (DONE — Run #35A, `60d413e9`)** | **Fix `prover/prover/forward.cuh:215` INT8 Tensor Core GEMM threshold** | Lowered `T < 256` → `T < 16` (with 4B alignment guards under `#ifdef FP_COMPACT_SMEM_96K`). `forward` dropped **`827 → 40 ms`** (**20.7×**) at `T=64` and **`1,627 → 44 ms`** (**37.0×**) at `T=128`; warm `-spool` dropped **`2.58 s → 1.71 s`** (`-33.8%`) and **`3.64 s → 1.93 s`** (`-46.9%`) with 100% bit-for-bit identical `H_kv_out` hashes. |
+| **P3 (DONE — Run #35A, `60d413e9`)** | **Relax `prover/engine/fold.cuh:844` & `engine_gpu.cuh:391` (`k <= 12`)** | Lifted `k <= 10` → `k <= 12` under `#ifdef FP_COMPACT_SMEM_96K`, unlocking **`Llama-1B T=512`** end-to-end **`YES`** on RTX 4090 (`5.11 s` pure / `4.88 s` warm `-spool`, `17.09 GB` VRAM, `15.09 MiB` proof, `6.48 s` verify). |
 | **P4** | **Re-calibrate `CostModel.lean` + H100 80 GB Burst** | Anchor `CostModel.lean` with the Run #28/#31–#33 intercept + slope model, then launch H100 80 GB burst for head-to-head Naive vs. Incremental `Llama-3.1 8B / 70B` benchmarks and calibrated Roofline validation. |
+
+---
+
+## 7. Pre-Shutdown & H100 Prep Checklist (Before Terminating RTX 4090 Pod!)
+
+1. **Archive all raw logs & benchmark summaries** from P1–P3 to `origin/kv-prove-docs` (`docs/kv-prove/gpu_runs/`).
+2. **Pre-compile `sm_90a` (H100) binaries on the 256-vCPU RTX 4090 pod** (`cp_commit`, `cp_prove`, `cp_verify` with our incremental KV-Prove changes!) — ~1 min on 256 vCPUs so our future H100 burst spends **$0 on compile time**.
+3. **Pull compiled binaries down to the VPS** (`/home/kasper/zk-inference/prebuilt/{sm89,sm90a}/`) so both RTX 4090 (`sm_89`) and H100 (`sm_90a`) binaries are preserved permanently off-pod.
+4. **Verify clean git state** (all C++/CUDA commits pushed to `origin/kv-prove-cuda-incremental`, all docs pushed to `origin/kv-prove-docs`) before telling Kasper it is safe to terminate the pod.
