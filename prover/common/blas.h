@@ -120,12 +120,41 @@ struct Borrowed {
 // and allow for `times` and `add`. lda, ldb and ldc must fit in an int. A, B and C are GPU memory.
 // cuBLAS supports these types only if the addresses A and B, lda and ldb are multiples of 4, and
 // its integer tensor-core kernels accept only the TN form, with m and k divisible by 4.
+#ifdef FP_COMPACT_SMEM_96K
+static __global__ void k_gemm_tn_exact_fallback(int m, int n, int k, const int8_t *A, size_t lda,
+                                                const int8_t *B, size_t ldb, int *C, size_t ldc,
+                                                bool add, int times) {
+  const size_t idx = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+  const size_t total = (size_t)m * (size_t)n;
+  if (idx >= total) return;
+  const int i = (int)(idx % (size_t)m);
+  const int j = (int)(idx / (size_t)m);
+  int acc = 0;
+  const int8_t *a_row = A + (size_t)i * lda;
+  const int8_t *b_row = B + (size_t)j * ldb;
+  for (int c = 0; c < k; ++c) acc += (int)a_row[c] * (int)b_row[c];
+  const size_t out_i = (size_t)j * ldc + (size_t)i;
+  C[out_i] = (add ? C[out_i] : 0) + times * acc;
+}
+#endif
 static inline void gemm_tn(cublasHandle_t handle, int m, int n, int k, const int8_t *A, size_t lda, const int8_t *B,
                            size_t ldb, int *C, size_t ldc, bool add, int times = 1) {
   const int beta = add ? 1 : 0;
   const cublasStatus_t status =
       cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, m, n, k, &times, A, CUDA_R_8I, (int)lda, B, CUDA_R_8I, (int)ldb,
                    &beta, C, CUDA_R_32I, (int)ldc, CUBLAS_COMPUTE_32I, CUBLAS_GEMM_DEFAULT);
+#ifdef FP_COMPACT_SMEM_96K
+  if (status == CUBLAS_STATUS_NOT_SUPPORTED) {
+    cudaStream_t st = nullptr;
+    cublasGetStream(handle, &st);
+    const size_t total = (size_t)m * (size_t)n;
+    if (total > 0) {
+      k_gemm_tn_exact_fallback<<<(unsigned)((total + 255) / 256), 256, 0, st>>>(
+          m, n, k, A, lda, B, ldb, C, ldc, add, times);
+    }
+    return;
+  }
+#endif
   if (status != CUBLAS_STATUS_SUCCESS) {
     // n is not printed: in the routed experts' product (grouped_blocks() in
     // prover/weights_blocks/experts.cuh) it depends on the number of tokens routed to an expert,

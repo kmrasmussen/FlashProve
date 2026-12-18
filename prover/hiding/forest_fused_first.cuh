@@ -28,6 +28,9 @@ namespace ff {
 constexpr int FIRST_WARPS = 16, FIRST_SUMS = 81; // warps in a block; elements (`T`) in a record
 // Dynamic shared memory in bytes: a ring of keys and running totals for each warp.
 constexpr int FIRST_BYTES = FIRST_WARPS * (4096 + FIRST_SUMS * 24);
+#ifdef FP_COMPACT_SMEM_96K
+static_assert(FIRST_BYTES <= 96 * 1024, "k_first_range dynamic SMEM must fit in 96 KiB on sm_89");
+#endif
 constexpr int FIRST_PART_BITS = 12; // a warp sums over one part of a chunk: at most 2^12 indices
 static_assert((4ll << FIRST_PART_BITS) * BYTE_MOST * DIGIT_MOST <= INT_MOST,
               "a part's sum fits 32 bits: four unsigned bytes an index (of a product of two keys), each against a signed digit of a weight");
