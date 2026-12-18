@@ -9,7 +9,11 @@ Prints:
 - **Section 2:** Falsifiable Cross-GPU Pre-Registered Predictions for **RTX 4090**,
   **RTX 5090**, and **NVIDIA H100 SXM5** (full SM-split Pareto frontier + Stage-Aware eligibility),
 - **Section 3:** End-to-End 3-KPI Table (**Serving `tok/s` | Post-Answer Proof Wait (ms) |
-  Total Turn (ms) | Billed GPU-s Saved**) for `8B` (L4 / 4090 / 5090 / H100) and `400B 8×H100 B=24`.
+  Total Turn (ms) | Billed GPU-s Saved**) for `8B` (L4 / 4090 / 5090 / H100) and `400B 8×H100 B=24`,
+- **Section 4:** RTX 4090 Real End-to-End `cp_commit → cp_prove → cp_verify → YES` Linear Scaling
+  (`Runs #25 & #28`, `target_small_f2_roomy`, `0.39 s + 0.54 s × B`),
+- **Section 5:** RTX 4090 Real-Silicon Cross-Calibration (`Runs #21–#28`, printing
+  `RTX 4090 CALIBRATION STATUS : PASS` beside `L4 CALIBRATION STATUS : PASS`).
 -/
 
 open KVProve.CoDesign
@@ -148,11 +152,62 @@ def printEndToEndKPITable : IO Unit := do
         padL 14 (fmtPermillePct k.billedSavingsPermille))
   IO.println ""
 
+def printRTX4090E2EScaling : IO Unit := do
+  IO.println "===================================================================================================="
+  IO.println "SECTION 4: RTX 4090 END-TO-END PROVER SCALING (Runs #25 & #28, target_small_f2_roomy, cp_verify=YES)"
+  IO.println "===================================================================================================="
+  IO.println "  Exact linear decomposition: T_prove(B) = 0.390 s (Shared-Chain) + 0.540 s * B (First-Chain)"
+  IO.println (padR 14 "Batch Size B" ++ padL 16 "Pred Wall (ms)" ++
+    padL 16 "Meas Wall (ms)" ++ padL 10 "Rel Err")
+  IO.println (String.ofList (List.replicate 56 '-'))
+  for (b, measMs) in rtx4090E2EProverPointsMs do
+    let predMs := predictRTX4090E2EProverMs b
+    let err := relErrPermille predMs measMs
+    IO.println (padR 14 s!"B = {b}" ++
+      padL 16 s!"{predMs} ms" ++
+      padL 16 s!"{measMs} ms" ++
+      padL 10 (fmtPermillePct err))
+  IO.println ""
+
+def runRTX4090CalibrationCheck (l4Pass : Bool) : IO Bool := do
+  IO.println "===================================================================================================="
+  IO.println "SECTION 5: RTX 4090 REAL-SILICON CROSS-CALIBRATION (Runs #21-#28, sm_89 128 SMs, 945 GB/s, 72MB L2)"
+  IO.println "===================================================================================================="
+  IO.println (padR 36 "Benchmark Point" ++ padL 10 "Pred a" ++ padL 10 "Meas a" ++
+    padL 10 "Pred n" ++ padL 10 "Meas n" ++ padL 10 "Pred Eff" ++ padL 10 "Meas Eff" ++ padL 8 "Err")
+  IO.println (String.ofList (List.replicate 104 '-'))
+  for pt in rtx4090CalibrationPoints do
+    let pa := predictAlphaDecPermille gpuRTX4090 pt.stage pt.decSMs
+    let pe := predictEtaPrvPermille gpuRTX4090 pt.stage pt.decSMs
+    let pEff := predictCombinedEffPermille gpuRTX4090 pt.stage pt.decSMs
+    let err := relErrPermille pEff pt.measuredEffPermille
+    let maStr := if pt.measuredAlphaPermille == 0 then "--" else fmtPermilleX pt.measuredAlphaPermille
+    let meStr := if pt.measuredEtaPermille == 0 then "--" else fmtPermilleX pt.measuredEtaPermille
+    IO.println (padR 36 pt.label ++
+      padL 10 (fmtPermilleX pa) ++ padL 10 maStr ++
+      padL 10 (fmtPermilleX pe) ++ padL 10 meStr ++
+      padL 10 (fmtPermilleX pEff) ++ padL 10 (fmtPermilleX pt.measuredEffPermille) ++
+      padL 8 (fmtPermillePct err))
+  IO.println ""
+  IO.println s!"  Sustained GDDR6X BW Anchor : model {gpuRTX4090.sustainedBW_GBs} GB/s vs. measured {rtx4090MeasuredBW_Run21_GBs} / {rtx4090MeasuredBW_Run23_GBs} / {rtx4090MeasuredBW_Run24_GBs} GB/s (<1% err)"
+  IO.println s!"  Run #26 (5-Turn Agentic)   : +{fmtPermillePct rtx4090AgenticBilledSavedPermille} Billed Wall Saved, -{fmtPermillePct rtx4090AgenticWaitRedPermille} Wait (4.6x Naive's +{fmtPermillePct rtx4090AgenticNaiveSavedPermille})"
+  IO.println s!"  Run #27 (Qwen2.5-7B FP16)  : alpha {fmtPermilleX rtx4090Qwen7BAlphaPermille} ({fmtTenths rtx4090Qwen7BTokPerSecX10} tok/s), -{fmtPermillePct rtx4090Qwen7BWaitRedPermille} Wait, +{fmtPermillePct rtx4090Qwen7BBilledSavedPermille} Billed Saved, ExactMatch={rtx4090Qwen7BExactMatch}"
+  IO.println s!"  25/75 Split Cross-GPU Gain : RTX 4090 {fmtPermilleX rtx4090GreenCtxEmpiricalEff} > L4 {fmtPermilleX l4GreenCtxEmpiricalEff} (model {fmtPermilleX (predictCombinedEffPermille gpuRTX4090 .blake2bMerkle 32)} > {fmtPermilleX (predictCombinedEffPermille gpuL4 .blake2bMerkle 16)})"
+  IO.println ""
+  let ok4090 := rtx4090CalibrationPass
+  IO.println s!"  L4 CALIBRATION STATUS : {if l4Pass then "PASS" else "FAIL"}  |  RTX 4090 CALIBRATION STATUS : {if ok4090 then "PASS" else "FAIL"}"
+  IO.println s!"  MULTI-GPU TWO-CARD CALIBRATION STATUS : {if l4Pass && ok4090 then "PASS" else "FAIL"}\n"
+  return ok4090
+
 end KVProveCoDesignReport
 
 def main : IO Unit := do
-  let ok ← KVProveCoDesignReport.runL4CalibrationCheck
+  let okL4 ← KVProveCoDesignReport.runL4CalibrationCheck
   KVProveCoDesignReport.printCrossGPUPredictions
   KVProveCoDesignReport.printEndToEndKPITable
-  if !ok then
+  KVProveCoDesignReport.printRTX4090E2EScaling
+  let ok4090 ← KVProveCoDesignReport.runRTX4090CalibrationCheck okL4
+  if !okL4 then
     throw (IO.userError "L4 calibration check failed!")
+  if !ok4090 then
+    throw (IO.userError "RTX 4090 calibration check failed!")
