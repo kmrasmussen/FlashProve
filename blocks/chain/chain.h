@@ -24,6 +24,9 @@
 #include "base.h"
 #include "field/field.h"
 #include "hash/hash.h"
+#ifndef __CUDA_ARCH__
+#include "parallel.h"
+#endif
 
 namespace blk {
 
@@ -265,6 +268,32 @@ public:
     }
     return word_[next_++];
   }
+#ifndef __CUDA_ARCH__
+  // Draws n words into out[0..n) in exact counter-mode order. Independent 8-word blocks are
+  // evaluated in parallel when verify_threads() > 1.
+  void draw_words(u64 *out, size_t n) {
+    BLK_HASH_REQUIRE(rounds_ > 0 && rounds_ != NO_CHAIN, "chain: a draw before the first round");
+    BLK_HASH_REQUIRE(have_ != SHUT, "chain: this copy's verifier message is over; it draws again after its next round");
+    size_t pos = 0;
+    while (pos < n && next_ < have_) out[pos++] = word_[next_++];
+    const size_t rem = n - pos;
+    const size_t full_calls = rem / 8;
+    if (full_calls > 0) {
+      const u64 base_call = call_;
+      call_ += full_calls;
+      const auto &q = query_;
+      const u64 nonce = nonce_;
+      parallel_for_range(full_calls, 16, [&](size_t lo, size_t hi) {
+        for (size_t b = lo; b < hi; b++) {
+          const ChainCall c = chain_call(q, nonce, base_call + b);
+          for (int i = 0; i < 8; i++) out[pos + b * 8 + i] = c.w[i];
+        }
+      });
+      pos += full_calls * 8;
+    }
+    while (pos < n) out[pos++] = next_word();
+  }
+#endif
   BLK_FN F draw_F() {
     Row row{this};
     return draw_F_from(row);

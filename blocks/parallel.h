@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <system_error>
@@ -66,11 +67,13 @@ class VerifyPool {
   VerifyPool &operator=(const VerifyPool &) = delete;
 
   ~VerifyPool() {
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      stop_ = true;
+    for (auto &s : slots_) {
+      {
+        std::lock_guard<std::mutex> lk(s->mu);
+        s->stop = true;
+      }
+      s->cv.notify_one();
     }
-    cv_start_.notify_all();
     for (std::thread &t : workers_)
       if (t.joinable()) t.join();
   }
@@ -87,11 +90,14 @@ class VerifyPool {
     if (workers_.size() < want_workers) {
       try {
         while (workers_.size() < want_workers) {
-          const unsigned id = static_cast<unsigned>(workers_.size());
-          workers_.emplace_back([this, id]() { worker_loop(id); });
+          slots_.emplace_back(std::make_unique<Slot>());
+          Slot *slot = slots_.back().get();
+          workers_.emplace_back([this, slot]() { worker_loop(slot); });
         }
       } catch (const std::system_error &) {
+        if (slots_.size() > workers_.size()) slots_.pop_back();
       } catch (const std::bad_alloc &) {
+        if (slots_.size() > workers_.size()) slots_.pop_back();
       }
     }
     const unsigned use_workers = static_cast<unsigned>(std::min<size_t>(want_workers, workers_.size()));
@@ -99,60 +105,62 @@ class VerifyPool {
       fn(ctx);
       return;
     }
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      task_fn_ = fn;
-      task_ctx_ = ctx;
-      active_workers_ = use_workers;
-      done_workers_ = 0;
-      ++epoch_;
+    task_fn_ = fn;
+    task_ctx_ = ctx;
+    active_workers_ = use_workers;
+    done_workers_.store(0, std::memory_order_release);
+    for (unsigned i = 0; i < use_workers; ++i) {
+      Slot &s = *slots_[i];
+      {
+        std::lock_guard<std::mutex> lk(s.mu);
+        ++s.epoch;
+      }
+      s.cv.notify_one();
     }
-    cv_start_.notify_all();
     fn(ctx);
-    {
-      std::unique_lock<std::mutex> lk(mu_);
-      cv_done_.wait(lk, [&]() { return done_workers_ == active_workers_; });
-      task_fn_ = nullptr;
-      task_ctx_ = nullptr;
+    if (done_workers_.load(std::memory_order_acquire) != use_workers) {
+      std::unique_lock<std::mutex> lk(done_mu_);
+      cv_done_.wait(lk, [&]() { return done_workers_.load(std::memory_order_acquire) == use_workers; });
     }
   }
 
  private:
-  void worker_loop(unsigned id) {
+  struct alignas(64) Slot {
+    std::mutex mu;
+    std::condition_variable cv;
+    u64 epoch = 0;
+    bool stop = false;
+  };
+
+  void worker_loop(Slot *slot) {
     verify_threads_slot() = 1;
     u64 seen_epoch = 0;
     for (;;) {
-      void (*fn)(void *) = nullptr;
-      void *ctx = nullptr;
-      bool participate = false;
       {
-        std::unique_lock<std::mutex> lk(mu_);
-        cv_start_.wait(lk, [&]() { return stop_ || epoch_ != seen_epoch; });
-        if (stop_) return;
-        seen_epoch = epoch_;
-        participate = id < active_workers_;
-        fn = task_fn_;
-        ctx = task_ctx_;
+        std::unique_lock<std::mutex> lk(slot->mu);
+        slot->cv.wait(lk, [&]() { return slot->stop || slot->epoch != seen_epoch; });
+        if (slot->stop) return;
+        seen_epoch = slot->epoch;
       }
-      if (participate) {
-        fn(ctx);
-        std::lock_guard<std::mutex> lk(mu_);
-        if (++done_workers_ == active_workers_) cv_done_.notify_one();
+      void (*fn)(void *) = task_fn_;
+      void *ctx = task_ctx_;
+      fn(ctx);
+      if (done_workers_.fetch_add(1, std::memory_order_acq_rel) + 1 == active_workers_) {
+        std::lock_guard<std::mutex> lk(done_mu_);
+        cv_done_.notify_one();
       }
     }
   }
 
   std::mutex run_mu_;
-  std::mutex mu_;
-  std::condition_variable cv_start_;
+  std::mutex done_mu_;
   std::condition_variable cv_done_;
+  std::vector<std::unique_ptr<Slot>> slots_;
   std::vector<std::thread> workers_;
   void (*task_fn_)(void *) = nullptr;
   void *task_ctx_ = nullptr;
-  u64 epoch_ = 0;
   unsigned active_workers_ = 0;
-  unsigned done_workers_ = 0;
-  bool stop_ = false;
+  std::atomic<unsigned> done_workers_{0};
 };
 
 inline VerifyPool &verify_pool() {

@@ -196,18 +196,31 @@ auto runForkHidG2 = [&](u64 g) {
   for (int e = 0; e < 2; e++) addFun(iB, 1, mb, forestPhiB(fo, (int)h.lmb, e), e ? "b-bits-1" : "b-bits-0");
   addFun(iB, 1, mb, forestPhiP((int)h.lmb), "b-pin");
   if (p != hp.nU[2]) refuse("internal-W-length");
+  vector<vector<Ex>> eqJCache(NC), eqJHiCache(NC);
+  auto callIdxOf = [&](const string &sn) -> size_t {
+    for (size_t q = 0; q < NC; q++)
+      for (auto &s : yy.calls[q].segs)
+        if (s.name == sn) return q;
+    refuse("internal-g-call-of-" + sn);
+  };
   auto ewOf = [&](const string &sn) {
-    CallD &c = callOf(sn);
-    vector<Ex> e = eqTab(zj(c), c.lJ);
+    const size_t q = callIdxOf(sn);
+    CallD &c = yy.calls[q];
+    if (eqJCache[q].empty()) eqJCache[q] = eqTab(zj(c), c.lJ);
+    const vector<Ex> &e = eqJCache[q];
     Seg &s = c.seg(sn);
     vector<Ex> w(s.n);
     for (u64 x = 0; x < s.n; x++) w[x] = e[s.pos[x]];
     return w;
   };
   auto ewh = [&](const string &sn) {
-    CallD &c = callOf(sn);
-    const PointHighLow k = cutLast(zj(c), c.lJ, ls);
-    vector<Ex> e = eqTab(k.hi, k.nhi);
+    const size_t q = callIdxOf(sn);
+    CallD &c = yy.calls[q];
+    if (eqJHiCache[q].empty()) {
+      const PointHighLow k = cutLast(zj(c), c.lJ, ls);
+      eqJHiCache[q] = eqTab(k.hi, k.nhi);
+    }
+    const vector<Ex> &e = eqJHiCache[q];
     Seg &s = c.seg(sn);
     vector<Ex> w(s.n / S2);
     for (u64 xh = 0; xh < w.size(); xh++) w[xh] = e[s.pos[S2 * xh] / S2];
@@ -502,10 +515,13 @@ auto runForkHidG2 = [&](u64 g) {
       return a;
     }
     if (sn == "DD") {
-      Aff a, tail_;
-      for (u64 x = NE; x-- > 0;) {
-        affAdd(a, shA("lr", z, lamM, x) + tail_, eZ() - ew[x]);
-        tail_ = tail_ + shA("sel", z, lamM, x);
+      Aff a;
+      Ex pref = eZ();
+      for (u64 x = 0; x < NE; x++) {
+        if (x > 0) affAdd(a, shA("sel", z, lamM, x), pref);
+        const Ex mew = eZ() - ew[x];
+        affAdd(a, shA("lr", z, lamM, x), mew);
+        pref = pref + mew;
       }
       return a;
     }

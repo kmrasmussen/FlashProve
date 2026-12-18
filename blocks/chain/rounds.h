@@ -634,6 +634,20 @@ inline std::vector<signed char> BitsDraw::trits(size_t n) {
   BLK_REQUIRE(r.drawn_trits_ == 0, "rounds: the entries of a round are drawn in one call");
   r.drawn_trits_ += n;
   BLK_REQUIRE(r.drawn_trits_ <= r.entry_->draw_trits, "rounds: more entries are drawn than the round is planned with");
+  const size_t nwords = (n + 31) / 32;
+  if (nwords >= 64 && verify_threads() > 1) {
+    std::vector<u64> words(nwords);
+    r.chain_->draw_words(words.data(), nwords);
+    parallel_for_range(nwords, 64, [&](size_t lo, size_t hi) {
+      for (size_t wi = lo; wi < hi; wi++) {
+        u64 w = words[wi];
+        const size_t i = wi * 32;
+        for (size_t j = 0; j < 32 && i + j < n; j++, w >>= 2)
+          t[i + j] = (signed char)((int)(w & 1) - (int)(w & (w << 1) & 2));
+      }
+    });
+    return t;
+  }
   for (size_t i = 0; i < n; i += 32) {
     u64 w = r.word();
     // Entry = b0 - 2 (b0 & b1), b0 the lower bit: no branch on a drawn bit, which is unpredictable.

@@ -1594,11 +1594,27 @@ static int runStage(const StageInputs &in) {
   if (!h.theta0) refuse("shape-theta0");
   // A RoPE (rotary position embedding) table entry for layer l, token position t, pair i.
   // Format: docs/format/11-1-machinery.md, "11.1 The machinery", public tables.
+  // Precompute cos/sin tables once (T * (dh/2) entries each) to avoid recomputing pow/sin/cos
+  // millions of times across layer sub-proofs.
+  const u64 ropeHalf = dh / 2;
+  vector<i64> ropeCos(T * ropeHalf), ropeSin(T * ropeHalf);
+  {
+    vector<double> ropeFreq(ropeHalf);
+    for (u64 i = 0; i < ropeHalf; i++) ropeFreq[i] = pow((double)h.theta0, -2.0 * (double)i / (double)dh);
+    const double scale = (double)(1u << h.cs);
+    for (u64 t = 0; t < T; t++) {
+      const double pos = (double)(t + in.posOffset);
+      for (u64 i = 0; i < ropeHalf; i++) {
+        const double ang = pos * ropeFreq[i];
+        ropeCos[t * ropeHalf + i] = (i64)round(scale * cos(ang));
+        ropeSin[t * ropeHalf + i] = (i64)round(scale * sin(ang));
+      }
+    }
+  }
   auto ropeC = [&](u64 l, u64 t, u64 i, bool sine) -> i64 {
     // l = ~0 is used for the hash below.
     if (l != ~0ull && !klRp(l)) return sine ? 0 : (i64)1 << h.cs;
-    double ang = (double)(t + in.posOffset) * pow((double)h.theta0, -2.0 * (double)i / (double)dh);
-    return (i64)round((double)(1u << h.cs) * (sine ? sin(ang) : cos(ang)));
+    return sine ? ropeSin[t * ropeHalf + i] : ropeCos[t * ropeHalf + i];
   };
   // The statement's RoPE hash. Format: docs/format/FORMAT.md, "The digests".
   {
