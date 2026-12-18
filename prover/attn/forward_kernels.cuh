@@ -79,15 +79,15 @@ static inline size_t up256(size_t n) {
 // Bytes of scratch that scores_values() needs and does not erase.
 static inline size_t room_bytes(const AP &p) {
   const size_t rows = (size_t)p.HA * std::min(p.T, ROWS);
-  return up256(rows * p.T * 4) + 2 * up256(rows * p.T) + 3 * up256(rows * p.dh * 4) + WORKSPACE + 256;
+  return up256(rows * p.Tkv * 4) + 2 * up256(rows * p.Tkv) + 3 * up256(rows * p.dh * 4) + WORKSPACE + 256;
 }
 static inline Room room_at(const AP &p, void *at) {
   const size_t rows = (size_t)p.HA * std::min(p.T, ROWS);
   char *x = (char *)(((uintptr_t)at + 255) & ~(uintptr_t)255);
   Room r;
-  r.S = (int *)x, x += up256(rows * p.T * 4);
-  r.E0 = (i8 *)x, x += up256(rows * p.T);
-  r.E1 = (i8 *)x, x += up256(rows * p.T);
+  r.S = (int *)x, x += up256(rows * p.Tkv * 4);
+  r.E0 = (i8 *)x, x += up256(rows * p.Tkv);
+  r.E1 = (i8 *)x, x += up256(rows * p.Tkv);
   r.C0 = (int *)x, x += up256(rows * p.dh * 4);
   r.C1 = (int *)x, x += up256(rows * p.dh * 4);
   r.C2 = (int *)x, x += up256(rows * p.dh * 4);
@@ -108,9 +108,9 @@ __global__ void k_row_max(AP p, Piece c, const int *__restrict__ S, int *mo, int
   const int w = blockIdx.x * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31, n = c.n, i0 = c.i0;
   if (w >= c.heads * n) return;
   const int i = i0 + w % n;
-  const int *s = S + (size_t)w * p.T;
+  const int *s = S + (size_t)w * p.Tkv;
   int m = INT32_MIN, at = 0;
-  for (int j = lane; j <= i; j += 32)
+  for (int j = lane; j <= p.P + i; j += 32)
     if (s[j] > m) m = s[j], at = j;
   for (int o = 1; o < 32; o <<= 1) {
     const int m2 = __shfl_xor_sync(~0u, m, o), at2 = __shfl_xor_sync(~0u, at, o);
@@ -145,7 +145,7 @@ __global__ void k_records(AP p, Piece c, const int *__restrict__ shl, const int 
   if (w >= c.heads * n) return;
   const int h = c.h0 + w / n, i = c.i0 + w % n, in = lam * p.HA + h % p.HA, sh = shl[lam], T = p.T;
   const size_t R = ((size_t)lam * p.H + h) * T + i;
-  const int m = mo[R], with_record = ((i >> p.lB) + 1) << p.lB;
+  const int m = mo[R], with_record = p.P + (((i >> p.lB) + 1) << p.lB);
   const u32 C = (u32)p.u0 << sh, rho = 65536u - (1u << sh), Om = (u32)(2 * p.Smax) + C, msk = (1u << sh) - 1;
   const size_t NI = (size_t)p.Lam * p.HA, psM = NI << p.nM, psD = NI << p.nD;
   i8 *aM = as + ((size_t)in << p.nM), *aD = as + ((size_t)5 * NI << p.nM) + ((size_t)in << p.nD);
@@ -153,8 +153,8 @@ __global__ void k_records(AP p, Piece c, const int *__restrict__ shl, const int 
   if (KEYS)
     rM = kM.kr[lam] + oRM[in], fM = kM.kf[lam] + oFM[in], rD = kD.kr[lam] + oRD[in], fD = kD.kf[lam] + oFD[in];
   int Z = 0;
-  for (int j = 4 * lane; j < T; j += 128) {
-    const size_t x = (size_t)w * T + j;
+  for (int j = 4 * lane; j < p.Tkv; j += 128) {
+    const size_t x = (size_t)w * p.Tkv + j;
     if (j >= with_record) {
       *(u32 *)(E0 + x) = 0;
       *(u32 *)(E1 + x) = 0;
@@ -166,7 +166,7 @@ __global__ void k_records(AP p, Piece c, const int *__restrict__ shl, const int 
     int lo[4], hi[4];
 #pragma unroll
     for (int q = 0; q < 4; q++) {
-      const u32 Dp = (u32)(m - s[q]) + (j + q <= i ? 0u : Om);
+      const u32 Dp = (u32)(m - s[q]) + (j + q <= p.P + i ? 0u : Om);
       if (Dp < C) {
         r_[q] = Dp & msk;
         d_[q] = 0;
@@ -254,11 +254,11 @@ static inline void scores_values(const AP &p, bool keys, const int *shl, const i
         // S = sum over x, y of 256^(x + y) (byte x of q) (byte y of k); the sum fits in 32 bits.
         for (int x = 0; x < 2; x++)
           for (int y = 0; y < 2; y++)
-            blas::gemm_tn(lent.handle, T, rows, dh, K[y] + (size_t)lam * T * p.dkv + g_read * dh, p.dkv,
-                          Q[x] + (((size_t)lam * p.H + h0) * T + i0) * dh, dh, r.S, T, x + y > 0, 1 << (8 * (x + y)));
+            blas::gemm_tn(lent.handle, p.Tkv, rows, dh, K[y] + (size_t)lam * p.Tkv * p.dkv + g_read * dh, p.dkv,
+                          Q[x] + (((size_t)lam * p.H + h0) * T + i0) * dh, dh, r.S, p.Tkv, x + y > 0, 1 << (8 * (x + y)));
         lie::in_memory<int>(first_layer + lam, lie::ATTENTION, lie::SCORE, st, [&](long long head, long long i, long long j) -> int * {
           const long long w = row_of(head, i);
-          return w < 0 || j < 0 || j >= T ? nullptr : r.S + w * T + j;
+          return w < 0 || j < 0 || j >= p.Tkv ? nullptr : r.S + w * p.Tkv + j;
         });
         k_row_max<<<warps, 256, 0, st>>>(p, c, r.S, mo, io);
         if (keys)
@@ -271,8 +271,9 @@ static inline void scores_values(const AP &p, bool keys, const int *shl, const i
         // C[z] = sum over j and x + y = z of (byte x of e) (byte y of v); acc can exceed 32 bits.
         for (int x = 0; x < 2; x++)
           for (int y = 0; y < 2; y++)
-            blas::gemm_tn(lent.handle, dh, rows, T, vt + (((size_t)y * p.Lam + lam) * p.dkv + g_read * dh) * T, T, E[x], T,
-                          C[x + y], dh, x == 1 && y == 0);
+            blas::gemm_tn(lent.handle, dh, rows, p.Tkv,
+                          vt + (((size_t)y * p.Lam + lam) * p.dkv + g_read * dh) * p.Tkv, p.Tkv, E[x], p.Tkv, C[x + y],
+                          dh, x == 1 && y == 0);
         // Test hook, empty in this repository: it is given C0, whose weight in acc is 1.
         lie::in_memory<int>(first_layer + lam, lie::ATTENTION, lie::ACCUMULATOR, st, [&](long long head, long long i, long long channel) -> int * {
           const long long w = row_of(head, i);

@@ -245,30 +245,33 @@ namespace ga {
 // Arrays: see a_scd(). P[q] = om4[lam HA + a] eri[i] erg[g] for row
 // q = (lam HA 2^lgk + h) 2^lt + i, the row order of ix. Copies KC to Kw for k_scd_kfold().
 // The loop form is public: the grid-stride loop (cited at k_addto()).
-__global__ void k_scd_init(int lt, int lgk, int HA, int Lam, const T *KC, const T *eri, const T *erg, const T *om4,
-                           T *P, T *Kw) {
-  const size_t Tn = (size_t)1 << lt, R = ((size_t)Lam * HA << lgk) << lt, NK = ((size_t)Lam << lgk) << lt;
-  for (size_t q = blockIdx.x * (size_t)blockDim.x + threadIdx.x; q < R; q += (size_t)gridDim.x * blockDim.x) {
-    const size_t i = q & (Tn - 1), hh = q >> lt;
-    const int h = (int)(hh % ((size_t)HA << lgk)), lam = (int)(hh / ((size_t)HA << lgk)), g = h / HA, a = h % HA;
-    P[q] = F::mul(om4[lam * HA + a], F::mul(eri[i], erg[g]));
+__global__ void k_scd_init(int lt, int lt_kv, int lgk, int HA, int Lam, const T *KC, const T *eri, const T *erg,
+                           const T *om4, T *P, T *Kw) {
+  const size_t Tn = (size_t)1 << lt, R = ((size_t)Lam * HA << lgk) << lt, NK = ((size_t)Lam << lgk) << lt_kv;
+  const size_t M = R > NK ? R : NK;
+  for (size_t q = blockIdx.x * (size_t)blockDim.x + threadIdx.x; q < M; q += (size_t)gridDim.x * blockDim.x) {
+    if (q < R) {
+      const size_t i = q & (Tn - 1), hh = q >> lt;
+      const int h = (int)(hh % ((size_t)HA << lgk)), lam = (int)(hh / ((size_t)HA << lgk)), g = h / HA, a = h % HA;
+      P[q] = F::mul(om4[lam * HA + a], F::mul(eri[i], erg[g]));
+    }
     if (q < NK) Kw[q] = KC[q];
   }
 }
 // Folds Kw in place over bit kap1 of j by that bit's challenge *rp. Kw has nlg = Lam 2^lgk blocks
-// (lam, g), which stay 2^lt elements apart.
+// (lam, g), which stay 2^lt_kv elements apart.
 // The loop form is public: the grid-stride loop (cited at k_addto()).
-__global__ void k_scd_kfold(int lt, int kap1, size_t nlg, T *Kw, const T *rp) {
+__global__ void k_scd_kfold(int lt_kv, int kap1, size_t nlg, T *Kw, const T *rp) {
   const F::P rr = F::prep(*rp);
   const size_t h = (size_t)1 << kap1, n = nlg << kap1;
   for (size_t q = blockIdx.x * (size_t)blockDim.x + threadIdx.x; q < n; q += (size_t)gridDim.x * blockDim.x) {
-    const size_t o = ((q >> kap1) << lt) + (q & (h - 1));
+    const size_t o = ((q >> kap1) << lt_kv) + (q & (h - 1));
     Kw[o] = fold1(Kw[o], Kw[o + h], rr);
   }
 }
-// For each pair `in` = lam HA + a, nf = lt + 2 factor tables: f at FT[(in nf + f) GT + g 2^lt + i].
-// f = 0: om4[in] eri[i] erg[g]. f = 1: Kw[(lam 2^lgk + g) 2^lt], which is block (lam, g) of KC
-// evaluated at pj. f = 2 + k: eq1(bit k of the row's ix, pj[lt - 1 - k]), where
+// For each pair `in` = lam HA + a, nf = lt_kv + 2 factor tables: f at FT[(in nf + f) GT + g 2^lt + i].
+// f = 0: om4[in] eri[i] erg[g]. f = 1: Kw[(lam 2^lgk + g) 2^lt_kv], which is block (lam, g) of KC
+// evaluated at pj. f = 2 + k: eq1(bit k of the row's ix, pj[lt_kv - 1 - k]), where
 // eq1(b, t) = b ? t : 1 - t, as in k_scd_j().
 // Public source: Q. Dao, J. Thaler, "More Optimizations to Sum-Check Proving", ePrint 2024/1210,
 // section 2.1 "Recap: Linear-Time Prover for Sum-check", https://eprint.iacr.org/2024/1210 (one
@@ -278,10 +281,10 @@ __global__ void k_scd_kfold(int lt, int kap1, size_t nlg, T *Kw, const T *rp) {
 // of the index is repeated).
 // Here there is one such set of arrays for each pair (lam, a).
 // The loop form is public: the grid-stride loop (cited at k_addto()).
-__global__ void k_scd_tabs(int lt, int lgk, int HA, int Lam, const int *__restrict__ ix, const T *Kw, const T *eri,
-                           const T *erg, const T *om4, const T *pj, T *FT) {
+__global__ void k_scd_tabs(int lt, int lt_kv, int lgk, int HA, int Lam, const int *__restrict__ ix, const T *Kw,
+                           const T *eri, const T *erg, const T *om4, const T *pj, T *FT) {
   const size_t GT = (size_t)1 << (lt + lgk), n = (size_t)Lam * HA * GT;
-  const int nf = lt + 2;
+  const int nf = lt_kv + 2;
   for (size_t q = blockIdx.x * (size_t)blockDim.x + threadIdx.x; q < n; q += (size_t)gridDim.x * blockDim.x) {
     const size_t X = q & (GT - 1);
     const int in = (int)(q >> (lt + lgk)), lam = in / HA, a = in % HA, g = (int)(X >> lt),
@@ -289,9 +292,9 @@ __global__ void k_scd_tabs(int lt, int lgk, int HA, int Lam, const int *__restri
     const int x = ix[((((size_t)lam * (HA << lgk)) + g * HA + a) << lt) + i];
     T *o = FT + (size_t)in * nf * GT + X;
     o[0] = F::mul(om4[in], F::mul(eri[i], erg[g]));
-    o[GT] = Kw[(((size_t)lam << lgk) + g) << lt];
-    for (int kp = 0; kp < lt; kp++) {
-      const T y = pj[lt - 1 - kp];
+    o[GT] = Kw[(((size_t)lam << lgk) + g) << lt_kv];
+    for (int kp = 0; kp < lt_kv; kp++) {
+      const T y = pj[lt_kv - 1 - kp];
       o[(size_t)(2 + kp) * GT] = ((x >> kp) & 1) ? y : F::sub(F::one(), y);
     }
   }
@@ -306,33 +309,34 @@ __global__ void k_scd_end(int Lam, int HA, int nf, size_t GT, const T *FT, const
     KCs[lam] = fold1(o[0], o[1], rr);
   }
 }
-// The degree of SCD's round number q: 2 in a bit of j, lt + 2 in a bit of g, lt + 1 in a bit of i.
-HD constexpr int scd_degree(int lt, int lgk, int q) {
-  return q < lt ? 2 : q < lt + lgk ? lt + 2 : lt + 1;
+// The degree of SCD's round number q: 2 in a bit of j, lt_kv + 2 in a bit of g, lt_kv + 1 in a bit of i.
+HD constexpr int scd_degree(int lt, int lt_kv, int lgk, int q) {
+  return q < lt_kv ? 2 : q < lt_kv + lgk ? lt_kv + 2 : lt_kv + 1;
 }
 // Begins SCD: sends the sum of the hiding polynomial (a random polynomial added to the summand) and
 // gets the challenge that joins it to the claim, sum_b om4[b] Bs[b]. SCD sends everything through
 // sc_door (prover/hiding/sumcheck_door.cuh), which does the masking. slots: SCD's first slot in the
-// sub-proof's message array; a slot holds one sent element. lt + 1: the summand's degree in Y (see
+// sub-proof's message array; a slot holds one sent element. lt_kv + 1: the summand's degree in Y (see
 // k_scd_in_y()). Form::NODES: a round's polynomial g, of degree d, is given by g(0), g(2), ..,
 // g(d); the running claim is g(0) + g(1). No equality point is used, so the function that would
 // give its coordinates returns 0. Launch: one thread.
-__global__ void k_scd_begin(int lt, int lgk, int nbt, const T *om4, const T *Bs, Tr *tr, T *slots) {
+__global__ void k_scd_begin(int lt, int lt_kv, int lgk, int nbt, const T *om4, const T *Bs, Tr *tr, T *slots) {
   T claim = F::zero();
   for (int b = 0; b < nbt; b++) claim = F::add(claim, F::mul(om4[b], Bs[b]));
   Tr t = *tr;
   (void)sc_door::begin<sc_door::Form::NODES>(
-      sc_door::Site::ATTENTION_SCD, t, slots, 2 * lt + lgk, [](int) { return F::zero(); }, claim, lt + 1,
-      [=](int q) { return scd_degree(lt, lgk, q); });
+      sc_door::Site::ATTENTION_SCD, t, slots, lt_kv + lgk + lt, [](int) { return F::zero(); }, claim, lt_kv + 1,
+      [=](int q) { return scd_degree(lt, lt_kv, lgk, q); });
   *tr = t;
 }
-// With y = pj[lt - 1 - k]: cy[k] = 2 y - 1 and cy[lt + k] = 1 - y for k < lt, so that
-// eq1(u, y) = cy[k] u + cy[lt + k]; cy[2 lt] = eq(ri, pi) eq(rg, pg). Launch: one thread.
-__global__ void k_scd_chain(const T *pj, int lt, const T *ri, const T *pi, const T *rg, const T *pg, int lg, T *cy) {
-  for (int k = 0; k < lt; k++) {
-    const T y = pj[lt - 1 - k];
+// With y = pj[lt_kv - 1 - k]: cy[k] = 2 y - 1 and cy[lt_kv + k] = 1 - y for k < lt_kv, so that
+// eq1(u, y) = cy[k] u + cy[lt_kv + k]; cy[2 lt_kv] = eq(ri, pi) eq(rg, pg). Launch: one thread.
+__global__ void k_scd_chain(const T *pj, int lt_kv, const T *ri, const T *pi, int lt, const T *rg, const T *pg, int lg,
+                            T *cy) {
+  for (int k = 0; k < lt_kv; k++) {
+    const T y = pj[lt_kv - 1 - k];
     cy[k] = F::sub(F::add(y, y), F::one());
-    cy[lt + k] = F::sub(F::one(), y);
+    cy[lt_kv + k] = F::sub(F::one(), y);
   }
   T e = F::one();
   auto q = [&](T a, T b) {
@@ -341,43 +345,43 @@ __global__ void k_scd_chain(const T *pj, int lt, const T *ri, const T *pi, const
   };
   for (int i = 0; i < lt; i++) e = F::mul(e, q(ri[i], pi[i]));
   for (int i = 0; i < lg; i++) e = F::mul(e, q(rg[i], pg[i]));
-  cy[2 * lt] = e;
+  cy[2 * lt_kv] = e;
 }
-// The largest lt that SCD's kernels support: a round has degree up to lt + 2, and the round in Y
-// has lt + 1 scalars, which pass through totals(), the last MAXV elements of Eng::part.
+// The largest lt_kv that SCD's kernels support: a round has degree up to lt_kv + 2, and the round in Y
+// has lt_kv + 1 scalars, which pass through totals(), the last MAXV elements of Eng::part.
 constexpr int SCD_MOST_LT = 16;
 static_assert(SCD_MOST_LT + 2 <= psc::MAX_DEGREE && SCD_MOST_LT + 1 <= MAXV, "the door's and the totals' room");
 // SCD's round in Y, the further variable defined in blocks/iop/psc.h: end value number n (a table's
 // value at the challenge point) enters as value + c_n Y, c_n being its inner mask, the mask that
-// sc_door::inner_mask() returns for it. With lam = b / HA and m = b lt + k, the summand is
-//   cy[2 lt] sum_b om4[b] (KCs[lam] + c_lam Y) prod_k (cy[k] (ibs[m] + c_(Lam + m) Y) + cy[lt + k])
-// at the challenge point, a polynomial of degree lt + 1 in Y. in_y[t - 1] gets its coefficient of
-// Y^t, t = 1 .. lt + 1. Requires one block of 64 threads and lt <= SCD_MOST_LT.
+// sc_door::inner_mask() returns for it. With lam = b / HA and m = b lt_kv + k, the summand is
+//   cy[2 lt_kv] sum_b om4[b] (KCs[lam] + c_lam Y) prod_k (cy[k] (ibs[m] + c_(Lam + m) Y) + cy[lt_kv + k])
+// at the challenge point, a polynomial of degree lt_kv + 1 in Y. in_y[t - 1] gets its coefficient of
+// Y^t, t = 1 .. lt_kv + 1. Requires one block of 64 threads and lt_kv <= SCD_MOST_LT.
 // The block's sums are formed by bsum() (above); its public source is named there.
 // The loop form is public: the block-stride loop: CUDA Programming Guide, "Writing SIMT Kernels",
 // cited at k_coins().
 __global__ void __launch_bounds__(64)
-    k_scd_in_y(int lt, int HA, int Lam, int nbt, const T *KCs, const T *ibs, const T *om4, const T *cy, const Tr *tr,
+    k_scd_in_y(int lt_kv, int HA, int Lam, int nbt, const T *KCs, const T *ibs, const T *om4, const T *cy, const Tr *tr,
                T *in_y) {
   __shared__ T sh[32];
   T sum[SCD_MOST_LT + 2];
-  for (int t = 0; t <= lt + 1; t++) sum[t] = F::zero();
+  for (int t = 0; t <= lt_kv + 1; t++) sum[t] = F::zero();
   for (int b = threadIdx.x; b < nbt; b += 64) {
     T p[SCD_MOST_LT + 2]; // the product so far, by powers of Y
     p[0] = F::mul(om4[b], KCs[b / HA]);
     p[1] = F::mul(om4[b], sc_door::inner_mask(*tr, b / HA));
-    for (int k = 0; k < lt; k++) {
-      const T e0 = F::add(F::mul(cy[k], ibs[(size_t)b * lt + k]), cy[lt + k]),
-              e1 = F::mul(cy[k], sc_door::inner_mask(*tr, Lam + b * lt + k));
+    for (int k = 0; k < lt_kv; k++) {
+      const T e0 = F::add(F::mul(cy[k], ibs[(size_t)b * lt_kv + k]), cy[lt_kv + k]),
+              e1 = F::mul(cy[k], sc_door::inner_mask(*tr, Lam + b * lt_kv + k));
       p[k + 2] = F::mul(p[k + 1], e1);
       for (int t = k + 1; t >= 1; t--) p[t] = F::add(F::mul(p[t], e0), F::mul(p[t - 1], e1));
       p[0] = F::mul(p[0], e0);
     }
-    for (int t = 1; t <= lt + 1; t++) sum[t] = F::add(sum[t], p[t]);
+    for (int t = 1; t <= lt_kv + 1; t++) sum[t] = F::add(sum[t], p[t]);
   }
-  for (int t = 1; t <= lt + 1; t++) {
+  for (int t = 1; t <= lt_kv + 1; t++) {
     const T s = bsum(sum[t], sh);
-    if (threadIdx.x == 0) in_y[t - 1] = F::mul(cy[2 * lt], s);
+    if (threadIdx.x == 0) in_y[t - 1] = F::mul(cy[2 * lt_kv], s);
     __syncthreads();
   }
 }
@@ -402,54 +406,57 @@ __global__ void k_scd_end_send(Tr *tr, int n) {
 }
 } // namespace ga
 // Number of SCD's slots in the message array, in sending order: 1 for the hiding polynomial's sum;
-// 2 per round over j, lt + 2 per round over g, lt + 1 per round over i; lt + 1 for the round in Y;
-// Lam + nbt lt for the end values (see a_scd_end()). Requires 2 lt + lgk <= 64.
-static inline size_t a_scd_nout(int lt, int lgk, int Lam, int nbt) {
+// 2 per round over j, lt_kv + 2 per round over g, lt_kv + 1 per round over i; lt_kv + 1 for the round in Y;
+// Lam + nbt lt_kv for the end values (see a_scd_end()). Requires lt_kv + lt + lgk <= 64.
+static inline size_t a_scd_nout(int lt, int lt_kv, int lgk, int Lam, int nbt) {
   int degree[2 * ga::SCD_MOST_LT + 32];
-  for (int q = 0; q < 2 * lt + lgk; q++) degree[q] = ga::scd_degree(lt, lgk, q);
-  return sc_door::slots_degrees(degree, 2 * lt + lgk, (size_t)Lam + (size_t)nbt * lt, lt + 1);
+  const int nrounds = lt_kv + lgk + lt;
+  for (int q = 0; q < nrounds; q++) degree[q] = ga::scd_degree(lt, lt_kv, lgk, q);
+  return sc_door::slots_degrees(degree, nrounds, (size_t)Lam + (size_t)nbt * lt_kv, lt_kv + 1);
 }
 // Bytes of scratch memory that a_scd() reserves.
-// Public sources for the factor tables (the term with lt + 2): see k_scd_tabs().
-static inline size_t a_scd_scratch(int lt, int lgk, int HA, int Lam) {
-  const size_t GT = (size_t)1 << (lt + lgk);
-  return sizeof(T) * ((size_t)Lam * HA * GT + (size_t)Lam * GT + (size_t)Lam * HA * (lt + 2) * GT) + 1024;
+// Public sources for the factor tables (the term with lt_kv + 2): see k_scd_tabs().
+static inline size_t a_scd_scratch(int lt, int lt_kv, int lgk, int HA, int Lam) {
+  const size_t GT = (size_t)1 << (lt + lgk), GK = (size_t)1 << (lt_kv + lgk);
+  return sizeof(T) * ((size_t)Lam * HA * GT + (size_t)Lam * GK + (size_t)Lam * HA * (lt_kv + 2) * GT) + 1024;
 }
 // Runs SCD's rounds. SCD sums, over j, g, i and pairs (lam, a), om4[lam HA + a] eri[i] erg[g]
 // KC[lam][g][j] eq(j, ix[lam][g HA + a][i]). ix: each row's first token of largest score. KC: the
 // keys, their channels combined. eri, erg: eq tables (see a_scd_end()). om4: from a_coins(). Bs:
-// the preceding SC3's end values B. out: a_scd_nout() slots. rp: 2 lt + lgk challenges,
+// the preceding SC3's end values B. out: a_scd_nout() slots. rp: lt_kv + lgk + lt challenges,
 // (pj | pg | pi), each top bit first. KCs[lam]: KC[lam] at (pg, pj). a_scd_end() must follow.
-// Requires lt <= SCD_MOST_LT = 16: a round's degree, at most lt + 2, must not exceed 18, the
+// Requires lt_kv <= SCD_MOST_LT = 16: a round's degree, at most lt_kv + 2, must not exceed 18, the
 // largest degree bound (template parameter MD) for which scd_gi() (engines_sums.cuh) is
 // instantiated below.
-static inline void a_scd(int lt, int lgk, int HA, int Lam, const int *ix, const T *KC, const T *eri, const T *erg,
-                         const T *om4, const T *Bs, Tr *tr, T *out, T *rp, T *KCs, cudaStream_t st, ga::Eng *e) {
+static inline void a_scd(int lt, int lt_kv, int lgk, int HA, int Lam, const int *ix, const T *KC, const T *eri,
+                         const T *erg, const T *om4, const T *Bs, Tr *tr, T *out, T *rp, T *KCs, cudaStream_t st,
+                         ga::Eng *e) {
   using namespace ga;
-  e->reserve(a_scd_scratch(lt, lgk, HA, Lam));
-  const size_t GT = (size_t)1 << (lt + lgk), R = (size_t)Lam * HA * GT;
-  T *P = (T *)e->buf, *Kw = P + R, *FT = Kw + (size_t)Lam * GT;
-  const int nbt = Lam * HA, nf = lt + 2;
-  k_scd_begin<<<1, 1, 0, st>>>(lt, lgk, nbt, om4, Bs, tr, out);
-  k_scd_init<<<eblk(R), NTH, 0, st>>>(lt, lgk, HA, Lam, KC, eri, erg, om4, P, Kw);
-  for (int s = 0; s < lt; s++) {
-    const int kap = lt - 1 - s;
+  e->reserve(a_scd_scratch(lt, lt_kv, lgk, HA, Lam));
+  const size_t GT = (size_t)1 << (lt + lgk), GK = (size_t)1 << (lt_kv + lgk), R = (size_t)Lam * HA * GT,
+               NK = (size_t)Lam * GK;
+  T *P = (T *)e->buf, *Kw = P + R, *FT = Kw + NK;
+  const int nbt = Lam * HA, nf = lt_kv + 2;
+  k_scd_begin<<<1, 1, 0, st>>>(lt, lt_kv, lgk, nbt, om4, Bs, tr, out);
+  k_scd_init<<<eblk(R > NK ? R : NK), NTH, 0, st>>>(lt, lt_kv, lgk, HA, Lam, KC, eri, erg, om4, P, Kw);
+  for (int s = 0; s < lt_kv; s++) {
+    const int kap = lt_kv - 1 - s;
     if (s == 0)
-      k_scd_j<false><<<eblk(R), NTH, 0, st>>>(lt, lgk, HA, R, kap, ix, P, Kw, nullptr, e->part);
+      k_scd_j<false><<<eblk(R), NTH, 0, st>>>(lt, lt_kv, lgk, HA, R, kap, ix, P, Kw, nullptr, e->part);
     else {
-      k_scd_kfold<<<eblk(((size_t)Lam << lgk) << (kap + 1)), NTH, 0, st>>>(lt, kap + 1, (size_t)Lam << lgk, Kw,
+      k_scd_kfold<<<eblk(((size_t)Lam << lgk) << (kap + 1)), NTH, 0, st>>>(lt_kv, kap + 1, (size_t)Lam << lgk, Kw,
                                                                            rp + s - 1);
-      k_scd_j<true><<<eblk(R), NTH, 0, st>>>(lt, lgk, HA, R, kap, ix, P, Kw, rp + s - 1, e->part);
+      k_scd_j<true><<<eblk(R), NTH, 0, st>>>(lt, lt_kv, lgk, HA, R, kap, ix, P, Kw, rp + s - 1, e->part);
     }
     sum_parts(e, dim3(eblk(R)), 2, 2, st);
     k_send_chal<<<1, 1, 0, st>>>(totals(e), 2, tr, rp + s);
   }
-  k_scd_kfold<<<eblk((size_t)Lam << lgk), NTH, 0, st>>>(lt, 0, (size_t)Lam << lgk, Kw, rp + lt - 1);
-  k_scd_tabs<<<eblk(R), NTH, 0, st>>>(lt, lgk, HA, Lam, ix, Kw, eri, erg, om4, rp, FT);
+  k_scd_kfold<<<eblk((size_t)Lam << lgk), NTH, 0, st>>>(lt_kv, 0, (size_t)Lam << lgk, Kw, rp + lt_kv - 1);
+  k_scd_tabs<<<eblk(R), NTH, 0, st>>>(lt, lt_kv, lgk, HA, Lam, ix, Kw, eri, erg, om4, rp, FT);
   for (int s = 0; s < lgk + lt; s++) {
-    const int lh = lgk + lt - 1 - s, d = s < lgk ? lt + 2 : lt + 1, g = eblk((size_t)nbt << lh, 128);
-    const T *rq = rp + lt + s - 1;
-    T *rn = rp + lt + s;
+    const int lh = lgk + lt - 1 - s, d = s < lgk ? lt_kv + 2 : lt_kv + 1, g = eblk((size_t)nbt << lh, 128);
+    const T *rq = rp + lt_kv + s - 1;
+    T *rn = rp + lt_kv + s;
     if (d <= 8)
       scd_gi<8>(s > 0, g, lh, nbt, nf, d, GT, FT, rq, e, tr, rn, st);
     else if (d <= 13)
@@ -457,18 +464,18 @@ static inline void a_scd(int lt, int lgk, int HA, int Lam, const int *ix, const 
     else
       scd_gi<18>(s > 0, g, lh, nbt, nf, d, GT, FT, rq, e, tr, rn, st);
   }
-  k_scd_end<<<1, 64, 0, st>>>(Lam, HA, nf, GT, FT, rp + 2 * lt + lgk - 1, KCs);
+  k_scd_end<<<1, 64, 0, st>>>(Lam, HA, nf, GT, FT, rp + lt_kv + lgk + lt - 1, KCs);
 }
-// Ends SCD: the round in Y, then the end values KCs[lam] and ibs[b lt + k], which is bit k of pair
+// Ends SCD: the round in Y, then the end values KCs[lam] and ibs[b lt_kv + k], which is bit k of pair
 // b's ix at (pg, pi). Nothing may use the transcript between a_scd() and this call. ri, rg: the
-// points of a_scd()'s eq tables eri, erg. cy: 2 lt + 1 elements of scratch. rp, e: as in a_scd().
-static inline void a_scd_end(int lt, int lgk, int HA, int Lam, const T *KCs, const T *ibs, const T *om4, const T *ri,
-                             const T *rg, const T *rp, T *cy, Tr *tr, cudaStream_t st, ga::Eng *e) {
+// points of a_scd()'s eq tables eri, erg. cy: 2 lt_kv + 1 elements of scratch. rp, e: as in a_scd().
+static inline void a_scd_end(int lt, int lt_kv, int lgk, int HA, int Lam, const T *KCs, const T *ibs, const T *om4,
+                             const T *ri, const T *rg, const T *rp, T *cy, Tr *tr, cudaStream_t st, ga::Eng *e) {
   using namespace ga;
   const int nbt = Lam * HA;
-  const size_t n = (size_t)nbt * lt;
-  k_scd_chain<<<1, 1, 0, st>>>(rp, lt, ri, rp + lt + lgk, rg, rp + lt, lgk, cy);
-  k_scd_in_y<<<1, 64, 0, st>>>(lt, HA, Lam, nbt, KCs, ibs, om4, cy, tr, totals(e));
+  const size_t n = (size_t)nbt * lt_kv;
+  k_scd_chain<<<1, 1, 0, st>>>(rp, lt_kv, ri, rp + lt_kv + lgk, lt, rg, rp + lt_kv, lgk, cy);
+  k_scd_in_y<<<1, 64, 0, st>>>(lt_kv, HA, Lam, nbt, KCs, ibs, om4, cy, tr, totals(e));
   k_scd_further<<<1, 1, 0, st>>>(totals(e), tr);
   k_scd_ends<<<eblk(Lam + n), NTH, 0, st>>>(Lam, n, KCs, ibs, tr);
   k_scd_end_send<<<1, 1, 0, st>>>(tr, (int)(Lam + n));

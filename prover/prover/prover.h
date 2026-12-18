@@ -58,6 +58,8 @@ struct Prover {
   std::vector<blk::u8> kv_first_bind;
   std::vector<blk::u8> kv_out_bind;
   int16_t *kv_pref_k_dev = nullptr, *kv_pref_v_dev = nullptr, *kv_rect_o_dev = nullptr;
+  int16_t *kv_layer_k_full = nullptr, *kv_layer_v_full = nullptr;
+  int16_t *Ak_full = nullptr, *Av_full = nullptr;
   int *kv_texp_dev = nullptr;
   int kv_init();
   void kv_upload_prefix();

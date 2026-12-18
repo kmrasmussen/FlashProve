@@ -711,11 +711,21 @@ inline void Prover::kv_upload_prefix() {
   const size_t nbytes = (size_t)Lr * kv_in_ckpt.P * dkv * sizeof(int16_t);
   CK(cudaMalloc(&kv_pref_k_dev, nbytes));
   CK(cudaMalloc(&kv_pref_v_dev, nbytes));
-  CK(cudaMemcpy(kv_pref_k_dev, kv_in_ckpt.K.data(), nbytes, cudaMemcpyHostToDevice));
+  const char *tamper_k = getenv("KV_TAMPER_PREFIX_K");
+  if (tamper_k && atoi(tamper_k) != 0) {
+    std::vector<int16_t> bad_k = kv_in_ckpt.K;
+    bad_k[0] = (int16_t)(bad_k[0] ^ 1);
+    fprintf(stderr, "measure: KV_TAMPER_PREFIX_K=1 active (flipped K_prefix[0] after H_kv_in binding)\n");
+    CK(cudaMemcpy(kv_pref_k_dev, bad_k.data(), nbytes, cudaMemcpyHostToDevice));
+  } else {
+    CK(cudaMemcpy(kv_pref_k_dev, kv_in_ckpt.K.data(), nbytes, cudaMemcpyHostToDevice));
+  }
   CK(cudaMemcpy(kv_pref_v_dev, kv_in_ckpt.V.data(), nbytes, cudaMemcpyHostToDevice));
-  CK(cudaMalloc(&kv_rect_o_dev, (size_t)Lam * NT * dq * sizeof(int16_t)));
-  CK(cudaMalloc(&kv_texp_dev, Te.size() * sizeof(int)));
-  CK(cudaMemcpy(kv_texp_dev, Te.data(), Te.size() * sizeof(int), cudaMemcpyHostToDevice));
+  const size_t Tkv = (size_t)kv_in_ckpt.P + (size_t)NT;
+  CK(cudaMalloc(&kv_layer_k_full, Tkv * dkv * sizeof(int16_t)));
+  CK(cudaMalloc(&kv_layer_v_full, Tkv * dkv * sizeof(int16_t)));
+  CK(cudaMalloc(&Ak_full, (size_t)Lam * Tkv * dkv * sizeof(int16_t)));
+  CK(cudaMalloc(&Av_full, (size_t)Lam * Tkv * dkv * sizeof(int16_t)));
 }
 
 // The whole program: set-up, then the service. end_of_main() turns the result into the exit code.

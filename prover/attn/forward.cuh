@@ -67,16 +67,16 @@ __global__ void __launch_bounds__(256) k_splitT(AP p, const i16 *__restrict__ v,
   const int t0 = blockIdx.x * 64, c0 = blockIdx.y * 64, lam = blockIdx.z, tid = threadIdx.x;
   for (int x = tid; x < 4096; x += 256) {
     const int t = x >> 6, c = x & 63;
-    s[t][c] = c0 + c < p.dkv ? v[((size_t)lam * p.T + t0 + t) * p.dkv + c0 + c] : (i16)0;
+    s[t][c] = (t0 + t < p.Tkv && c0 + c < p.dkv) ? v[((size_t)lam * p.Tkv + t0 + t) * p.dkv + c0 + c] : (i16)0;
   }
   __syncthreads();
   for (int x = tid; x < 4096; x += 256) {
     const int c = x >> 6, t = x & 63;
-    if (c0 + c < p.dkv) {
+    if (t0 + t < p.Tkv && c0 + c < p.dkv) {
       int a, b;
       limb2(s[t][c], a, b);
-      vt[((size_t)lam * p.dkv + c0 + c) * p.T + t0 + t] = (i8)a;
-      vt[((size_t)(p.Lam + lam) * p.dkv + c0 + c) * p.T + t0 + t] = (i8)b;
+      vt[((size_t)lam * p.dkv + c0 + c) * p.Tkv + t0 + t] = (i8)a;
+      vt[((size_t)(p.Lam + lam) * p.dkv + c0 + c) * p.Tkv + t0 + t] = (i8)b;
     }
   }
 }
@@ -91,29 +91,32 @@ __global__ void __launch_bounds__(256) k_splitT(AP p, const i16 *__restrict__ v,
 // each slot row stays empty.
 __device__ __forceinline__ size_t a_pos(const AP &p, int g, int i, int j, bool &dg) {
   const int I = i >> p.lB, J = j >> p.lB, il = i & (p.B - 1), jl = j & (p.B - 1);
-  dg = I == J;
+  dg = (J == p.nP + I);
   size_t sl;
   if (dg)
     sl = (size_t)g * p.nT + I;
   else {
     const int Pp = I < p.hP ? I : p.nT - 1 - I;
-    sl = ((size_t)g * p.hP + Pp) * p.nT + (I < p.hP ? J : J + Pp);
+    sl = ((size_t)g * p.hP + Pp) * p.nSM + (I < p.hP ? J : J + p.nP + Pp);
   }
   return (sl << (2 * p.lB)) + ((size_t)il << p.lB) + jl;
 }
-// Region M packs tile rows I and nT - 1 - I into one slot row of nT slots; the last has no tile.
+// Region M packs tile rows I and nT - 1 - I into one slot row of nSM slots; the last nSM - validM have no tile.
 // Fills these empty slots with what gfk::k_records writes for a gap (row maximum minus score) of
 // u0 2^sh, sh = shl[lam]: r = 2^sh, d = 1, e = 0 in the byte planes of `as`; r, f = u0 in kr, kf.
 __global__ void k_empty(AP p, const int *shl, i8 *as, AOff kM, const size_t *oRM, const size_t *oFM) {
-  const int BB = p.B * p.B;
-  const size_t NI = (size_t)p.Lam * p.HA, n = NI * p.G * p.hP * BB, ps = NI << p.nM;
+  const int BB = p.B * p.B, nEmpty = p.nSM - p.validM;
+  const size_t NI = (size_t)p.Lam * p.HA, n = NI * p.G * p.hP * nEmpty * BB, ps = NI << p.nM;
   GSA(x, n) {
     const int y = (int)(x % BB);
     size_t u = x / BB;
+    const int es = (int)(u % nEmpty);
+    u /= nEmpty;
     const int Pp = (int)(u % p.hP);
     u /= p.hP;
     const int g = (int)(u % p.G), in = (int)(u / p.G), lam = in / p.HA, r = 1 << shl[lam];
-    const size_t pos = ((((size_t)g * p.hP + Pp) * p.nT + p.nT - 1) << (2 * p.lB)) + y;
+    const int sg = p.validM + es;
+    const size_t pos = ((((size_t)g * p.hP + Pp) * p.nSM + sg) << (2 * p.lB)) + y;
     i8 *A = as + ((size_t)in << p.nM) + pos;
     A[0] = (i8)((r & 255) - 128);
     A[ps] = (i8)((r >> 8) - 128);
@@ -131,7 +134,7 @@ static inline bool a_forward_ok(const APlan &P) {
   const AP &p = P.p;
   int shm = 0;
   for (int s : P.sh) shm = std::max(shm, s);
-  return (p.dh == 32 || p.dh == 64 || p.dh == 128) && p.lt >= 6 && p.lt <= 15 && p.lB >= 4 && p.S <= 14 &&
+  return (p.dh == 32 || p.dh == 64 || p.dh == 128) && p.lt >= 6 && p.lt_kv <= 15 && p.lB >= 4 && p.S <= 14 &&
          4 * p.Smax + ((I64)p.u0 << shm) < ((I64)1 << 32) && p.Lam <= 16;
 }
 // Q0, Q1: q's limb planes, head by head (gf::by_heads()); K0, K1: k's, [lam][t][channel]; vt: v's,
@@ -145,14 +148,14 @@ static inline void a_scores_values(const APlan &P, const int *shl, const i8 *Q0,
                                    cudaStream_t st, bool keys = true) {
   const AP &p = P.p;
   if (keys) // without keys nothing reads the empty slots
-    gf::k_empty<<<nbk((size_t)p.Lam * p.HA * p.G * p.hP * p.B * p.B, 256, 4096), 256, 0, st>>>(p, shl, as, kM, oRM,
-                                                                                               oFM);
+    gf::k_empty<<<nbk((size_t)p.Lam * p.HA * p.G * p.hP * (p.nSM - p.validM) * p.B * p.B, 256, 4096), 256, 0, st>>>(
+        p, shl, as, kM, oRM, oFM);
   gfk::scores_values(p, keys, shl, Q0, Q1, K0, K1, vt, Tt, mo, io, Zo, o, rem, as, kM, kD, oRM, oFM, oRD, oFD, err,
                      room, st);
 }
 // Bytes that a_forward() needs at ws: the limb planes of q, k and v, then gfk::room_bytes(p).
 static inline size_t a_forward_scratch(const AP &p) {
-  return (size_t)2 * p.Lam * p.T * (p.dq + 2 * p.dkv) + 1024 + gfk::room_bytes(p);
+  return (size_t)2 * p.Lam * (p.T * p.dq + 2 * p.Tkv * p.dkv) + 1024 + gfk::room_bytes(p);
 }
 // q is [lam][t][H dh]; k, v are [lam][t][G dh]; shl, Tt, keys: see a_scores_values(). Per query row
 // [lam][h][t], writes mo (the largest score over j <= t), io (the first j with it), Zo (the sum Z
@@ -163,11 +166,11 @@ static inline void a_forward(const APlan &P, const int *shl, const i16 *q, const
                              const size_t *oRM, const size_t *oFM, const size_t *oRD, const size_t *oFD, u32 *err,
                              void *ws, cudaStream_t st = 0, bool keys = true) {
   const AP &p = P.p;
-  const size_t nq = (size_t)p.Lam * p.T * p.dq, nk = (size_t)p.Lam * p.T * p.dkv;
+  const size_t nq = (size_t)p.Lam * p.T * p.dq, nk = (size_t)p.Lam * p.Tkv * p.dkv;
   i8 *Q0 = (i8 *)ws, *Q1 = Q0 + nq, *K0 = Q1 + nq, *K1 = K0 + nk, *vt = K1 + nk;
   gf::k_split_heads<<<nbk(nq, 256, 4096), 256, 0, st>>>(p, q, Q0, Q1);
   gf::k_split<<<nbk(nk, 256, 4096), 256, 0, st>>>(k, nk, K0, K1);
-  gf::k_splitT<<<dim3(p.T / 64, (p.dkv + 63) / 64, p.Lam), 256, 0, st>>>(p, v, vt);
+  gf::k_splitT<<<dim3((p.Tkv + 63) / 64, (p.dkv + 63) / 64, p.Lam), 256, 0, st>>>(p, v, vt);
   a_scores_values(P, shl, Q0, Q1, K0, K1, vt, Tt, mo, io, Zo, o, rem, as, kM, kD, oRM, oFM, oRD, oFD, err,
                   vt + 2 * nk, st, keys);
 }
@@ -220,7 +223,7 @@ __global__ void __launch_bounds__(256)
   for (int x = threadIdx.x; x < 4096; x += 256) {
     const int tl = x >> 6, cl = x & 63, t = t0 + tl, ch = c0 + cl;
     if (t < T && ch < p.dkv) {
-      const size_t y = ((size_t)lam * T + t) * p.dkv + ch;
+      const size_t y = ((size_t)lam * p.Tkv + p.P + t) * p.dkv + ch;
       int a, b;
       limb2(k[y], a, b);
       if (N0) {
@@ -296,21 +299,24 @@ __global__ void k_post_rows(AP p, const int *mo, const int *io, const int *Zo, i
       ah[((size_t)(l * Lam + lam) * H + h) * T + t] = (i8)a_limb(m, l);
       ah[((size_t)4 * Lam * H + (size_t)(l * Lam + lam) * H + h) * T + t] = (i8)a_limb(Z, l);
     }
-    for (int kp = 0; kp < p.lt; kp++)
-      ah[((size_t)8 * Lam * H + (size_t)lam * p.lt * H + kp * H + h) * T + t] = (i8)((id >> kp) & 1);
-    kW[offIX[lam * HA + a] + (size_t)g * T + t] = (u16)((t - id) << (16 - p.lt));
+    for (int kp = 0; kp < p.lt_kv; kp++)
+      ah[((size_t)8 * Lam * H + (size_t)lam * p.lt_kv * H + kp * H + h) * T + t] = (i8)((id >> kp) & 1);
+    kW[offIX[lam * HA + a] + (size_t)g * T + t] = (u16)(((p.P + t) - id) << (16 - p.lt_kv));
   }
+}
+__global__ void k_kv_flip_i16(i16 *p) {
+  if (threadIdx.x == 0 && blockIdx.x == 0) p[0] = (i16)(p[0] ^ 1);
 }
 } // namespace gf
 // Bytes that a_forward_all() needs at ws: the limb planes of q and k, then gfk::room_bytes(p).
-// The limbs of v are read from qa's cells.
+// The limbs of v are read from qa's cells when P == 0, or split into scratch when P > 0.
 // Public source: several readers of one repacked copy of the weights: XNNPack's weights cache
 // (Ng and Dukhan, TensorFlow Blog, June 2022,
 // https://blog.tensorflow.org/2022/06/memory-efficient-inference-with-xnnpack.html).
 // Public source: reading the preceding step's format: oneDNN's guide (Intel, "oneAPI Deep Neural
 // Network Developer Guide and Reference", 2025.0, "Memory Format Propagation"). Here the data is v.
 static inline size_t a_forward_all_scratch(const AP &p) {
-  return (size_t)2 * p.Lam * p.T * (p.dq + p.dkv) + 1024 + gfk::room_bytes(p);
+  return (size_t)2 * p.Lam * (p.T * p.dq + p.Tkv * p.dkv + (p.P > 0 ? p.Tkv * p.dkv : 0)) + 1024 + gfk::room_bytes(p);
 }
 // Does what a_forward() does with keys true, and writes the cells of the matrices ah, ao, qa (AMat)
 // and the lookup keys of WL, WH, IX. kW, kH: key arrays of the lookup calls with WL, WH; oIX is
@@ -322,27 +328,43 @@ static inline void a_forward_all(const APlan &P, const int *shl, const i16 *q, c
                                  const size_t *oWH, const size_t *oIX, u32 *err, void *ws, cudaStream_t st = 0) {
   const AP &p = P.p;
   const int T = p.T, Lam = p.Lam, nt = (T + 63) / 64;
-  const size_t nq = (size_t)Lam * T * p.dq, nk = (size_t)Lam * T * p.dkv;
+  const size_t nq = (size_t)Lam * T * p.dq, nk = (size_t)Lam * p.Tkv * p.dkv;
   i8 *Q0 = (i8 *)ws, *Q1 = Q0 + nq, *K0 = Q1 + nq, *K1 = K0 + nk;
   [[maybe_unused]] const int first_layer = lie::layer_now(); // 0; only the test hooks below get it
   gf::k_pre_q<<<dim3(nt, (p.dq + 63) / 64, Lam), 256, 0, st>>>(p, q, Q0, Q1, qa);
-  gf::k_pre_kv<<<dim3(nt, (p.dkv + 63) / 64, Lam), 256, 0, st>>>(p, k, v, K0, K1, qa);
-  // Public sources for reading v's limbs from qa's cells (cited at a_forward_all_scratch()).
-  const i8 *vt = qa + ((size_t)2 * Lam * p.dq + (size_t)2 * Lam * p.dkv) * T;
-  a_scores_values(P, shl, Q0, Q1, K0, K1, vt, Tt, mo, io, Zo, o, rem, as, kM, kD, oRM, oFM, oRD, oFD, err, K1 + nk,
-                  st);
+  if (p.P == 0) {
+    gf::k_pre_kv<<<dim3(nt, (p.dkv + 63) / 64, Lam), 256, 0, st>>>(p, k, v, K0, K1, qa);
+    // Public sources for reading v's limbs from qa's cells (cited at a_forward_all_scratch()).
+    const i8 *vt = qa + ((size_t)2 * Lam * p.dq + (size_t)2 * Lam * p.dkv) * T;
+    a_scores_values(P, shl, Q0, Q1, K0, K1, vt, Tt, mo, io, Zo, o, rem, as, kM, kD, oRM, oFM, oRD, oFD, err, K1 + nk,
+                    st);
+  } else {
+    gf::k_pre_kv<<<dim3(nt, (p.dkv + 63) / 64, Lam), 256, 0, st>>>(p, k, v, nullptr, nullptr, qa);
+    gf::k_split<<<nbk(nk, 256, 4096), 256, 0, st>>>(k, nk, K0, K1);
+    i8 *vt_buf = K1 + nk;
+    gf::k_splitT<<<dim3((p.Tkv + 63) / 64, (p.dkv + 63) / 64, Lam), 256, 0, st>>>(p, v, vt_buf);
+    a_scores_values(P, shl, Q0, Q1, K0, K1, vt_buf, Tt, mo, io, Zo, o, rem, as, kM, kD, oRM, oFM, oRD, oFD, err,
+                    vt_buf + 2 * nk, st);
+  }
+  {
+    static const bool tamper_o = [] {
+      const char *e = getenv("KV_TAMPER_O_NEW");
+      return e && atoi(e) != 0;
+    }();
+    if (tamper_o) gf::k_kv_flip_i16<<<1, 1, 0, st>>>(o);
+  }
   gf::k_post_o<<<dim3(nt, (p.dq + 63) / 64, Lam), 256, 0, st>>>(p, Zo, o, rem, ao, qa, kW, kH, oWL, oWH);
   gf::k_post_rows<<<nbk((size_t)Lam * p.H * T), 256, 0, st>>>(p, mo, io, Zo, ah, kW, oIX);
   // Empty test hooks (prover/common/lie.cuh), on cells that this pass never reads.
   for (int lam = 0; lam < Lam; lam++) {
     lie::in_memory<i8>(first_layer + lam, lie::ATTENTION, lie::BIT, st, [&](long long head, long long t, long long bit) -> i8 * {
-      if (head < 0 || head >= p.H || t < 0 || t >= T || bit < 0 || bit >= p.lt) return nullptr;
-      return ah + ((size_t)8 * Lam * p.H + (size_t)lam * p.lt * p.H + (size_t)bit * p.H + (size_t)head) * T + t;
+      if (head < 0 || head >= p.H || t < 0 || t >= T || bit < 0 || bit >= p.lt_kv) return nullptr;
+      return ah + ((size_t)8 * Lam * p.H + (size_t)lam * p.lt_kv * p.H + (size_t)bit * p.H + (size_t)head) * T + t;
     });
     lie::in_memory<i8>(first_layer + lam, lie::ATTENTION, lie::EMPTY, st, [&](long long head, long long slot_row, long long place) -> i8 * {
       if (head < 0 || head >= p.H || slot_row < 0 || slot_row >= p.hP || place < 0 || place >= (long long)p.B * p.B) return nullptr;
       const size_t NI = (size_t)Lam * p.HA, in = (size_t)lam * p.HA + (size_t)(head % p.HA), g = (size_t)(head / p.HA);
-      return as + ((3 * NI + in) << p.nM) + ((((g * p.hP + (size_t)slot_row) * p.nT + p.nT - 1) << (2 * p.lB)) + (size_t)place);
+      return as + ((3 * NI + in) << p.nM) + ((((g * p.hP + (size_t)slot_row) * p.nSM + p.nSM - 1) << (2 * p.lB)) + (size_t)place);
     });
   }
 }

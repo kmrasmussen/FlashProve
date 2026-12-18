@@ -77,6 +77,7 @@ static inline u64 headFeat(const TenAt &X, u64 hd, u64 dh) {
 // assumes. `lines`: the `callA` lines of docs/format/11-3-attention-segment.md, "The lookup calls".
 struct ACfg {
   int lt = 0, lB = 0, lgk = 0, ldh = 0, ll = 0, S = 0, rx = 0, kFD = 0, lmS = 0, la = 0, lmb = 0, nmin = 0;
+  u64 P = 0;
   u64 H = 0;
   vector<u32> sh; // one shift per layer; a softmax weight is Tt[(maximum - score) >> sh] or 0
   u64 wcH = 0, wcO = 0, wcQ = 0;
@@ -140,7 +141,8 @@ static Ex LEof(const Ex *x, const Ex *y, int n) {
 struct AFork {
   ACfg cf;
   u64 T = 0, B = 0, nT = 0, hP = 0, G = 0, HA = 0, dh = 0, dq = 0, dkv = 0, Lam = 0, u0 = 0;
-  int lnT = 0, nM = 0, nD = 0, ls = 0; // ls = cf.la - cf.lt: a block is 2^ls adjacent features
+  u64 P = 0, Tkv = 0, nP = 0, nTkv = 0, validM = 0, nSM = 0;
+  int lnT = 0, lt_kv = 0, lnSM = 0, lslM = 0, nM = 0, nD = 0, ls = 0; // ls = cf.la - cf.lt: a block is 2^ls adjacent features
   vector<u64> Tt;
   vector<ACall> calls;
   // kbA, the number of columns of matrix bA (multiplicities' bits), depends on the calls' lookup
@@ -188,6 +190,17 @@ struct AFork {
     lnT = lt - cf.lB;
     nT = 1ull << lnT;
     hP = nT / 2;
+    P = cf.P;
+    if (P % B != 0) refuse("af-shape-prefix");
+    nP = P / B;
+    Tkv = P + T;
+    nTkv = nP + nT;
+    lt_kv = (P == 0) ? lt : clog2(Tkv);
+    if (lt_kv > 16) refuse("af-shape-tiles");
+    validM = 2 * nP + nT - 1;
+    lnSM = clog2(validM + 1);
+    nSM = 1ull << lnSM;
+    lslM = (lnT - 1) + lnSM;
     G = 1ull << cf.lgk;
     if (!cf.H || cf.H % G) refuse("af-shape-heads");
     HA = cf.H / G;
@@ -198,8 +211,8 @@ struct AFork {
     if (cf.sh.size() != Lam) refuse("af-shape-sh");
     ls = cf.la - lt;
     if (ls < 0 || ls > cf.ldh || cf.la > 16) refuse("af-shape-la");
-    // Z, a row's sum of softmax weights, is at most T 2^S; remainders mod 2 Z must fit three bytes.
-    if (cf.S < 1 || cf.S > 14 || cf.rx < 1 || cf.rx > 12 || lt + cf.S + 1 > 24) refuse("af-policy-softmax");
+    // Z, a row's sum of softmax weights, is at most Tkv 2^S; remainders mod 2 Z must fit three bytes.
+    if (cf.S < 1 || cf.S > 14 || cf.rx < 1 || cf.rx > 12 || lt_kv + cf.S + 1 > 24) refuse("af-policy-softmax");
     Tt.clear();
     // Rounding is to nearest, ties to even: nearbyint under the default rounding mode.
     for (u64 u = 0;; u++) {
@@ -212,7 +225,7 @@ struct AFork {
       if (u > (1u << 20)) refuse("af-policy-softmax");
     }
     Smax = dh * CLAMP * CLAMP;
-    nM = cf.lgk + 2 * lt - 1;
+    nM = cf.lgk + lslM + 2 * cf.lB;
     nD = cf.lgk + lt + cf.lB;
     if (cf.lmS > nD || cf.lmS < 1) refuse("af-shape-lmS");
     const u128 P2 = (u128)1 << 60, p = ((u128)1 << 61) - 1, Ty = cf.Ty, Ty2 = Ty * 257, Ty4 = Ty * 16843009ull;
@@ -237,12 +250,12 @@ struct AFork {
     if (!((((u128)1 << 40) * Ty + ((u128)1 << 20) * (Ty + 128) + Ty + 128 + ((u128)1 << 41) < p) &&
           Ty + 128 + 256 < ((u128)1 << 20)))
       refuse("af-no-wrap-N2");
-    const u128 TS = (u128)T << cf.S;
+    const u128 TS = (u128)Tkv << cf.S;
     if (!(TS + Ty4 < P2)) refuse("af-no-wrap-N5");
     // N6: 2 TS CLAMP is for v, a clamp's output; 2 TS Ty2 for o, a rounded mean of values of v
     // (no clamp); 2 TS + 1 for WL's second key, which is 2 Z - 1 less the first key's remainder.
     if (!(2 * TS * CLAMP + TS + 2 * TS * Ty2 + 2 * TS + 1 + 65536 * (Ty + 128) + 65536 < P2)) refuse("af-no-wrap-N6");
-    if (!(((u128)1 << (16 - lt)) * 2 * T < P2)) refuse("af-no-wrap-N9");
+    if (!(((u128)1 << (16 - lt_kv)) * 2 * ((u128)1 << lt_kv) < P2)) refuse("af-no-wrap-N9");
     // The expanded list. If sh has several values, a KR or KFD call's name ends in its sh.
     calls.clear();
     auto mk = [&](const string &n, const string &kind, u32 sh, const vector<int> &segs) {
@@ -344,7 +357,7 @@ struct AFork {
     oMr = 0;
     oZr = 4 * Lam * cf.H;
     oIb = 8 * Lam * cf.H;
-    featH = oIb + Lam * lt * cf.H;
+    featH = oIb + Lam * (u64)lt_kv * cf.H;
     oRh = 0;
     oRhp = Lam * dq;
     featO = 2 * Lam * dq; // ao has rh, rhp: third byte less 128 of remainder rem and 2 Z - 1 - rem
@@ -371,14 +384,14 @@ struct AFork {
     // The tables' size in words. Its terms, in order: `as`, ah, ao, qa, bA.
     return WPE * (3 * kAs + (nKF + 6) * fillH + (fillO * T >> cf.la) + (2 * nKF + 5) * (fillQ * T >> cf.la) + 3 * kbA);
   }
-  // The score tile (I, J), J < I, in slot sg of slot row P. Not tested: P < hP and sg < nT - 1.
-  void cover(u64 P, u64 sg, u64 &I, u64 &J) const {
-    if (sg < P) {
-      I = P;
+  // The score tile (I, J), J < nP + I, in slot sg of slot row Pp. Not tested: Pp < hP and sg < validM.
+  void cover(u64 Pp, u64 sg, u64 &I, u64 &J) const {
+    if (sg < nP + Pp) {
+      I = Pp;
       J = sg;
     } else {
-      I = nT - 1 - P;
-      J = sg - P;
+      I = nT - 1 - Pp;
+      J = sg - (nP + Pp);
     }
   }
 };
