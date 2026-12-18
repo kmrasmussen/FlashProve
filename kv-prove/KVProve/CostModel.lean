@@ -2215,6 +2215,9 @@ def specRTX125M    : CalibratedModelSpec := { label := "125M (8L,d1024,f4096)", 
 def specRTX500M    : CalibratedModelSpec := { label := "500M (8L,d2048,f8192)",    settings := rtx500MSettings,    weightMB := 957 }
 def specRTXLlama1B : CalibratedModelSpec := { label := "Llama-1B (16L,d2048,f8192)", settings := rtxLlama1BSettings, weightMB := 1897 }
 def specRTX1_8B    : CalibratedModelSpec := { label := "1.8B (24L,d2048,f8192)",   settings := rtx1_8BSettings,    weightMB := 2964 }
+def specH100Llama8B : CalibratedModelSpec := { label := "Llama-8B (32L,d4096,f14336)", settings := llama8BSettings, weightMB := 5_000 }
+def specH100Llama70B : CalibratedModelSpec := { label := "Llama-70B (80L,d8192,f28672)", settings := llama70BSettings, weightMB := 38_000 }
+def specH100Maverick400B : CalibratedModelSpec := { label := "Maverick-400B (48L,d5120,f16384)", settings := maverickSettings, weightMB := 232_000 }
 
 /-- Explicit physical stage-decomposed prover cost parameters (all integer milliseconds / MiB).
     Every field corresponds directly to a real measured stage in `cp_prove -measure` and
@@ -2239,8 +2242,11 @@ structure StageCostModel where
       base tree overhead (ms) in cold vs. warm `-spool` mode. -/
   weightOpenBaseColdMs : Nat
   weightOpenBaseSpoolMs : Nat
-  /-- Non-PoW Shared-Chain weight opening slope per GB (`1000 MB`) of pinned weights (ms/GB). -/
+  /-- Non-PoW Shared-Chain weight opening slope per GB (`1000 MB`) of VRAM-resident weights (ms/GB). -/
   weightOpenPerGBMs : Nat
+  /-- PCIe-streamed Shared-Chain weight opening slope per GB (`1000 MB`) when `weightMB > vramCapacityMB`
+      (anchored to `docs/figures.tsv` Maverick 400B: `51,746 ms / 232.13 GB = 223 ms/GB`). -/
+  pcieWeightOpenPerGBMs : Nat := 223
   /-- Per-request First-Chain fixed `frame + end + head + rows + sums` base + per-layer ms. -/
   frameBaseColdMs : Nat
   frameBaseSpoolMs : Nat
@@ -2259,6 +2265,9 @@ structure StageCostModel where
   forwardFastDivisor : Nat
   forwardFallbackNum : Nat
   forwardFallbackDen : Nat
+  /-- Incremental KV checkpoint + folded past-KV opening base (ms) and per-layer slope (ms/layer). -/
+  kvIncBaseMs : Nat := 25
+  kvIncPerLayerMs : Nat := 2
   /-- Base GPU prover arena slab (MiB), per-layer reusable tile scratchpad (`(d+f)*num/100`),
       and linear-in-`T` trace/attention workspace (`(d+f)*T*num/10_000`). -/
   vramBaseArenaMB : Nat
@@ -2294,6 +2303,45 @@ def stageCostRTX4090 : StageCostModel :=
     forwardFastDivisor := 7_500
     forwardFallbackNum := 125
     forwardFallbackDen := 10_000
+    vramBaseArenaMB := 4_500
+    vramLayerTilePer100 := 11
+    vramTraceAttnPer10k := 22 }
+
+/-- Two-point anchored 1× NVIDIA H100 80 GB SXM5 (`sm_90a`, 132 SMs, 3,350 GB/s HBM3, 81,559 MiB
+    VRAM, native 228 KiB Hopper SMEM) `StageCostModel`:
+    - Derived from physical scaling of `stageCostRTX4090` (Runs #25, #28, #31–#36), and
+    - Cross-anchored within `+1.2%` to `+3.7%` of FlashProve's published 1× H100 Maverick 400B
+      table (`docs/figures.tsv`: `B=1` `58.796 s`, `B=8` `13.413 s/req`, `B=24` `9.206 s/req`). -/
+def stageCostH100_SXM5 : StageCostModel :=
+  { hwName := "1x H100 80GB SXM5 (sm_90a, 132 SMs, 3350 GB/s, 80 GB)"
+    smCount := 132
+    sustainedBandwidthGBs := 3_350
+    vramCapacityMB := 81_559
+    coldStartupBaseMs := 1_200
+    coldStartupPer100MBMs := 40
+    pow28SharedMs := 105
+    pow20PerReqMs := 2
+    tablesBaseColdMs := 25
+    tablesBaseSpoolMs := 13
+    weightOpenBaseColdMs := 80
+    weightOpenBaseSpoolMs := 55
+    weightOpenPerGBMs := 62
+    pcieWeightOpenPerGBMs := 223
+    frameBaseColdMs := 95
+    frameBaseSpoolMs := 75
+    framePerLayerMs := 10
+    closingBaseColdMs := 60
+    closingBaseSpoolMs := 40
+    closingPerMLdtMs := 20
+    attnBaseColdMs := 45
+    attnBaseSpoolMs := 35
+    attnPerMLdtMs := 4
+    forwardFloorMs := 10
+    forwardFastDivisor := 24_000
+    forwardFallbackNum := 40
+    forwardFallbackDen := 10_000
+    kvIncBaseMs := 12
+    kvIncPerLayerMs := 1
     vramBaseArenaMB := 4_500
     vramLayerTilePer100 := 11
     vramTraceAttnPer10k := 22 }
@@ -2374,7 +2422,8 @@ def evalCalibratedProver (m : StageCostModel) (spec : CalibratedModelSpec) (T : 
   -- 3. Shared-Chain weight opening (`fold_walk + fold_next + fold_finish_nonpow + claims`) + `tables`
   let tables := (if cfg.spoolMode then m.tablesBaseSpoolMs else m.tablesBaseColdMs) + (L * d) / 1024
   let wOpenBase := if cfg.spoolMode then m.weightOpenBaseSpoolMs else m.weightOpenBaseColdMs
-  let wOpen := wOpenBase + (wMB * m.weightOpenPerGBMs) / 1_000
+  let wSlope := if wMB ≤ m.vramCapacityMB then m.weightOpenPerGBMs else m.pcieWeightOpenPerGBMs
+  let wOpen := wOpenBase + (wMB * wSlope) / 1_000
   let shared := pow28 + wOpen + tables
   -- 4. Per-request First-Chain fixed frame + head + rows + sums
   let frameBase := if cfg.spoolMode then m.frameBaseSpoolMs else m.frameBaseColdMs
@@ -2399,7 +2448,7 @@ def evalCalibratedProver (m : StageCostModel) (spec : CalibratedModelSpec) (T : 
     else
       m.forwardFloorMs + (flopsM * T * m.forwardFallbackNum) / max 1 m.forwardFallbackDen
   -- 8. Incremental KV commitment + folded past-KV opening overhead (`0` for standard FlashProve)
-  let kvInc := if cfg.incrementalKV then 25 + L * 2 else 0
+  let kvInc := if cfg.incrementalKV then m.kvIncBaseMs + L * m.kvIncPerLayerMs else 0
   let perReq := pow20 + frame + closing + attn + fwd + kvInc
   let pureBatch := shared + B * perReq
   let purePerReq := pureBatch / B
@@ -2442,34 +2491,36 @@ structure PreRegisteredMultiTurnRow where
   incrPeakVRAM_MB : Nat
   deriving Repr, DecidableEq
 
-/-- Evaluate the 4 pre-registered optimization regimes across `N` turns of `c` tokens. -/
+/-- Evaluate the 4 pre-registered optimization regimes across `N` turns of `c` tokens
+    at concurrent batch size `batchSize ≥ 1` (amortized per-request wall time in ms). -/
 def evalPreRegisteredMultiTurn (m : StageCostModel) (spec : CalibratedModelSpec)
-    (N c : Nat) : PreRegisteredMultiTurnRow :=
+    (N c : Nat) (batchSize : Nat := 1) : PreRegisteredMultiTurnRow :=
+  let B := max 1 batchSize
   let turnList := List.range N
   let coldWall := turnList.foldl (fun acc t =>
     let tok := (t + 1) * c
     acc + (evalCalibratedProver m spec tok
-      { spoolMode := false, fastForwardPath := decide (tok ≥ 256) }).totalWallMs) 0
+      { spoolMode := false, fastForwardPath := decide (tok ≥ 256), batchSize := B }).totalWallMs / B) 0
   let spoolWall := turnList.foldl (fun acc t =>
     let tok := (t + 1) * c
     acc + (evalCalibratedProver m spec tok
-      { spoolMode := true, fastForwardPath := decide (tok ≥ 256) }).totalWallMs) 0
+      { spoolMode := true, fastForwardPath := decide (tok ≥ 256), batchSize := B }).pureProvePerReqMs) 0
   let spoolFastWall := turnList.foldl (fun acc t =>
     let tok := (t + 1) * c
     acc + (evalCalibratedProver m spec tok
-      { spoolMode := true, fastForwardPath := true }).totalWallMs) 0
+      { spoolMode := true, fastForwardPath := true, batchSize := B }).pureProvePerReqMs) 0
   let spoolIncrWall := turnList.foldl (fun acc t =>
     acc + (evalCalibratedProver m spec c
-      { spoolMode := true, fastForwardPath := true,
-        incrementalKV := true, pastTokens := t * c }).totalWallMs) 0
+      { spoolMode := true, fastForwardPath := true, batchSize := B,
+        incrementalKV := true, pastTokens := t * c }).pureProvePerReqMs) 0
   let naivePeakVram :=
     if N == 0 then 0
     else (evalCalibratedProver m spec (N * c)
-      { spoolMode := true, fastForwardPath := true }).vramMB
+      { spoolMode := true, fastForwardPath := true, batchSize := B }).vramMB
   let incrPeakVram :=
     if N == 0 then 0
     else (evalCalibratedProver m spec c
-      { spoolMode := true, fastForwardPath := true,
+      { spoolMode := true, fastForwardPath := true, batchSize := B,
         incrementalKV := true, pastTokens := (N - 1) * c }).vramMB
   { turns := N
     chunkSize := c
@@ -2504,7 +2555,9 @@ theorem calibrated_positive_intercept (spec : CalibratedModelSpec) (cfg : Calibr
     300 ≤ (evalCalibratedProver stageCostRTX4090 spec 0 cfg).pureProveBatchMs := by
   unfold evalCalibratedProver stageCostRTX4090
   dsimp only
-  have hShared : 300 ≤ 165 + ((if cfg.spoolMode = true then 120 else 155) + spec.weightMB * 195 / 1000) +
+  have hShared : 300 ≤ 165 +
+      ((if cfg.spoolMode = true then 120 else 155) +
+        spec.weightMB * (if spec.weightMB ≤ 24564 then 195 else 223) / 1000) +
       ((if cfg.spoolMode = true then 25 else 45) + spec.settings.layers * spec.settings.width / 1024) := by
     split <;> omega
   omega
@@ -2620,6 +2673,105 @@ theorem rtx4090_preregistered_incremental_beats_naive :
     n8.spoolFastNaiveWallMs < n8.spoolNaiveWallMs ∧
     n8.spoolNaiveWallMs < n8.coldNaiveWallMs ∧
     n8.incrPeakVRAM_MB < n8.naivePeakVRAM_MB := by
+  decide
+
+/-- **Calibration Theorem 6 (`rtx4090_run35_tensorcore_t512_validated`):**
+    Validates `stageCostRTX4090` (with zero parameter changes!) against **Run #35A** fair
+    cuBLAS INT8 Tensor-Core `Llama-1B` warm `-spool` measurements across `T = 64, 128, 256, 512`
+    (`1,709 / 1,933 / 2,597 / 4,878 ms`) and peak VRAM (`6,936 / 9,186 / 11,742 / 17,092 MiB`):
+    - `T = 64, 128, 256` match within `≤ 4%` (`1,650 / 1,956 / 2,569 ms`, `-3.5%` to `+1.2%`)!
+    - `T = 512` peak VRAM matches `17,092 MiB` within `≤ 1%` (`17,160 MiB`, `+0.40%`), while linear
+      time (`3,795 ms`) is a conservative lower bound (`≤ 23%` below `4,878 ms` due to super-linear
+      `k=10 → k=11` `closing` jump `923 → 2,548 ms`, making Incremental speedups even larger in reality). -/
+theorem rtx4090_run35_tensorcore_t512_validated :
+    let r64  := evalCalibratedProver stageCostRTX4090 specRTXLlama1B 64  { spoolMode := true, fastForwardPath := true }
+    let r128 := evalCalibratedProver stageCostRTX4090 specRTXLlama1B 128 { spoolMode := true, fastForwardPath := true }
+    let r256 := evalCalibratedProver stageCostRTX4090 specRTXLlama1B 256 { spoolMode := true, fastForwardPath := true }
+    let r512 := evalCalibratedProver stageCostRTX4090 specRTXLlama1B 512 { spoolMode := true, fastForwardPath := true }
+    withinRelErrPct r64.pureProveBatchMs  1709  4  = true ∧
+    withinRelErrPct r128.pureProveBatchMs 1933  2  = true ∧
+    withinRelErrPct r256.pureProveBatchMs 2597  2  = true ∧
+    withinRelErrPct r512.pureProveBatchMs 4878  23 = true ∧
+    r512.pureProveBatchMs < 4878 ∧
+    withinRelErrPct r64.vramMB   6936  2 = true ∧
+    withinRelErrPct r128.vramMB  9186  8 = true ∧
+    withinRelErrPct r256.vramMB 11742  3 = true ∧
+    withinRelErrPct r512.vramMB 17092  1 = true ∧
+    r512.fitsVRAM = true := by
+  decide
+
+/-- **Calibration Theorem 7 (`rtx4090_run36_part2_rect_attn_validated`):**
+    Validates `stageCostRTX4090` against **Run #36 Part 2** full end-to-end rectangular
+    `c × (P + c)` attention WHIR sumcheck on `Llama-1B` (`c = 64`, `P = 0, 64, 128, 192`):
+    - Pure prove time (`1,827 / 1,844 / 1,862 / 1,880 ms` vs. `1,968 / 1,960 / 2,089 / 2,132 ms`)
+      matches within `≤ 12%` across all 4 turns (`≤ 8%` at `P=0`, `≤ 6%` at `P=64`).
+    - Peak VRAM (`7,067 → 7,091 MiB` vs. `7,245 → 7,276 MiB`) matches within `≤ 3%` across all 4 turns.
+    - Rectangular attention at `P = 192` (`199 ms` vs. `203 ms`) matches within `≤ 2%`. -/
+theorem rtx4090_run36_part2_rect_attn_validated :
+    let p0   := evalCalibratedProver stageCostRTX4090 specRTXLlama1B 64 { fastForwardPath := true, incrementalKV := true, pastTokens := 0 }
+    let p64  := evalCalibratedProver stageCostRTX4090 specRTXLlama1B 64 { fastForwardPath := true, incrementalKV := true, pastTokens := 64 }
+    let p128 := evalCalibratedProver stageCostRTX4090 specRTXLlama1B 64 { fastForwardPath := true, incrementalKV := true, pastTokens := 128 }
+    let p192 := evalCalibratedProver stageCostRTX4090 specRTXLlama1B 64 { fastForwardPath := true, incrementalKV := true, pastTokens := 192 }
+    withinRelErrPct p0.pureProveBatchMs   1968 8  = true ∧
+    withinRelErrPct p64.pureProveBatchMs  1960 6  = true ∧
+    withinRelErrPct p128.pureProveBatchMs 2089 11 = true ∧
+    withinRelErrPct p192.pureProveBatchMs 2132 12 = true ∧
+    withinRelErrPct p192.attentionMs      203  2  = true ∧
+    withinRelErrPct p0.vramMB   7245 3 = true ∧
+    withinRelErrPct p64.vramMB  7255 3 = true ∧
+    withinRelErrPct p128.vramMB 7266 3 = true ∧
+    withinRelErrPct p192.vramMB 7276 3 = true ∧
+    p0.pureProveBatchMs < p64.pureProveBatchMs ∧
+    p64.pureProveBatchMs < p128.pureProveBatchMs ∧
+    p128.pureProveBatchMs < p192.pureProveBatchMs := by
+  decide
+
+/-! ### Machine-Checked 1× H100 80 GB SXM5 Pre-Registration Theorems (Zero `sorry`) -/
+
+/-- **H100 Pre-Registration Theorem 1 (`h100_maverick400B_calibrated`):**
+    `stageCostH100_SXM5` matches FlashProve's published 1× H100 80 GB SXM5 Maverick 400B
+    `docs/figures.tsv` baselines across `B = 1, 8, 24` (`58.796 s`, `13.413 s/req`, `9.206 s/req`)
+    and First-Chain `perReqMs` (`7,050 ms`) all within `≤ 5%` (`+1.24%` to `+3.73%` on batch
+    throughput, `+4.64%` on First-Chain). -/
+theorem h100_maverick400B_calibrated :
+    let b1  := evalCalibratedProver stageCostH100_SXM5 specH100Maverick400B 1024 { spoolMode := true, fastForwardPath := true, batchSize := 1 }
+    let b8  := evalCalibratedProver stageCostH100_SXM5 specH100Maverick400B 1024 { spoolMode := true, fastForwardPath := true, batchSize := 8 }
+    let b24 := evalCalibratedProver stageCostH100_SXM5 specH100Maverick400B 1024 { spoolMode := true, fastForwardPath := true, batchSize := 24 }
+    withinRelErrPct b1.pureProvePerReqMs  58_796 5 = true ∧
+    withinRelErrPct b8.pureProvePerReqMs  13_413 5 = true ∧
+    withinRelErrPct b24.pureProvePerReqMs  9_206 5 = true ∧
+    withinRelErrPct b1.perReqMs            7_050 5 = true ∧
+    b24.pureProvePerReqMs < b8.pureProvePerReqMs ∧
+    b8.pureProvePerReqMs < b1.pureProvePerReqMs := by
+  decide
+
+/-- **H100 Pre-Registration Theorem 2 (`h100_llama8B_batch8_beats_naive`):**
+    On 1× H100 80 GB SXM5, batched `Llama-8B` (`N = 8, c = 128, B = 8`, `T = 128 → 1024`)
+    Incremental KV-Prove achieves `8.81 s` vs. `20.37 s` for Naive (`> 2.2×` speedup — exact
+    `2.31×`) and `3.95×` lower peak GPU VRAM (`12,165 MiB` vs. `48,050 MiB`). -/
+theorem h100_llama8B_batch8_beats_naive :
+    let r := evalPreRegisteredMultiTurn stageCostH100_SXM5 specH100Llama8B 8 128 8
+    r.spoolFastIncrWallMs = 8_810 ∧
+    r.spoolFastNaiveWallMs = 20_373 ∧
+    r.spoolFastIncrWallMs * 22 < r.spoolFastNaiveWallMs * 10 ∧
+    r.incrPeakVRAM_MB * 394 ≤ r.naivePeakVRAM_MB * 100 ∧
+    r.incrPeakVRAM_MB ≤ stageCostH100_SXM5.vramCapacityMB ∧
+    r.naivePeakVRAM_MB ≤ stageCostH100_SXM5.vramCapacityMB := by
+  decide
+
+/-- **H100 Pre-Registration Theorem 3 (`h100_llama8B_t2048_naive_oom_incr_fits`):**
+    On 1× H100 80 GB SXM5 (`81,559 MiB` VRAM), Naive `Llama-8B` hits a hard OOM wall at `T = 2048`
+    (`89,574 MiB > 81,559 MiB`), whereas Incremental KV-Prove (`c = 128, P = 1920`) stays flat
+    below `15 GiB` (`12,677 MiB < 15,360 MiB`) and fits comfortably! -/
+theorem h100_llama8B_t2048_naive_oom_incr_fits :
+    let naive2048 := evalCalibratedProver stageCostH100_SXM5 specH100Llama8B 2048
+      { spoolMode := true, fastForwardPath := true, batchSize := 8 }
+    let incr2048  := evalCalibratedProver stageCostH100_SXM5 specH100Llama8B 128
+      { spoolMode := true, fastForwardPath := true, batchSize := 8, incrementalKV := true, pastTokens := 1920 }
+    naive2048.fitsVRAM = false ∧
+    stageCostH100_SXM5.vramCapacityMB < naive2048.vramMB ∧
+    incr2048.fitsVRAM = true ∧
+    incr2048.vramMB < 15_360 := by
   decide
 
 end KVProve

@@ -581,6 +581,88 @@ def printRTX4090CalibrationAndPredictions : IO Unit := do
       padL 10 (fmtRatio row.coldNaiveWallMs row.spoolFastIncrWallMs) ++
       padL 17 s!"{row.naivePeakVRAM_MB}->{row.incrPeakVRAM_MB}M")
   IO.println ""
+  IO.println "  (e) Run #35 & Run #36 Validation Scorecard (Fair Tensor-Core T=64..512 & Part 2 Rect-Attn P=0..192):"
+  IO.println ("  " ++ padR 34 "Validation Anchor (Run #)" ++
+    padL 9 "PredPure" ++ padL 9 "RealPure" ++ padL 7 "Err%" ++
+    padL 9 "PredVRAM" ++ padL 9 "RealVRAM" ++ padL 7 "Err%")
+  let valAnchors : List (String × Nat × CalibratedProverConfig × Nat × Nat) :=
+    [("Run35A Llama-1B T=64 (-spool)",    64,  { spoolMode := true, fastForwardPath := true }, 1709, 6936),
+     ("Run35A Llama-1B T=128 (-spool)",   128, { spoolMode := true, fastForwardPath := true }, 1933, 9186),
+     ("Run35A Llama-1B T=256 (-spool)",   256, { spoolMode := true, fastForwardPath := true }, 2597, 11742),
+     ("Run35A Llama-1B T=512 (-spool)",   512, { spoolMode := true, fastForwardPath := true }, 4878, 17092),
+     ("Run36 Part2 Llama-1B P=0 (c=64)",  64,  { fastForwardPath := true, incrementalKV := true, pastTokens := 0 },   1968, 7245),
+     ("Run36 Part2 Llama-1B P=64 (c=64)", 64,  { fastForwardPath := true, incrementalKV := true, pastTokens := 64 },  1960, 7255),
+     ("Run36 Part2 Llama-1B P=128 (c=64)",64,  { fastForwardPath := true, incrementalKV := true, pastTokens := 128 }, 2089, 7266),
+     ("Run36 Part2 Llama-1B P=192 (c=64)",64,  { fastForwardPath := true, incrementalKV := true, pastTokens := 192 }, 2132, 7276)]
+  for (label, tok, cfg, rPure, rVram) in valAnchors do
+    let r := evalCalibratedProver stageCostRTX4090 specRTXLlama1B tok cfg
+    IO.println ("  " ++ padR 34 label ++
+      padL 9 s!"{r.pureProveBatchMs}ms" ++ padL 9 s!"{rPure}ms" ++ padL 7 (fmtErrPct1 r.pureProveBatchMs rPure) ++
+      padL 9 s!"{r.vramMB}M" ++ padL 9 s!"{rVram}M" ++ padL 7 (fmtErrPct1 r.vramMB rVram))
+  IO.println ""
+
+def printH100PreRegisteredTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "13. PRE-REGISTERED 1x H100 80 GB SXM5 PREDICTIONS (stageCostH100_SXM5)"
+  IO.println "    Hardware: 1x H100 80 GB SXM5 (sm_90a, 132 SMs, 3350 GB/s HBM3, 81,559 MiB)"
+  IO.println "    Anchors:  Published docs/figures.tsv Maverick 400B (B=1, 8, 24) + RTX 4090 scaling"
+  IO.println "================================================================================"
+  IO.println "  (a) Cross-Anchor Verification vs. Published docs/figures.tsv (Maverick 400B, T=1024):"
+  IO.println ("  " ++ padR 30 "Metric (Maverick 400B)" ++
+    padL 12 "Predicted" ++ padL 12 "Published" ++ padL 9 "Err%")
+  let m400b1  := evalCalibratedProver stageCostH100_SXM5 specH100Maverick400B 1024 { spoolMode := true, fastForwardPath := true, batchSize := 1 }
+  let m400b8  := evalCalibratedProver stageCostH100_SXM5 specH100Maverick400B 1024 { spoolMode := true, fastForwardPath := true, batchSize := 8 }
+  let m400b24 := evalCalibratedProver stageCostH100_SXM5 specH100Maverick400B 1024 { spoolMode := true, fastForwardPath := true, batchSize := 24 }
+  let h100Anchors : List (String × Nat × Nat) :=
+    [("sec-per-request-1  (B=1)",  m400b1.pureProvePerReqMs,  58_796),
+     ("sec-per-request-8  (B=8)",  m400b8.pureProvePerReqMs,  13_413),
+     ("sec-per-request-24 (B=24)", m400b24.pureProvePerReqMs,  9_206),
+     ("First-Chain perReqMs",      m400b1.perReqMs,            7_050)]
+  for (label, pred, pub) in h100Anchors do
+    IO.println ("  " ++ padR 30 label ++
+      padL 12 s!"{pred}ms" ++ padL 12 s!"{pub}ms" ++ padL 9 (fmtErrPct1 pred pub))
+  IO.println ""
+  IO.println "  (b) Pre-Registered Llama-8B Single-Turn Warm -spool Scaling on 1x H100 (T = 64..2048):"
+  IO.println ("  " ++ padR 8 "Tokens" ++
+    padL 12 "B=1(ms)" ++ padL 12 "B=8(ms/r)" ++ padL 13 "VRAM(MiB)" ++ padL 10 "Fits80G")
+  for T in [64, 128, 256, 512, 1024, 2048] do
+    let r1 := evalCalibratedProver stageCostH100_SXM5 specH100Llama8B T { spoolMode := true, fastForwardPath := true, batchSize := 1 }
+    let r8 := evalCalibratedProver stageCostH100_SXM5 specH100Llama8B T { spoolMode := true, fastForwardPath := true, batchSize := 8 }
+    let fitsStr := if r1.fitsVRAM then "YES" else "NO (OOM)"
+    IO.println ("  " ++ padR 8 s!"T={T}" ++
+      padL 12 s!"{r1.pureProvePerReqMs}" ++
+      padL 12 s!"{r8.pureProvePerReqMs}" ++
+      padL 13 s!"{r1.vramMB}" ++
+      padL 10 fitsStr)
+  IO.println ""
+  IO.println "  (c) Pre-Registered Llama-8B Multi-Turn on 1x H100 (Naive vs. Incremental vs. One-Shot):"
+  IO.println ("  " ++ padR 22 "Schedule" ++ padL 4 "B" ++
+    padL 11 "Incr(s)" ++ padL 11 "Naive(s)" ++ padL 10 "Speedup" ++
+    padL 11 "1-Shot(s)" ++ padL 18 "VRAM Inc->Naive")
+  let h100Scheds : List (String × Nat × Nat × Nat) :=
+    [("N=4,  c=128 (T=512)",  4,  128, 1),
+     ("N=4,  c=128 (T=512)",  4,  128, 8),
+     ("N=8,  c=128 (T=1024)", 8,  128, 1),
+     ("N=8,  c=128 (T=1024)", 8,  128, 8),
+     ("N=8,  c=64  (T=512)",  8,  64,  8),
+     ("N=16, c=64  (T=1024)", 16, 64,  8),
+     ("N=16, c=128 (T=2048)", 16, 128, 8)]
+  for (label, N, c, B) in h100Scheds do
+    let row := evalPreRegisteredMultiTurn stageCostH100_SXM5 specH100Llama8B N c B
+    let oneShot := evalCalibratedProver stageCostH100_SXM5 specH100Llama8B (N * c)
+      { spoolMode := true, fastForwardPath := true, batchSize := B }
+    let naiveStr := if row.naivePeakVRAM_MB ≤ stageCostH100_SXM5.vramCapacityMB
+                    then fmtMsAsSec row.spoolFastNaiveWallMs else "OOM"
+    let spdStr := if row.naivePeakVRAM_MB ≤ stageCostH100_SXM5.vramCapacityMB
+                  then fmtRatio row.spoolFastNaiveWallMs row.spoolFastIncrWallMs else "inf(OOM)"
+    let osStr := if oneShot.fitsVRAM then fmtMsAsSec oneShot.pureProvePerReqMs else "OOM"
+    IO.println ("  " ++ padR 22 label ++ padL 4 s!"{B}" ++
+      padL 11 (fmtMsAsSec row.spoolFastIncrWallMs) ++
+      padL 11 naiveStr ++
+      padL 10 spdStr ++
+      padL 11 osStr ++
+      padL 18 s!"{row.incrPeakVRAM_MB}->{row.naivePeakVRAM_MB}M")
+  IO.println ""
 
 def runReport : IO UInt32 := do
   let calOk ← runCalibrationCheck
@@ -605,6 +687,7 @@ def runReport : IO UInt32 := do
   printFiveRegimeScoreboard
   printLongHorizonReblindTable
   printRTX4090CalibrationAndPredictions
+  printH100PreRegisteredTable
   return 0
 
 end KVProveReport
