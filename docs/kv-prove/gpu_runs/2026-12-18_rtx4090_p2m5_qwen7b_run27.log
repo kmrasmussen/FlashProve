@@ -1,0 +1,13 @@
+=== Run #27: Real Qwen/Qwen2.5-7B-Instruct (FP16, 15.28 GB VRAM, B=4) + Dynamic Two-Phase GreenCtx (RTX 4090) ===
+Date: 2026-12-18T07:36:45Z (08:36 CET)
+GPU: NVIDIA GeForce RTX 4090 (sm_89, 128 SMs, 72 MB L2, 24 GB GDDR6X, PyTorch 2.8.0+cu129)
+Loaded Qwen/Qwen2.5-7B-Instruct in 27.1s | VRAM allocated: 15.28 GB
+Isolated Prover (128 SMs): ALU = 228.7 ms (73.1%) | DRAM RS-NTT = 84.0 ms (26.9%) | Total = 312.7 ms
+
+Generated sample (B=4, 32 tokens): '<tool_call>{"name": "calculator", "expr": "48000 * 0.15"}<|im_end|>\n<|im_start|><|im_start|>user\nThank you.'
+[A] SEQUENTIAL (128 SMs, B=4):        Decode = 757.3 ms (169.0 tok/s) | Wait = 312.7 ms | Billed Wall = 1070.0 ms
+[B] NAIVE DUAL-STREAM (B=4):         Decode = 961.2 ms (133.2 tok/s) | Wait = 84.0 ms | Billed Wall = 1045.2 ms | Saved = +2.3% | ExactMatch=True
+[C] DYN GREENCTX (24/104 SM, B=4):     Decode = 779.6 ms (164.2 tok/s, a=1.029x) | Wait = 84.0 ms (-73.1%) | Billed Wall = 863.6 ms | Saved = +19.3% | Switch=11/32 | ExactMatch=True
+[C] DYN GREENCTX (32/96 SM, B=4):     Decode = 800.5 ms (159.9 tok/s, a=1.057x) | Wait = 84.0 ms (-73.1%) | Billed Wall = 884.5 ms | Saved = +17.3% | Switch=11/32 | ExactMatch=True
+[C] DYN GREENCTX (48/80 SM, B=4):     Decode = 1990.4 ms (64.3 tok/s, a=2.628x) | Wait = 84.0 ms (-73.1%) | Billed Wall = 2074.4 ms | Saved = -93.9% | Switch=10/32 | ExactMatch=True
+REAL_QWEN7B_RTX4090_RUN27_DONE
