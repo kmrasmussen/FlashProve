@@ -390,7 +390,11 @@ public:
     const Main &m = main(id);
     BLK_REQUIRE((m.len & (m.len - 1)) == 0 && v.fits(m.log_rows + ceil_log2(m.len)), "evaluate: the vector and the table differ in length");
     BLK_REQUIRE(v.frozen.empty(), "evaluate: a frozen part in a prover's vector"); // only a verifier's Form has them (blocks/iop/tensor.h)
+#ifdef FP_COMPACT_SMEM_96K
+    if ((v.tensors.size() + v.entries.size() > 2 && m.log_rows <= 12) || !v.engine_terms.empty()) {
+#else
     if ((v.tensors.size() + v.entries.size() > 2 && m.log_rows <= 10) || !v.engine_terms.empty()) {
+#endif
       const std::vector<const u64 *> held = vectors_of(v, m.log_rows, m.len);
       const Code lengths{1, m.len, 0}; // CardFold reads only a code's message and tail lengths
       std::vector<CardRows> rows;

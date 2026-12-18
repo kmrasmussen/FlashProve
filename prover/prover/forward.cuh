@@ -212,7 +212,11 @@ __global__ void k_gemm_naive(const i8 *A, const i8 *B, int *C, int T, int N, int
 static inline void prover_gemm(cublasHandle_t h, const i8 *A, const i8 *B, int *C, int T, int N, int K, int acc,
                           cudaStream_t s, int lda = 0) {
   if (!lda) lda = K;
+#ifdef FP_COMPACT_SMEM_96K
+  if (T < 16 || (T & 3) || (K & 15) || (lda & 3) || ((std::uintptr_t)A & 3) || ((std::uintptr_t)B & 3)) {
+#else
   if (T < 256 || (K & 15)) {
+#endif
     k_gemm_naive<<<grid_blocks((size_t)T * N), 256, 0, s>>>(A, B, C, T, N, K, acc, lda);
     return;
   }
