@@ -1,0 +1,427 @@
+Created At: 2026-12-18T09:43:36+01:00
+Completed At: 2026-12-18T09:43:37+01:00
+Command exited with code 0.
+
+Command output:
+[M0_Small_T64] SINGLE-SHOT | wall=2.873s | VRAM=4878 MiB | verify=1.734s (YES) | proof=4154156 B
+measure: ready 1797583280.078 process_start 1797583278.597 batch 1 in_step 1
+measure: pow bits=20 ms=0.17
+measure: pow bits=20 ms=0.20
+measure: pow bits=20 ms=0.11
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.22
+measure: pow bits=20 ms=0.28
+measure: pow bits=20 ms=0.22
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.10
+measure: pass 1 stages (seconds on the stream/on the host) start 0.005/0.005 forward 0.027/0.024 commit 0.000/0.000 tables 0.047/0.036 sums 0.013/0.005 rows 0.008/0.010 closing 0.130/0.130 attention 0.081/0.069 head 0.054/0.054 frame 0.091/0.123 end 0.148/0.148 turns 0.000/0.000 marks 55; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=27.54
+measure: pow bits=28 ms=24.14
+measure: pow bits=28 ms=4.52
+measure: pow bits=28 ms=18.86
+measure: pow bits=28 ms=14.01
+measure: pow bits=28 ms=4.99
+measure: pow bits=28 ms=19.69
+measure: pow bits=20 ms=0.14
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.42
+measure: batch 0 members 1 in_step 1 leaf 0 start 1797583280.078 head 0.001 waves 0.609 fold_begin 0.002 fold_walk 0.031 fold_finish 0.186 claims 0.030 staged 1797583280.987 tick 1797583280.987 coins drawn weights made-up-blocks bytes 4154156 join 0.000 stage 0.001 end 0.012 file_write 0.002 file_sync 0.000 file_make 0.001 file_lock 0.000 fold_next 0.038 loader_read 0.006 loader_rebuild 0.061 loader_waited 0.000 cause 0
+[M0_Small_T64] SPOOL (4 reqs, batch=1) | total_wall=5.342s (1.336s/req) | VRAM=4890 MiB | all_YES=True
+measure: ready 1797583284.688 process_start 1797583283.259 batch 1 in_step 1
+measure: pow bits=20 ms=0.21
+measure: pow bits=20 ms=0.15
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.24
+measure: pow bits=20 ms=0.18
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.42
+measure: pass 1 stages (seconds on the stream/on the host) start 0.005/0.005 forward 0.027/0.024 commit 0.000/0.000 tables 0.046/0.035 sums 0.013/0.005 rows 0.008/0.010 closing 0.129/0.129 attention 0.081/0.068 head 0.039/0.039 frame 0.089/0.122 end 0.160/0.160 turns 0.000/0.000 marks 55; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=130.25
+measure: pow bits=28 ms=22.07
+measure: pow bits=28 ms=14.04
+measure: pow bits=28 ms=6.15
+measure: pow bits=28 ms=11.20
+measure: pow bits=28 ms=15.70
+measure: pow bits=28 ms=9.63
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.24
+measure: pow bits=20 ms=0.14
+measure: batch 0 members 1 in_step 1 leaf 0 start 1797583284.689 head 0.001 waves 0.601 fold_begin 0.001 fold_walk 0.030 fold_finish 0.165 claims 0.052 staged 1797583285.694 tick 1797583285.695 coins drawn weights made-up-blocks bytes 4149836 join 0.000 stage 0.001 end 0.013 file_write 0.002 file_sync 0.000 file_make 0.001 file_lock 0.000 fold_next 0.140 loader_read 0.006 loader_rebuild 0.060 loader_waited 0.000 cause 0
+measure: pow bits=20 ms=0.21
+measure: pow bits=20 ms=0.30
+measure: pow bits=20 ms=0.23
+measure: pow bits=20 ms=0.22
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.13
+measure: pow bits=20 ms=0.19
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.11
+measure: pow bits=20 ms=0.30
+measure: pass 2 stages (seconds on the stream/on the host) start 0.006/0.006 forward 0.025/0.022 commit 0.000/0.000 tables 0.023/0.001 sums 0.010/0.001 rows 0.007/0.004 closing 0.081/0.081 attention 0.066/0.047 head 0.041/0.030 frame 0.086/0.152 end 0.135/0.135 turns 0.000/0.000 marks 55; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=4.47
+measure: pow bits=28 ms=31.23
+measure: pow bits=28 ms=14.94
+measure: pow bits=28 ms=13.66
+measure: pow bits=28 ms=15.91
+measure: pow bits=28 ms=39.19
+measure: pow bits=28 ms=23.26
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.03
+measure: batch 1 members 1 in_step 1 leaf 0 start 1797583285.716 head 0.001 waves 0.481 fold_begin 0.001 fold_walk 0.027 fold_finish 0.206 claims 0.029 staged 1797583286.487 tick 1797583286.488 coins drawn weights made-up-blocks bytes 4155812 join 0.000 stage 0.001 end 0.010 file_write 0.002 file_sync 0.004 file_make 0.001 file_lock 0.000 fold_next 0.014 loader_read 0.007 loader_rebuild 0.060 loader_waited 0.000 cause 0
+measure: pow bits=20 ms=0.23
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.11
+measure: pow bits=20 ms=0.07
+measure: pass 3 stages (seconds on the stream/on the host) start 0.005/0.005 forward 0.025/0.021 commit 0.000/0.000 tables 0.023/0.001 sums 0.010/0.001 rows 0.007/0.004 closing 0.077/0.077 attention 0.066/0.047 head 0.037/0.026 frame 0.085/0.152 end 0.141/0.141 turns 0.000/0.000 marks 55; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=37.16
+measure: pow bits=28 ms=48.66
+measure: pow bits=28 ms=37.72
+measure: pow bits=28 ms=54.17
+measure: pow bits=28 ms=11.93
+measure: pow bits=28 ms=16.75
+measure: pow bits=28 ms=29.42
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.06
+measure: batch 2 members 1 in_step 1 leaf 0 start 1797583286.509 head 0.001 waves 0.477 fold_begin 0.001 fold_walk 0.027 fold_finish 0.246 claims 0.050 staged 1797583287.368 tick 1797583287.369 coins drawn weights made-up-blocks bytes 4151972 join 0.000 stage 0.001 end 0.009 file_write 0.002 file_sync 0.004 file_make 0.001 file_lock 0.000 fold_next 0.045 loader_read 0.008 loader_rebuild 0.061 loader_waited 0.000 cause 0
+measure: pow bits=20 ms=0.19
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.13
+measure: pow bits=20 ms=0.18
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.10
+measure: pass 4 stages (seconds on the stream/on the host) start 0.005/0.005 forward 0.025/0.021 commit 0.000/0.000 tables 0.023/0.001 sums 0.010/0.001 rows 0.007/0.004 closing 0.078/0.078 attention 0.066/0.047 head 0.038/0.026 frame 0.084/0.151 end 0.136/0.136 turns 0.000/0.000 marks 55; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=21.50
+measure: pow bits=28 ms=0.15
+measure: pow bits=28 ms=29.67
+measure: pow bits=28 ms=5.34
+measure: pow bits=28 ms=13.46
+measure: pow bits=28 ms=6.75
+measure: pow bits=28 ms=9.50
+measure: pow bits=20 ms=0.25
+measure: pow bits=20 ms=0.13
+measure: pow bits=20 ms=0.32
+measure: batch 3 members 1 in_step 1 leaf 0 start 1797583287.397 head 0.001 waves 0.473 fold_begin 0.001 fold_walk 0.027 fold_finish 0.125 claims 0.029 staged 1797583288.093 tick 1797583288.093 coins drawn weights made-up-blocks bytes 4161284 join 0.000 stage 0.001 end 0.008 file_write 0.002 file_sync 0.004 file_make 0.001 file_lock 0.000 fold_next 0.029 loader_read 0.007 loader_rebuild 0.050 loader_waited 0.000 cause 0
+[M3_1B_T64] SINGLE-SHOT | wall=6.478s | VRAM=6920 MiB | verify=4.502s (YES) | proof=7630108 B
+measure: ready 1797583298.116 process_start 1797583295.508 batch 1 in_step 1
+measure: pow bits=20 ms=0.18
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.24
+measure: pow bits=20 ms=0.22
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.16
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.12
+measure: pass 1 stages (seconds on the stream/on the host) start 0.008/0.008 forward 0.839/0.776 commit 0.000/0.000 tables 0.078/0.036 sums 0.069/0.007 rows 0.028/0.026 closing 0.407/0.406 attention 0.182/0.147 head 0.041/0.040 frame 0.193/0.398 end 0.164/0.164 turns 0.001/0.000 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=25.86
+measure: pow bits=28 ms=5.09
+measure: pow bits=28 ms=0.20
+measure: pow bits=28 ms=14.66
+measure: pow bits=28 ms=47.78
+measure: pow bits=28 ms=13.46
+measure: pow bits=28 ms=2.09
+measure: pow bits=28 ms=27.93
+measure: pow bits=20 ms=0.20
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.12
+measure: batch 0 members 1 in_step 1 leaf 0 start 1797583298.117 head 0.001 waves 2.013 fold_begin 0.002 fold_walk 0.254 fold_finish 0.265 claims 0.033 staged 1797583300.819 tick 1797583300.819 coins drawn weights made-up-blocks bytes 7630108 join 0.000 stage 0.001 end 0.033 file_write 0.002 file_sync 0.000 file_make 0.001 file_lock 0.000 fold_next 0.099 loader_read 0.022 loader_rebuild 0.196 loader_waited 0.000 cause 0
+[M3_1B_T64] SPOOL (4 reqs, batch=1) | total_wall=14.213s (3.553s/req) | VRAM=6936 MiB | all_YES=True
+measure: ready 1797583309.051 process_start 1797583306.524 batch 1 in_step 1
+measure: pow bits=20 ms=0.18
+measure: pow bits=20 ms=0.24
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.24
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.15
+measure: pow bits=20 ms=0.16
+measure: pow bits=20 ms=0.16
+measure: pow bits=20 ms=0.32
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.18
+measure: pass 1 stages (seconds on the stream/on the host) start 0.009/0.009 forward 0.841/0.776 commit 0.000/0.000 tables 0.078/0.036 sums 0.068/0.007 rows 0.028/0.025 closing 0.401/0.400 attention 0.180/0.144 head 0.040/0.040 frame 0.189/0.397 end 0.163/0.163 turns 0.001/0.000 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=28.91
+measure: pow bits=28 ms=16.80
+measure: pow bits=28 ms=4.41
+measure: pow bits=28 ms=31.78
+measure: pow bits=28 ms=2.35
+measure: pow bits=28 ms=10.42
+measure: pow bits=28 ms=1.74
+measure: pow bits=28 ms=8.72
+measure: pow bits=20 ms=0.25
+measure: pow bits=20 ms=0.37
+measure: pow bits=20 ms=0.13
+measure: batch 0 members 1 in_step 1 leaf 0 start 1797583309.052 head 0.001 waves 2.001 fold_begin 0.002 fold_walk 0.254 fold_finish 0.229 claims 0.033 staged 1797583311.711 tick 1797583311.711 coins drawn weights made-up-blocks bytes 7637228 join 0.000 stage 0.001 end 0.034 file_write 0.003 file_sync 0.000 file_make 0.001 file_lock 0.000 fold_next 0.101 loader_read 0.026 loader_rebuild 0.195 loader_waited 0.000 cause 0
+measure: pow bits=20 ms=0.34
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.03
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.16
+measure: pow bits=20 ms=0.22
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.18
+measure: pow bits=20 ms=0.04
+measure: pass 2 stages (seconds on the stream/on the host) start 0.010/0.010 forward 0.826/0.763 commit 0.000/0.000 tables 0.057/0.002 sums 0.067/0.002 rows 0.027/0.008 closing 0.321/0.320 attention 0.167/0.124 head 0.041/0.030 frame 0.187/0.444 end 0.161/0.161 turns 0.001/0.000 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=1.70
+measure: pow bits=28 ms=75.93
+measure: pow bits=28 ms=76.43
+measure: pow bits=28 ms=43.31
+measure: pow bits=28 ms=59.66
+measure: pow bits=28 ms=33.37
+measure: pow bits=28 ms=0.66
+measure: pow bits=28 ms=11.06
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.24
+measure: batch 1 members 1 in_step 1 leaf 0 start 1797583311.751 head 0.001 waves 1.868 fold_begin 0.002 fold_walk 0.228 fold_finish 0.434 claims 0.041 staged 1797583314.429 tick 1797583314.430 coins drawn weights made-up-blocks bytes 7643372 join 0.000 stage 0.001 end 0.040 file_write 0.002 file_sync 0.002 file_make 0.001 file_lock 0.000 fold_next 0.062 loader_read 0.024 loader_rebuild 0.196 loader_waited 0.000 cause 0
+measure: pow bits=20 ms=0.11
+measure: pow bits=20 ms=0.17
+measure: pow bits=20 ms=0.25
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.24
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.03
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.04
+measure: pass 3 stages (seconds on the stream/on the host) start 0.011/0.011 forward 0.827/0.763 commit 0.000/0.000 tables 0.057/0.002 sums 0.067/0.003 rows 0.027/0.008 closing 0.317/0.316 attention 0.167/0.124 head 0.039/0.027 frame 0.188/0.445 end 0.180/0.180 turns 0.001/0.000 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=11.12
+measure: pow bits=28 ms=7.78
+measure: pow bits=28 ms=5.80
+measure: pow bits=28 ms=29.81
+measure: pow bits=28 ms=18.81
+measure: pow bits=28 ms=55.82
+measure: pow bits=28 ms=3.76
+measure: pow bits=28 ms=3.62
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.21
+measure: pow bits=20 ms=0.05
+measure: batch 2 members 1 in_step 1 leaf 0 start 1797583314.467 head 0.002 waves 1.884 fold_begin 0.002 fold_walk 0.228 fold_finish 0.248 claims 0.033 staged 1797583316.972 tick 1797583316.973 coins drawn weights made-up-blocks bytes 7639716 join 0.000 stage 0.001 end 0.034 file_write 0.002 file_sync 0.005 file_make 0.001 file_lock 0.000 fold_next 0.074 loader_read 0.022 loader_rebuild 0.197 loader_waited 0.000 cause 0
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.11
+measure: pow bits=20 ms=0.11
+measure: pow bits=20 ms=0.17
+measure: pow bits=20 ms=0.03
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.26
+measure: pow bits=20 ms=0.16
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.03
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.19
+measure: pass 4 stages (seconds on the stream/on the host) start 0.008/0.008 forward 0.828/0.763 commit 0.000/0.000 tables 0.057/0.002 sums 0.067/0.002 rows 0.027/0.008 closing 0.313/0.312 attention 0.168/0.124 head 0.039/0.027 frame 0.186/0.445 end 0.161/0.161 turns 0.001/0.000 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=8.02
+measure: pow bits=28 ms=121.12
+measure: pow bits=28 ms=26.55
+measure: pow bits=28 ms=16.11
+measure: pow bits=28 ms=11.00
+measure: pow bits=28 ms=15.67
+measure: pow bits=28 ms=17.26
+measure: pow bits=28 ms=8.33
+measure: pow bits=20 ms=0.16
+measure: pow bits=20 ms=0.23
+measure: pow bits=20 ms=0.08
+measure: batch 3 members 1 in_step 1 leaf 0 start 1797583317.010 head 0.002 waves 1.856 fold_begin 0.002 fold_walk 0.228 fold_finish 0.345 claims 0.033 staged 1797583319.575 tick 1797583319.575 coins drawn weights made-up-blocks bytes 7642636 join 0.000 stage 0.001 end 0.039 file_write 0.002 file_sync 0.006 file_make 0.001 file_lock 0.000 fold_next 0.058 loader_read 0.023 loader_rebuild 0.196 loader_waited 0.000 cause 0
+[M3_1B_T128] SINGLE-SHOT | wall=7.697s | VRAM=9170 MiB | verify=4.682s (YES) | proof=8546108 B
+measure: ready 1797583341.217 process_start 1797583338.672 batch 1 in_step 1
+measure: pow bits=20 ms=0.19
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.24
+measure: pow bits=20 ms=0.03
+measure: pow bits=20 ms=0.20
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.14
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.13
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.14
+measure: pow bits=20 ms=0.06
+measure: pass 1 stages (seconds on the stream/on the host) start 0.009/0.009 forward 1.623/1.497 commit 0.000/0.000 tables 0.087/0.037 sums 0.108/0.006 rows 0.029/0.036 closing 0.560/0.559 attention 0.253/0.215 head 0.043/0.043 frame 0.216/0.526 end 0.166/0.166 turns 0.001/0.001 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=46.51
+measure: pow bits=28 ms=49.23
+measure: pow bits=28 ms=52.58
+measure: pow bits=28 ms=20.07
+measure: pow bits=28 ms=23.47
+measure: pow bits=28 ms=82.34
+measure: pow bits=28 ms=35.89
+measure: pow bits=28 ms=11.36
+measure: pow bits=20 ms=0.16
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.10
+measure: batch 0 members 1 in_step 1 leaf 0 start 1797583341.218 head 0.001 waves 3.099 fold_begin 0.002 fold_walk 0.257 fold_finish 0.430 claims 0.034 staged 1797583345.203 tick 1797583345.203 coins drawn weights made-up-blocks bytes 8546108 join 0.000 stage 0.001 end 0.040 file_write 0.002 file_sync 0.000 file_make 0.001 file_lock 0.000 fold_next 0.122 loader_read 0.021 loader_rebuild 0.178 loader_waited 0.000 cause 0
+[M3_1B_T128] SPOOL (4 reqs, batch=1) | total_wall=18.587s (4.647s/req) | VRAM=9186 MiB | all_YES=True
+measure: ready 1797583353.618 process_start 1797583351.076 batch 1 in_step 1
+measure: pow bits=20 ms=0.33
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.16
+measure: pow bits=20 ms=0.19
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.25
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.09
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.07
+measure: pass 1 stages (seconds on the stream/on the host) start 0.010/0.010 forward 1.625/1.499 commit 0.000/0.000 tables 0.088/0.038 sums 0.108/0.007 rows 0.029/0.036 closing 0.566/0.564 attention 0.237/0.199 head 0.043/0.043 frame 0.218/0.527 end 0.162/0.162 turns 0.001/0.001 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=7.69
+measure: pow bits=28 ms=6.97
+measure: pow bits=28 ms=21.42
+measure: pow bits=28 ms=16.99
+measure: pow bits=28 ms=27.20
+measure: pow bits=28 ms=8.27
+measure: pow bits=28 ms=37.34
+measure: pow bits=28 ms=0.87
+measure: pow bits=20 ms=0.25
+measure: pow bits=20 ms=0.19
+measure: pow bits=20 ms=0.15
+measure: batch 0 members 1 in_step 1 leaf 0 start 1797583353.619 head 0.001 waves 3.091 fold_begin 0.002 fold_walk 0.256 fold_finish 0.274 claims 0.034 staged 1797583357.400 tick 1797583357.401 coins drawn weights made-up-blocks bytes 8535412 join 0.000 stage 0.001 end 0.039 file_write 0.003 file_sync 0.000 file_make 0.001 file_lock 0.000 fold_next 0.084 loader_read 0.023 loader_rebuild 0.195 loader_waited 0.000 cause 0
+measure: pow bits=20 ms=0.13
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.23
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.18
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.59
+measure: pow bits=20 ms=0.32
+measure: pow bits=20 ms=0.39
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.06
+measure: pass 2 stages (seconds on the stream/on the host) start 0.010/0.010 forward 1.628/1.501 commit 0.000/0.000 tables 0.067/0.002 sums 0.107/0.003 rows 0.028/0.008 closing 0.501/0.499 attention 0.226/0.180 head 0.044/0.033 frame 0.216/0.590 end 0.162/0.162 turns 0.001/0.001 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=4.92
+measure: pow bits=28 ms=6.85
+measure: pow bits=28 ms=38.35
+measure: pow bits=28 ms=5.81
+measure: pow bits=28 ms=4.69
+measure: pow bits=28 ms=38.18
+measure: pow bits=28 ms=13.77
+measure: pow bits=28 ms=6.39
+measure: pow bits=20 ms=0.03
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.05
+measure: batch 1 members 1 in_step 1 leaf 0 start 1797583357.447 head 0.001 waves 2.992 fold_begin 0.002 fold_walk 0.229 fold_finish 0.248 claims 0.033 staged 1797583361.063 tick 1797583361.064 coins drawn weights made-up-blocks bytes 8534676 join 0.000 stage 0.001 end 0.039 file_write 0.002 file_sync 0.005 file_make 0.001 file_lock 0.000 fold_next 0.069 loader_read 0.024 loader_rebuild 0.196 loader_waited 0.000 cause 0
+measure: pow bits=20 ms=0.11
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.17
+measure: pow bits=20 ms=0.21
+measure: pow bits=20 ms=0.19
+measure: pow bits=20 ms=0.25
+measure: pow bits=20 ms=0.15
+measure: pow bits=20 ms=0.05
+measure: pow bits=20 ms=0.20
+measure: pass 3 stages (seconds on the stream/on the host) start 0.011/0.011 forward 1.627/1.500 commit 0.000/0.000 tables 0.067/0.002 sums 0.107/0.003 rows 0.028/0.008 closing 0.492/0.491 attention 0.223/0.177 head 0.041/0.030 frame 0.214/0.587 end 0.163/0.163 turns 0.001/0.000 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=2.69
+measure: pow bits=28 ms=40.29
+measure: pow bits=28 ms=13.98
+measure: pow bits=28 ms=36.78
+measure: pow bits=28 ms=7.83
+measure: pow bits=28 ms=4.46
+measure: pow bits=28 ms=10.38
+measure: pow bits=28 ms=28.29
+measure: pow bits=20 ms=0.79
+measure: pow bits=20 ms=0.13
+measure: pow bits=20 ms=0.08
+measure: batch 2 members 1 in_step 1 leaf 0 start 1797583361.109 head 0.001 waves 2.976 fold_begin 0.002 fold_walk 0.229 fold_finish 0.276 claims 0.034 staged 1797583364.734 tick 1797583364.734 coins drawn weights made-up-blocks bytes 8530268 join 0.000 stage 0.001 end 0.041 file_write 0.003 file_sync 0.006 file_make 0.001 file_lock 0.000 fold_next 0.064 loader_read 0.023 loader_rebuild 0.197 loader_waited 0.000 cause 0
+measure: pow bits=20 ms=0.17
+measure: pow bits=20 ms=0.24
+measure: pow bits=20 ms=0.20
+measure: pow bits=20 ms=0.24
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.13
+measure: pow bits=20 ms=0.16
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.15
+measure: pow bits=20 ms=0.10
+measure: pow bits=20 ms=0.07
+measure: pow bits=20 ms=0.38
+measure: pass 4 stages (seconds on the stream/on the host) start 0.010/0.010 forward 1.627/1.500 commit 0.000/0.000 tables 0.067/0.002 sums 0.107/0.003 rows 0.028/0.013 closing 0.492/0.491 attention 0.222/0.176 head 0.042/0.030 frame 0.214/0.583 end 0.162/0.162 turns 0.001/0.000 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=71.57
+measure: pow bits=28 ms=9.81
+measure: pow bits=28 ms=3.82
+measure: pow bits=28 ms=8.82
+measure: pow bits=28 ms=4.77
+measure: pow bits=28 ms=37.44
+measure: pow bits=28 ms=22.66
+measure: pow bits=28 ms=49.95
+measure: pow bits=20 ms=0.30
+measure: pow bits=20 ms=0.34
+measure: pow bits=20 ms=0.04
+measure: batch 3 members 1 in_step 1 leaf 0 start 1797583364.780 head 0.001 waves 2.975 fold_begin 0.002 fold_walk 0.230 fold_finish 0.261 claims 0.034 staged 1797583368.465 tick 1797583368.464 coins drawn weights made-up-blocks bytes 8541524 join 0.000 stage 0.001 end 0.044 file_write 0.003 file_sync 0.006 file_make 0.001 file_lock 0.000 fold_next 0.137 loader_read 0.023 loader_rebuild 0.196 loader_waited 0.000 cause 0
+[M3_1B_T256] SINGLE-SHOT | wall=6.618s | VRAM=11726 MiB | verify=5.093s (YES) | proof=10396132 B
+measure: ready 1797583391.068 process_start 1797583388.455 batch 1 in_step 1
+measure: pow bits=20 ms=0.29
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.03
+measure: pow bits=20 ms=0.21
+measure: pow bits=20 ms=0.21
+measure: pow bits=20 ms=0.13
+measure: pow bits=20 ms=0.32
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.04
+measure: pow bits=20 ms=0.30
+measure: pow bits=20 ms=0.12
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.23
+measure: pow bits=20 ms=0.13
+measure: pass 1 stages (seconds on the stream/on the host) start 0.009/0.009 forward 0.051/0.045 commit 0.000/0.000 tables 0.108/0.044 sums 0.015/0.008 rows 0.033/0.013 closing 1.009/1.008 attention 0.351/0.308 head 0.048/0.047 frame 0.262/0.404 end 0.161/0.161 turns 0.001/0.001 marks 97; of these the stream stood still for weights 0.000
+measure: pow bits=28 ms=54.09
+measure: pow bits=28 ms=23.42
+measure: pow bits=28 ms=15.06
+measure: pow bits=28 ms=9.36
+measure: pow bits=28 ms=4.70
+measure: pow bits=28 ms=18.47
+measure: pow bits=28 ms=40.61
+measure: pow bits=28 ms=17.16
+measure: pow bits=20 ms=0.08
+measure: pow bits=20 ms=0.06
+measure: pow bits=20 ms=0.25
+measure: batch 0 members 1 in_step 1 leaf 0 start 1797583391.068 head 0.001 waves 2.052 fold_begin 0.002 fold_walk 0.255 fold_finish 0.284 claims 0.034 staged 1797583393.869 tick 1797583393.868 coins drawn weights made-up-blocks bytes 10396132 join 0.000 stage 0.001 end 0.042 file_write 0.004 file_sync 0.000 file_make 0.001 file_lock 0.000 fold_next 0.128 loader_read 0.023 loader_rebuild 0.202 loader_waited 0.000 cause 0
+[M3_1B_T512] SINGLE-SHOT cp_prove FAILED rc=1 (3.91s, VRAM=7556 MiB)
