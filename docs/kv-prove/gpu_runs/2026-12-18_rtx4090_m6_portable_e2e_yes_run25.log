@@ -1,0 +1,25 @@
+=== Run #25 (M6-Portable sm_89 BREAKTHROUGH): Full End-to-End cp_commit -> cp_prove -> cp_verify -> YES on RTX 4090 ===
+Date: 2026-12-18T07:35:01Z (08:35 CET)
+Branch: m6-portable-sm89 @ 10233aed (PR #37, ./build_sm89.sh -DFP_COMPACT_SMEM_96K)
+GPU: NVIDIA GeForce RTX 4090 (sm_89, 128 SMs, 24 GB VRAM, CUDA 13.2 V13.2.86)
+Target: prover/examples/target_small_f2_roomy (8-layer, d=512, f=1024, T=64 exact-match transformer)
+
+1. verifier/build.sh: THE VERIFIER IS BUILT
+2. ./build_sm89.sh cp_commit & cp_prove:
+   - Compiled by /usr/local/cuda/bin/nvcc, release 13.2, V13.2.86
+   - compiler_sample: 324 values are the same on the GPU and on the CPU (PASS)
+3. cp_commit:
+   - commitment ID: efeeee915115ba37fe6acf96b3e7217d48b4c3d3d96b4c0611831f2911fbd42f
+4. cp_prove:
+   - start-up set-up done: 1797579298.123
+   - batch 0 leaf 0 n 1 tick: 1797579299.047 (END-TO-END PROVE TIME = 0.924 s!)
+   - loader_read 0.006 s, loader_rebuild 0.062 s, loader_waited 0.000 s
+   - Peak GPU memory: 5.114 GB / 25.253 GB
+   - Proof size: 4,147,348 bytes (4.15 MB)
+5. cp_verify (client public-files-only verification):
+   - the answer: token 284; key 1094936, entry 536608, proof 4147348 bytes
+   - covered: r=15 e=64 T=64 C=256 theta=256 cap=0 policy=exact-match above-clip=0
+   - accounting: 126.21 bits, proof of work counted (without it: 96.23 bits)
+   - status 0
+   - proof of work: up to 32 bits counted in 38 rounds; with it the least round has 128.00 bits, without it 96.23 bits
+   - YES
