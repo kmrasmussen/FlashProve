@@ -1,0 +1,97 @@
+\documentclass[10pt,twocolumn]{article}
+
+% Page geometry (clean USENIX/CCS-like two-column conference layout)
+\usepackage[margin=0.75in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+
+% Mathematics & Theorems
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+
+% Tables, lists, graphics, colors
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage[dvipsnames]{xcolor}
+
+% Algorithms
+\usepackage[ruled,vlined,linesnumbered]{algorithm2e}
+
+% Hyperlinks & clever references
+\usepackage[
+  colorlinks=true,
+  linkcolor=NavyBlue,
+  citecolor=ForestGreen,
+  urlcolor=NavyBlue
+]{hyperref}
+
+% Compact section spacing for crisp conference appearance
+\usepackage{titlesec}
+\titlespacing*{\section}{0pt}{1.1ex plus 0.3ex minus 0.2ex}{0.5ex plus 0.1ex}
+\titlespacing*{\subsection}{0pt}{0.9ex plus 0.2ex minus 0.1ex}{0.35ex plus 0.1ex}
+\titlespacing*{\paragraph}{0pt}{0.5ex plus 0.1ex}{0.6em}
+
+% Theorem environments
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+% Notation macros
+\newcommand{\Fp}{\mathbb{F}_{p}}
+\newcommand{\Ext}{\mathbb{E}}
+\newcommand{\pGold}{p_{\mathrm{Gold}}}
+\newcommand{\CM}{C_M}
+\newcommand{\CKV}{C_{\mathrm{KV}}}
+\newcommand{\Ctrace}{C_{\mathrm{trace}}}
+\newcommand{\MLE}[1]{\widetilde{#1}}
+\newcommand{\RomOComp}{\ensuremath{\mathsf{Rom.OComp}}}
+\newcommand{\SpanPolicy}{\ensuremath{\mathsf{SpanPolicy}}}
+\newcommand{\InputReceipt}{\ensuremath{\mathsf{InputReceipt}}}
+\newcommand{\ProviderManifest}{\ensuremath{\mathsf{ProviderManifest}}}
+\newcommand{\KVProve}{\textsc{KV-Prove}}
+\newcommand{\FlashProve}{\textsc{FlashProve}}
+
+% Cleanly marked pending-measurement placeholder macro
+\newcommand{\todo}[1]{%
+  \textcolor{BrickRed}{\textbf{[PENDING SILICON: #1]}}%
+}
+
+\title{\textbf{Incremental Multi-Turn Verifiable LLM Inference:\\
+Live Cryptographic Gating for Agentic Workloads}}
+
+\author{
+  Kasper Rasmussen \\
+  \texttt{kv-prove} / \FlashProve{} Project
+}
+
+\date{}
+
+\begin{document}
+\maketitle
+
+\input{sections/abstract}
+
+\input{sections/introduction}
+\input{sections/background}
+\input{sections/method}
+\input{sections/security}
+\input{sections/evaluation}
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\clearpage
+\appendix
+\input{sections/appendix}
+
+\end{document}

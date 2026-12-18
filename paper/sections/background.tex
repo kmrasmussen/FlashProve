@@ -1,0 +1,34 @@
+\section{Background}
+\label{sec:background}
+
+\paragraph{Exact Integer Transformer Specification.}
+Let $M = (s, \mathrm{tables}, W)$ denote an instance of \FlashProve{}'s exact integer Transformer (\texttt{IntegerTransformer.Model})~\cite{flashprove2026}.
+The architecture parameters $s$ specify layer count $L$, model width $d$, query width $d_q = H_q d_{\mathrm{head}}$, key--value width $d_{\mathrm{kv}} = H_{\mathrm{kv}} d_{\mathrm{head}}$, FFN hidden width $d_{\mathrm{ff}}$, expert count $E_{\mathrm{MoE}}$ ($E_{\mathrm{MoE}} = 0$ for dense GQA; $E_{\mathrm{MoE}} > 0$ for Mixture-of-Experts), vocabulary size $V$, and whether rotary positional embeddings (RoPE) are enabled.
+Every linear projection, \texttt{RMSNorm}, RoPE rotation, attention softmax, and gated FFN/MoE operation is defined over exact bounded integers using fixed lookup tables ($\mathrm{tables}$) and clamped intermediate bounds (\texttt{allConditionsHold}).
+
+\paragraph{Fields, Commitments, and ZK-RS Encoding.}
+\FlashProve{} operates over the 64-bit Goldilocks prime field $\Fp$ with $\pGold = 2^{64} - 2^{32} + 1$ and its cubic extension $\Ext = \Fp[X]/(X^3 - 2)$ ($|\Ext| = \pGold^3 \approx 2^{192}$).
+Matrices (weights $W$ or execution traces) are committed using a hash-based polynomial commitment scheme (PCS) in the Random Oracle Model instantiated with BLAKE2b-256 (\texttt{OnBytes} canonical byte serialization):
+\begin{enumerate}[leftmargin=*,nosep]
+  \item Each matrix row of $k$ field elements is augmented with $r$ uniform random \emph{mask symbols} along the column axis to achieve zero-knowledge against up to $b \le r$ column openings.
+  \item Each masked row is encoded with a rate-$\rho = \frac{1}{4}$ ($\rho^{-1} = 4$) Reed--Solomon (RS) code, providing Johnson-radius proximity amplification~\cite{ben2020proximity}.
+  \item Encoded columns are hashed into salted $\Fp$-native 8-byte leaves of a BLAKE2b Merkle tree.
+  \item Opening a multilinear evaluation combines rows with a verifier challenge $\alpha \in \Ext$ plus a fresh random \emph{mask row} ($\mathrm{combinedRow} = \mathrm{maskRow} + \sum_i \alpha^i \cdot \mathrm{row}_i$) and checks $q$ random columns against the Merkle root.
+\end{enumerate}
+By the MDS property of Reed--Solomon codes, any subset of $b \le r$ opened columns is distributed uniformly over $\Fp^{S \times R}$ independently of secret weights or activations, provided total queries across openings never exceed the blinding budget $r$.
+
+\paragraph{Masked Multilinear Sumcheck and LogUp.}
+Matrix multiplications and inner products over the Boolean hypercube $\{0,1\}^v$ are reduced via the multilinear sumcheck protocol~\cite{lund1992algebraic}.
+To preserve zero-knowledge, the prover blinds each round polynomial with a committed random mask polynomial (\texttt{SC.Prover.masked\_sc\_on}), leaking zero information beyond the claimed sum.
+Non-linear integer operations (range bounds, integer square roots, \texttt{SiLU}/exponential tables, and clamping) are proved via LogUp~\cite{habock2022logup}, which reduces multiset inclusion $\{a_i\} \subseteq T$ to a rational-function identity
+\begin{equation}
+\label{eq:logup}
+  \sum_{i} \frac{1}{\beta + a_i} \;=\; \sum_{j \in T} \frac{m_j}{\beta + T_j}
+\end{equation}
+evaluated at a random challenge $\beta \in \Ext$, where $m_j$ is the multiplicity of table entry $T_j$.
+
+\paragraph{Three Security Pillars and Refusal Discipline.}
+\FlashProve{} guarantees three formal properties in the ROM:
+(1)~\emph{Completeness}: every valid execution satisfying \texttt{allConditionsHold} and the acceptance policy produces an accepting proof;
+(2)~\emph{Soundness/Binding}: any cheating prover that deviates from $M$ on an accepted transcript succeeds with probability bounded by explicit Schwartz--Zippel, RS proximity (\texttt{Cb.BCHKS46RowsAt}), and Merkle collision bounds; and
+(3)~\emph{Zero-Knowledge}: under \texttt{exact} output matching, proofs hide weights and intermediate activations (up to \FlashProve{}'s 11 declared visible items, such as architecture dimensions and public outputs), and whenever any check or query-budget bound fails, the prover returns an \emph{empty 0-byte refusal} (\texttt{refusedEmpty}) so no partial proof leaks secret state.

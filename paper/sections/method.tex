@@ -1,0 +1,114 @@
+\section{Method: Incremental \KVProve{}}
+\label{sec:method}
+
+We now present the architecture of \KVProve{}, progressing from multi-turn state isolation and policy semantics to our four core cryptographic/systems optimizations, post-quantum agentic binding, and Ada Lovelace (\texttt{sm\_89}) GPU portability.
+
+\subsection{Minimal Cross-Turn State, Equivalence \& Policies}
+\label{sec:method-state}
+
+A multi-turn session consists of turns $\tau^{(1)}, \dots, \tau^{(N)}$, where each turn $\tau^{(t)} = (U^{(t)}, Y^{(t)})$ partitions its $c$-token chunk into unchecked external input tokens $U^{(t)}$ ($|U^{(t)}| \ge 1$, user prompts or tool outputs) and model-generated output tokens $Y^{(t)}$.
+
+\paragraph{Minimal Cross-Turn State.}
+Auditing \texttt{IntegerTransformer.model} establishes that:
+(i)~\texttt{projections} depends strictly on the current chunk's normed activations and absolute RoPE positions $\mathrm{pastLen} + u$;
+(ii)~\texttt{attendHead} reads past positions $j < \mathrm{pastLen}$ exclusively through clamped 12-bit $(K, V)$ tensors of width $d_{\mathrm{kv}} = H_{\mathrm{kv}} d_{\mathrm{head}}$; no wide projections, \texttt{RMSNorm}, \texttt{FFN}, or \texttt{MoE} intermediates cross turn boundaries; and
+(iii)~\texttt{allConditionsHold} is a conjunction over positions, so carrying a single latching Boolean \texttt{pastOk} suffices inductively under a live verifier that rejects any failing turn.
+
+We prove bit-for-bit equivalence (\texttt{runTurns\_eq\_model}, \texttt{sessionMatchesExact\_eq\_full}) between incremental chunk execution with \texttt{KVCache} and full-prefix execution from token $0$ for both dense GQA ($E_{\mathrm{MoE}} = 0$) and MoE ($E_{\mathrm{MoE}} > 0$), with or without RoPE.
+
+\paragraph{Span-Adaptive Acceptance Policies.}
+To decouple \emph{what constitutes an acceptable output} from cryptographic binding, each turn's output $Y^{(t)}$ is partitioned into contiguous $\SpanPolicy$ spans:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \texttt{.exact}: greedy argmax match ($\mathrm{cap} = 0$), identical to \FlashProve{}'s exact mode.
+  \item \texttt{.clippedGap}$(C, \theta, \mathrm{cap})$: \FlashProve{}'s clipped-gap tolerance ($\mathrm{cap} > 0$), accommodating small logit discrepancies between BF16 serving and exact integer execution.
+\end{itemize}
+A \emph{span-adaptive policy} assigns \texttt{.clippedGap} to low-risk prose and \texttt{.exact} ($\mathrm{cap} = 0$) to high-stakes action delimiters (e.g., \texttt{\textless{}tool\_call\textgreater{}} arguments).
+External inputs $U^{(t)}$ optionally carry an $\InputReceipt$ authenticating \texttt{(turn\_id, args\_hash, result\_bytes)} outside the IOP.
+
+\subsection{Prefix-Reusing KV Commitments \& LSM Re-Blinding}
+\label{sec:method-lsm}
+
+At turn $t$, the live verifier stores only a compact \texttt{SessionState}: the offline weight commitment $\CM$, the 32-byte Fiat--Shamir transcript seal $\sigma^{(t-1)}$, active compacted KV Merkle roots, and remaining query budgets.
+The prover evaluates linear layers, \texttt{RMSNorm}, RoPE, and \texttt{FFN}/\texttt{MoE} strictly on the $c$ new tokens, keeps encoded past KV blocks warm in memory (zero re-encoding of past blocks), proves cross-turn attention $Q^{(t)} K_{\le t-1}^\top$ and $E^{(t)} V_{\le t-1}$ against the active past KV roots, commits the new block $\CKV^{(t)}$, and advances $\sigma^{(t)}$.
+
+\paragraph{Binary LSM Compaction.}
+Appending one KV commitment per turn yields $\Theta(t)$ active roots at turn $t$ and $\Theta(N^2)$ total openings across $N$ turns.
+Instead, we organize past KV commitments as a Bentley--Saxe~\cite{bentley1980decomposable} / LSM-tree~\cite{oneil1996lsm} binary hierarchy: at turn $t$, the number of active blocks is $\mathrm{popcount}(t-1) \le \lfloor \log_2 t \rfloor + 1$, reducing total openings across $N$ turns from $\Theta(N^2)$ to $O(N \log N)$ while avoiding the $\Theta(N^2)$ re-encoding trap of eager single-tree merging.
+
+\paragraph{Explicit LSM Re-Blinding for Unbounded Horizons ($N \to \infty$).}
+A subtle zero-knowledge pitfall arises in static multi-turn KV commitments: a block committed at turn $1$ may be opened $q$ times on every subsequent turn $2, \dots, N$, requiring $r_{\mathrm{KV}} \ge (N - 1) q$ static mask symbols per row---a $\Theta(N^2 q / k)$ blowup that forces a hard Turn-1 horizon cap $N_{\max}$.
+\KVProve{} eliminates this cap via \emph{explicit LSM re-blinding}:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item Every level-$\ell$ LSM block carries $r_\ell = 2^\ell \cdot q$ fresh uniform RS mask symbols, which is strictly sufficient for its maximum lifetime of $2^\ell$ turns before it is merged and retired.
+  \item When two level-$\ell$ blocks $(B_L, B_R)$ merge into a level-$(\ell+1)$ block $B_M$, the prover generates fresh uniform masks $r_{\ell+1} = 2^{\ell+1} q$ for $B_M$ and proves a blinded linear concatenation check:
+  \begin{equation}
+  \label{eq:reblind}
+    \hat{p}_M + (\mu_L + \alpha \mu_R) \;=\; \mu_M + (\hat{p}_L + \alpha \hat{p}_R),
+  \end{equation}
+  where $\hat{p}_X = p_X + \mu_X$ is the masked evaluation of block $X$ at verifier challenge $\alpha \in \Ext$.
+\end{enumerate}
+Algebraically, \eqref{eq:reblind} is equivalent to $p_M = p_L + \alpha p_R$ while leaking zero unblinded payload symbols.
+Across any unbounded horizon $N \to \infty$, the total mask-to-data ratio remains strictly $O(1)$ ($0.2\%$ in production configurations vs.\ $99.8\%$ static blowup at $N=512$).
+
+\subsection{Virtualized Residuals \& \texorpdfstring{$(K,V)$}{(K,V)} Trace Deduplication}
+\label{sec:method-virt}
+
+In a baseline per-turn trace commitment $\Ctrace^{(t)}$, every Transformer layer commits both its residual-stream outputs (\texttt{ffnNormIn}, \texttt{layerOut}) and its newly computed $(K^{(t)}, V^{(t)})$ slices---even though $(K^{(t)}, V^{(t)})$ is already committed in $\CKV^{(t)}$.
+We eliminate both redundancies:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Virtualized residual additions.} Because multilinear extension (MLE) evaluation is linear over $\Ext$, pointwise residual addition $\mathrm{layerOut}(x) = \mathrm{attnIn}(x) + \mathrm{attnOut}(x) + \mathrm{ffnOut}(x)$ on $\{0,1\}^v$ implies
+  \begin{equation}
+  \label{eq:virt-res}
+    \MLE{\mathrm{layerOut}}(r) = \MLE{\mathrm{attnIn}}(r) + \MLE{\mathrm{attnOut}}(r) + \MLE{\mathrm{ffnOut}}(r)
+  \end{equation}
+  at any verifier point $r \in \Ext^v$. The prover omits \texttt{ffnNormIn} and \texttt{layerOut} from $\Ctrace^{(t)}$ and checks \eqref{eq:virt-res} directly via Schwartz--Zippel (error $\le v / |\Ext|$).
+  \item \textbf{Cross-commitment $(K,V)$ deduplication.} The prover omits \texttt{kSlice} and \texttt{vSlice} from $\Ctrace^{(t)}$ and binds Turn-$t$ attention $(K,V)$ evaluations directly to $\CKV^{(t)}$ via a cross-commitment RS opening, blocking substitution between $\Ctrace^{(t)}$ and $\CKV^{(t)}$.
+\end{enumerate}
+Dropping four redundant slices per layer reduces committed trace rows strictly on all architectures while preserving the exact same query set $Q$ and column-uniformity hiding.
+
+\subsection{Cross-Layer Batched Sumchecks \& KV PCS Openings}
+\label{sec:method-batch}
+
+Proving $L$ layers sequentially requires $O(L \log d)$ sumcheck rounds and $L$ independent KV PCS openings per turn---creating thousands of NVLink all-reduce barriers on multi-GPU clusters ($L = 32$--$80$).
+We collapse both dimensions across all $L$ layers:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Cross-layer batched masked sumchecks.} Using a single verifier RLC challenge $\gamma \in \Ext$, all $L$ layers' sumcheck claims $\sum_{\ell=0}^{L-1} \gamma^\ell v_\ell$ are folded into a single batched masked sumcheck per turn ($O(\log d)$ rounds instead of $O(L \log d)$) and a single batched $\Ctrace^{(t)}$ opening at one query set $Q$, cutting multi-GPU synchronization barriers by $32\times$--$80\times$ (e.g., $9{,}600 \to 200$ on 400B).
+  \item \textbf{Cross-layer batched KV PCS openings.} All $2L$ new-$(K,V)$ evaluations and all $L \cdot B$ past-KV block evaluations (across $B \le \lfloor \log_2 t \rfloor + 1$ active LSM blocks) are folded into a \emph{single} cross-layer batched KV opening per turn via RLC challenge $\gamma_{\mathrm{KV}} \in \Ext$ with a single one-time-padded mask row. This cuts KV opening proof bytes by $28.65\times$--$66.25\times$ and reduces KV-open NVLink barriers from $L \cdot N$ ($320$--$800$) to $N$ ($10$).
+\end{itemize}
+
+\subsection{Native Single-Limb \texorpdfstring{$\Fp$}{Fp} Packing \& Pooled LogUp}
+\label{sec:method-logup}
+
+Standard 16-bit limb decomposition splits signed activations across multiple trace columns and runs $6L$ per-layer LogUp tables.
+We exploit two structural properties of the Goldilocks field $\pGold = 2^{64} - 2^{32} + 1$:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Native single-limb $\Fp$ packing.} Every INT8, INT16, and INT32 activation or weight satisfies $|x| < \pGold / 2$. We prove exact injectivity of the signed embedding $\mathrm{intToF}: (-\pGold/2, \pGold/2) \hookrightarrow \Fp$ (\texttt{intToF\_injective\_on\_halfRange}, \texttt{singleLimb\_noWraparound\_i32}), eliminating per-layer high-limb (\texttt{limbsHi}) trace rows with zero wraparound risk.
+  \item \textbf{Global 4-table pooled LogUp.} Rather than committing $6L$ separate per-layer lookup tables and multiplicity vectors, we pool all lookups across all $L$ layers into \textbf{4 canonical global tables} (\texttt{R16}, \texttt{FC}, \texttt{FL}, \texttt{EX}; $196{,}864$ static entries total). A single pole-cancellation check per global table binds every layer's lookups simultaneously.
+\end{enumerate}
+Combined with virtualized residuals, this cuts committed per-token trace elements by $47.9\%$--$48.6\%$ across 8B, 70B, and 400B models (\texttt{239,616} $\to$ \texttt{124,928} on 8B; \texttt{473,088} $\to$ \texttt{245,760} on 70B; \texttt{319,488} $\to$ \texttt{164,352} on 400B).
+
+\subsection{Post-Quantum Hash-Based Agentic Session Binding}
+\label{sec:method-pq}
+
+Because \FlashProve{} and \KVProve{} rely solely on hash-based post-quantum assumptions (BLAKE2b + RS + Sumcheck), introducing elliptic-curve signatures for provider identity or tool receipts would break the post-quantum security posture.
+We implement a zero-dependency post-quantum signature layer (\texttt{pq\_hash\_sig}: XMSS-style Merkle-WOTS+~\cite{rfc8391} over BLAKE2b-256 with $n=32$ B, $w=16$, 67 Winternitz chains, randomized per-message hashing, and a drop-in NIST FIPS~205 SLH-DSA~\cite{nist2024fips205} interface) that binds the entire agentic loop:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Outset \ProviderManifest{} handshake.} Before Turn~0, the client verifies a \texttt{pq\_hash\_sig}-signed manifest binding the provider's public key to the offline weight commitment $\CM$.
+  \item \textbf{BPE-boundary-safe span tagging.} A deterministic tokenizer tags \texttt{\textless{}tool\_call\textgreater{}} spans as \texttt{.exact} ($\mathrm{cap}=0$) even when BPE merges straddle delimiter boundaries, preventing delimiter-smuggling attacks.
+  \item \textbf{Pre-action cryptographic gate.} Turn $t$ is proved and verified \emph{before} any sandboxed tool executes. On refusal (\texttt{refusedEmpty}, 0 bytes), tool execution is physically blocked (\texttt{execution\_count == 0}) and \texttt{SessionState} remains unchanged.
+  \item \textbf{Signed \InputReceipt{} \& offline third-party audit.} Executed tools emit \texttt{pq\_hash\_sig}-signed receipts binding \texttt{(turn\_id, args\_hash, result\_bytes)} to the previous turn's verified output; the entire session is exported as a self-contained \texttt{session\_bundle.json} verifiable offline using only public keys.
+\end{enumerate}
+
+\subsection{Portable Ada Lovelace (\texttt{sm\_89}) Compilation}
+\label{sec:method-sm89}
+
+\FlashProve{}'s production CUDA prover (\texttt{cp\_prove}) targets Hopper (\texttt{sm\_90a}, H100), which provides $227\text{ KiB}$ of dynamic shared memory (SMEM) per thread block and $80\text{ GiB}$ VRAM.
+Commodity Ada Lovelace GPUs (\texttt{sm\_89}, L4 / RTX~4090) cap dynamic SMEM at $99\text{ KiB}$ ($101{,}376\text{ B}$), threads/SM at $1{,}536$, and VRAM at $24\text{ GiB}$, and return \texttt{CUBLAS\_STATUS\_NOT\_SUPPORTED} for certain int8 TN \texttt{cublasLtMatmul} edge shapes.
+
+We engineer a compile-time portability profile \texttt{-DFP\_COMPACT\_SMEM\_96K} that leaves the default Hopper (\texttt{sm\_90a}) binary completely untouched while strictly bounding all 13 \texttt{cudaFuncAttributeMaxDynamicSharedMemorySize} opt-in sites in \texttt{prover/} to $\le 96\text{ KiB}$ ($98{,}304\text{ B}$, leaving $\ge 3\text{ KiB}$ headroom below Ada's hardware ceiling):
+(i)~replacing 64--128~KiB SMEM table staging (\texttt{tab8}, \texttt{ctab}, \texttt{J.L}/\texttt{J.R}/\texttt{J.eqlo}) with read-only cache loads (\texttt{\_\_ldg});
+(ii)~switching double-buffered tiles (\texttt{k\_stored}, \texttt{k\_second\_range}) to single-buffered synchronous tile loops ($214 \to 54\text{ KiB}$ and $162 \to 81\text{ KiB}$);
+(iii)~splitting 16-bit key histograms from $2 \times 32{,}768$ bins ($128\text{ KiB}$) to $4 \times 16{,}384$ bins ($64\text{ KiB}$);
+(iv)~reducing tiled-multiply pipeline stages from 3 to 2 ($108 \to 72\text{ KiB}$); and
+(v)~adding an exact-integer int8 GEMM fallback kernel and 24~GiB workspace cap.
+Because every field operation in $\Ext$ and every int8 inner product is exact integer arithmetic and every scheduling change preserves reduction order, \texttt{sm\_89} produces \emph{bit-for-bit identical} proof bytes, Merkle roots, and \texttt{cp\_verify} verdicts as \texttt{sm\_90a} (full 13-site audit in Appendix~\ref{app:sm89}).

@@ -1,0 +1,17 @@
+\begin{abstract}
+Verifiable large language model (LLM) inference protocols such as \FlashProve{} prove that a single static prefill window of an exact integer Transformer was executed faithfully in the Random Oracle Model (ROM), while hiding model weights and intermediate activations.
+Autonomous coding and tool-calling agents, however, operate sequentially over $N$ interactive turns: external tool outputs arrive only after prior model actions commit, and irreversible side effects must be cryptographically gated \emph{before} execution.
+Post-hoc one-shot verification cannot gate live actions, whereas naively re-proving from token $0$ on every turn incurs $\Theta(N^2 c)$ full-layer activation work and $\Theta(N^3 c^2)$ causal attention work for $N$ turns of $c$ tokens each.
+
+We present \KVProve{}, an incremental multi-turn verifiable inference protocol built on \FlashProve{} that proves each turn live against blinded, append-only key--value (KV) cache commitments without recursive SNARKs/IVC or trusted execution environments.
+\KVProve{} reduces full-layer activation work to $\Theta(N c)$ and causal attention work to $\Theta(N^2 c^2)$—matching non-ZK and one-shot lower bounds—while introducing:
+(i)~binary LSM-tree KV-block compaction with explicit re-blinding for unbounded horizons ($N \to \infty$) at constant $O(1)$ mask-to-data ratio;
+(ii)~virtualized residual additions and $(K,V)$ trace deduplication;
+(iii)~cross-layer batched masked sumchecks and cross-layer batched KV polynomial commitment openings;
+(iv)~native single-limb Goldilocks ($\Fp$) trace packing with global 4-table pooled LogUp;
+(v)~post-quantum hash-based agentic session binding (Merkle-WOTS+ over BLAKE2b-256) enforcing pre-action tool gating; and
+(vi)~a portable Ada Lovelace (\texttt{sm\_89}) dynamic-shared-memory compilation profile ($\le 96\text{ KiB}$) preserving bit-for-bit proof invariance with Hopper (\texttt{sm\_90a}).
+
+We formalize \KVProve{} in Lean~4 with \textbf{544 machine-checked security and byte-level $\RomOComp$ theorems} alongside \textbf{600 protocol, completeness, cost, and asymptotic theorems} (zero \texttt{sorry}, strictly standard axioms), surfacing and fixing a real mod-$\pGold$ logit-wraparound forgery bug during formalization.
+We further verify \textbf{52/52} bit-for-bit CUDA$\leftrightarrow$Lean~4 differential checks on real NVIDIA L4 silicon and report initial real-silicon RTX~4090 \texttt{cp\_prove}/\texttt{cp\_verify} benchmarks ($0.924\text{ s}$, $4.15\text{ MB}$ proof, $5.11\text{ GB}$ VRAM) alongside calibrated H100 Roofline projections reaching \textbf{0.88\,s} ($7.66\times$ over naive re-proving, $1.03\times$ of matched one-shot) on Llama-4 Maverick 400B ($8\times\text{H100}$, $B=24$).
+\end{abstract}

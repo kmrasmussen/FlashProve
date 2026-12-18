@@ -1,0 +1,34 @@
+\section{Introduction}
+\label{sec:intro}
+
+Remote inference APIs increasingly execute autonomous software-engineering, web-browsing, and tool-calling agents that issue irreversible external actions---modifying databases, executing shell commands, or transferring funds.
+Without cryptographic assurance, a client cannot tell whether an API provider ran the claimed frontier model or silently substituted a cheaper, unaligned, or tampered model on a critical turn.
+Recent hash-based interactive oracle proof (IOP) systems such as \FlashProve{}~\cite{flashprove2026} make verifiable execution of exact integer Transformers practical in the Random Oracle Model (ROM), providing machine-checked soundness, completeness, and zero-knowledge (hiding both model weights and intermediate activations) without elliptic curves or trusted execution environments (TEEs).
+
+However, \FlashProve{} and prior verifiable-inference protocols~\cite{sun2024zkllm} verify a \emph{single static prefill window} $[r, e)$.
+Multi-turn agentic workloads violate this static model in two fundamental ways:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Online causality and live pre-action gating.} At turn $t \in \{1,\dots,N\}$, external input tokens $U^{(t)}$ (user prompts or tool outputs) arrive \emph{only after} the model commits to its prior action $Y^{(t-1)}$. Post-hoc one-shot verification at the end of a session cannot prevent a forged tool call from executing before verification completes.
+  \item \textbf{Quadratic/cubic blowup under naive re-proving.} Re-running a static prover from token $0$ on every turn $t = 1,\dots,N$ with chunk length $c$ re-proves prefixes of length $c, 2c, \dots, Nc$, incurring $\Theta(N^2 c)$ full-layer activation work (\texttt{RMSNorm}, \texttt{Q/K/V/O}, \texttt{FFN}/\texttt{MoE}) and $\Theta(N^3 c^2)$ causal attention pair operations.
+\end{enumerate}
+
+\paragraph{Key Insight.}
+In autoregressive decoding, the cross-turn data dependency of an exact integer Transformer is remarkably narrow.
+Auditing \FlashProve{}'s formal model (\texttt{IntegerModel.Model}) shows that projections depend only on the current token and its absolute RoPE offset, while causal attention at position $i$ reads past positions $j < i$ \emph{exclusively} through clamped 12-bit key--value vectors $(K, V)$ of width $d_{\mathrm{kv}} = H_{\mathrm{kv}} \cdot d_{\mathrm{head}}$.
+Under Grouped-Query Attention (GQA)~\cite{ainslie2023gqa}, $(K,V)$ accounts for only $1.2\%$--$2.4\%$ of the per-token layer trace (uniform across dense GQA and Mixture-of-Experts layers).
+By persisting blinded, append-only commitments to past $(K, V)$ blocks across turns and proving each new $c$-token chunk against those commitments, we eliminate cross-turn re-computation while preserving all three \FlashProve{} security pillars (soundness/binding, completeness, and zero-knowledge) and requiring zero recursive SNARKs/IVC.
+
+\paragraph{Contributions.}
+We design, implement, and formally verify \KVProve{}, an end-to-end incremental multi-turn verifiable inference protocol on \FlashProve{}. Specifically:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Incremental Multi-Turn Protocol \& Span-Adaptive Policies (\S\ref{sec:method-state}).}
+  We isolate the minimal $(K,V)$ cross-turn state, prove bit-for-bit equivalence between incremental chunk execution and full-prefix execution across dense GQA and MoE architectures, and decouple acceptance semantics ($\SpanPolicy$: exact greedy argmax on high-stakes \texttt{\textless{}tool\_call\textgreater{}} spans vs.\ clipped-gap tolerance on prose) from cryptographic binding.
+  \item \textbf{Asymptotically Optimal \& Unbounded-Horizon Protocol Optimizations (\S\ref{sec:method-lsm}--\S\ref{sec:method-logup}).}
+  We combine: (a) binary LSM-tree KV-block compaction with \emph{explicit re-blinding}, achieving $O(\log t)$ active roots per turn and constant $O(1)$ mask-to-data overhead for unbounded horizons $N \to \infty$; (b) virtualized residual additions and $(K,V)$ cross-commitment trace deduplication; (c) cross-layer batched masked sumchecks and cross-layer batched KV polynomial commitment openings (cutting KV openings from $L$ to $1$ per turn and multi-GPU synchronization barriers by $32\times$--$80\times$); and (d) native single-limb Goldilocks ($\Fp$) trace packing with global 4-table pooled LogUp (reducing committed per-token trace elements by $47.9\%$--$48.6\%$).
+  \item \textbf{Post-Quantum Agentic Session Binding \& Ada Lovelace Portability (\S\ref{sec:method-pq}--\S\ref{sec:method-sm89}).}
+  We build an end-to-end agentic harness with post-quantum hash-based signatures (Merkle-WOTS+ over BLAKE2b-256) binding provider weight roots and tool outputs, enforcing physical pre-action tool blocking on refusal. We also engineer a compile-time compact-SMEM profile (\texttt{-DFP\_COMPACT\_SMEM\_96K}) bounding all 13 dynamic shared-memory sites in \FlashProve{}'s CUDA prover to $\le 96\text{ KiB}$ for native Ada Lovelace (\texttt{sm\_89}) execution with bit-for-bit proof invariance relative to Hopper (\texttt{sm\_90a}).
+  \item \textbf{Machine-Checked Lean~4 Security \& CUDA Differential Verification (\S\ref{sec:security}).}
+  We prove \textbf{544 theorems} in our Mathlib-backed security package (covering all three pillars plus raw-byte $\RomOComp$ verifiers) and \textbf{600 theorems} in our Mathlib-free core (equivalence, completeness, extrinsic prover-to-cost bounds, and asymptotics), all with \textbf{0 \texttt{sorry}} and strictly standard Lean~4 axioms. Formalization surfaced and forced the fix of a real mod-$\pGold$ logit-wraparound forgery vulnerability. We further verify \textbf{52/52} bit-for-bit CUDA$\leftrightarrow$Lean~4 differential checks on real NVIDIA L4 silicon.
+  \item \textbf{Calibrated Analytical Evaluation \& Real Silicon Benchmarks (\S\ref{sec:eval}).}
+  We strictly separate calibrated analytical H100 Roofline projections (reaching \textbf{0.88\,s} on Llama-4 Maverick 400B $8\times\text{H100}, B=24$---a $7.66\times$ speedup over naive re-proving and $1.03\times$ of matched one-shot) from real silicon measurements, reporting verified RTX~4090 \texttt{cp\_prove}/\texttt{cp\_verify} benchmarks ($0.924\text{ s}$, $4.15\text{ MB}$ proof, $5.11\text{ GB}$ VRAM) with explicit placeholders for ongoing multi-scale silicon sweeps.
+\end{itemize}
