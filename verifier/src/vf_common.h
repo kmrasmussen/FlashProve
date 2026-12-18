@@ -41,6 +41,7 @@ using std::vector;
 typedef unsigned __int128 u128;
 #include "base.h"
 #include "field/field.h"
+#include "parallel.h"
 namespace blk {
 class VerifierRounds;
 }
@@ -88,49 +89,45 @@ template <class Fn> static void parFor(u64 n, Fn fn) {
     if (bad1 != ~0ull) refuse(badName1);
     return;
   }
-  std::atomic<u64> next(0);
-  std::mutex mu;
-  u64 bad = ~0ull;
-  string badName;
-  const bool was = refuseThrows;
-  const int nt = (int)std::min<u64>((u64)own, n);
-  auto work = [&]() {
-    refuseThrows = true;
+  struct Ctx {
+    u64 n;
+    Fn *fn;
+    std::atomic<u64> next{0};
+    std::mutex mu;
+    u64 bad = ~0ull;
+    string badName;
+  } ctx{n, &fn, {0}, {}, ~0ull, {}};
+  auto runner = [](void *raw) {
+    Ctx *c = static_cast<Ctx *>(raw);
+    const bool was = refuseThrows;
     const int keep = innerThreads;
+    refuseThrows = true;
     innerThreads = 1;
     for (;;) {
-      const u64 i = next++;
-      if (i >= n) break;
+      const u64 i = c->next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= c->n) break;
       try {
-        fn(i);
+        (*c->fn)(i);
       } catch (Refusal &r) {
-        std::lock_guard<std::mutex> l(mu);
-        if (i < bad) {
-          bad = i;
-          badName = r.name;
+        std::lock_guard<std::mutex> l(c->mu);
+        if (i < c->bad) {
+          c->bad = i;
+          c->badName = r.name;
         }
       } catch (std::exception &) {
-        std::lock_guard<std::mutex> l(mu);
-        if (i < bad) {
-          bad = i;
-          badName = "internal-exception-parFor";
+        std::lock_guard<std::mutex> l(c->mu);
+        if (i < c->bad) {
+          c->bad = i;
+          c->badName = "internal-exception-parFor";
         }
       }
     }
     innerThreads = keep;
+    refuseThrows = was;
   };
-  // If a thread cannot start, the others take all jobs.
-  vector<std::thread> th;
-  th.reserve((size_t)nt);
-  try {
-    for (int t = 1; t < nt; t++) th.emplace_back(work);
-  } catch (std::system_error &) {
-  } catch (std::bad_alloc &) {
-  }
-  work();
-  for (auto &t : th) t.join();
-  refuseThrows = was;
-  if (bad != ~0ull) refuse(badName);
+  const unsigned nt = static_cast<unsigned>(std::min<u64>(static_cast<u64>(own), n));
+  blk::detail::verify_pool().dispatch(nt, runner, &ctx);
+  if (ctx.bad != ~0ull) refuse(ctx.badName);
 }
 #ifndef ENTRIES_PER_PARALLEL_JOB
 #define ENTRIES_PER_PARALLEL_JOB ((u64)16384)

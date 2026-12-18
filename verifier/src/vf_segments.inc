@@ -284,6 +284,7 @@ auto runLinksH = [&](blk::VerifierContext &V, const blk::RequestPublic &x, blk::
   if (!namingDone) refuse("internal-naming-first"); // set once format and commitment are identified
   mb::ChainCheck check(V, mb::ChainShape{x.shape, x.layout});
   innerThreads = nthreads < 1 ? 1 : nthreads;
+  blk::set_verify_threads((unsigned)innerThreads);
   for (size_t l = 0; l < linksH.size(); l++) {
     const LinkH &X = linksH[l];
     const double tFirst = now();

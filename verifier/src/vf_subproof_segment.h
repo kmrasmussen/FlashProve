@@ -308,8 +308,16 @@ static blk::IndexWeights rowWeights(const HFork &F, const HTree &X, const HRow &
     all.resize(2 * all.size());
     for (size_t i = all.size() / 2; i-- > 0;) all[i + all.size() / 2] = all[i] * w.hi[t], all[i] = all[i] * w.lo[t];
   }
-  for (u64 i = 0; i < X.R; i++)
-    if (!(all[i] == toBlkE(r.coef[i]))) refuse(F.G_ + "internal-row-form");
+  if (X.R >= ENTRIES_PER_PARALLEL_JOB) {
+    parFor((X.R + ENTRIES_PER_PARALLEL_JOB - 1) / ENTRIES_PER_PARALLEL_JOB, [&](u64 b) {
+      const u64 lo = b * ENTRIES_PER_PARALLEL_JOB, hi = std::min(X.R, lo + ENTRIES_PER_PARALLEL_JOB);
+      for (u64 i = lo; i < hi; i++)
+        if (!(all[i] == toBlkE(r.coef[i]))) refuse(F.G_ + "internal-row-form");
+    });
+  } else {
+    for (u64 i = 0; i < X.R; i++)
+      if (!(all[i] == toBlkE(r.coef[i]))) refuse(F.G_ + "internal-row-form");
+  }
   return w;
 }
 /* Called after the walk, in which the claims are added up. They have become one equation,
@@ -347,7 +355,14 @@ static void doorH(HFork &F, Tail2 &T, Tr &tr, u64 equationsLaid) {
     for (const HRow &r : X.rows) {
       if (r.coef.size() != X.R || r.L.size() != X.K || r.L0) refuse(F.G_ + "internal-coef-" + X.name); // no tree of a segment has a window of columns
       auto L = std::make_shared<vector<blk::E>>(X.K);
-      for (u64 c = 0; c < X.K; c++) (*L)[c] = toBlkE(r.L[c]);
+      if (X.K >= ENTRIES_PER_PARALLEL_JOB) {
+        parFor((X.K + ENTRIES_PER_PARALLEL_JOB - 1) / ENTRIES_PER_PARALLEL_JOB, [&](u64 b) {
+          const u64 lo = b * ENTRIES_PER_PARALLEL_JOB, hi = std::min(X.K, lo + ENTRIES_PER_PARALLEL_JOB);
+          for (u64 c = lo; c < hi; c++) (*L)[c] = toBlkE(r.L[c]);
+        });
+      } else {
+        for (u64 c = 0; c < X.K; c++) (*L)[c] = toBlkE(r.L[c]);
+      }
       blk::ReqTerm t;
       t.born = (*currentSegment->arrayOf)[ti].first, t.array = (*currentSegment->arrayOf)[ti].second;
       t.on_columns = blk::IndexWeights::written(std::move(L));

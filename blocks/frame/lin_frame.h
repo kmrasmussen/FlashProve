@@ -173,8 +173,9 @@ inline LinSized lin_sized(const Setting &s, const LinLines &L, const TableSize &
     if (x.folded.t == a && x.omega.t == b && x.own.t == c) break;
     if (turn == 32) return why = "positions and random coordinates do not settle", x;
   }
-  for (const auto &[t, serves] : {std::make_pair(&x.folded, folded_serves), std::make_pair(&x.omega, omega_serves), std::make_pair(&x.own, own_serves)})
-    if ((split || t != &x.omega) && !serves) return why = t->group.name + ": no distance under its rule holds the group's rounds at the target", x;
+  const std::pair<TestSizes *, bool> checks[3] = {{&x.folded, folded_serves}, {&x.omega, omega_serves}, {&x.own, own_serves}};
+  for (const auto &item : checks)
+    if ((split || item.first != &x.omega) && !item.second) return why = item.first->group.name + ": no distance under its rule holds the group's rounds at the target", x;
   if (!solve_test(s, shared, L.folded, x.folded, why)) return x;
   if (split && !solve_test(s, shared, L.omega, x.omega, why)) return x;
   if (!solve_test(s, request, L.own, x.own, why)) return x;

@@ -645,6 +645,79 @@ void objectsF(HFork &F, const vector<HFun> &fun) {
         const u64 t0 = tabFirst[un / 2];
         Ex sphi = eZ();
         for (auto &x : Fn.phi) sphi = sphi + x;
+        if (!F.valuesF && nsg > 0) {
+          const u32 uTree = (u32)ix.U[un];
+          const u64 Kw = F.trees[uTree].K;
+          const u64 totalU = M.k * nsg;
+          if (Fn.at < t0 || Fn.at - t0 > rdT.size() || totalU > rdT.size() - (Fn.at - t0))
+            refuse(F.G_ + "internal-f-table-read");
+          for (u64 c = 0; c < M.k; c++)
+            if (isZ(gc[c])) refuse(F.G_ + "internal-f-table-read");
+          char *rdP = rdT.data() + (Fn.at - t0);
+          for (u64 idx = 0; idx < totalU; idx++) {
+            if (rdP[idx]) refuse(F.G_ + "internal-f-table-read");
+            rdP[idx] = 1;
+          }
+          const u64 firstRow = Fn.at / Kw, lastRow = (Fn.at + totalU - 1) / Kw;
+          if ((lastRow >> 32) || lastRow >= F.trees[uTree].rows.size()) refuse(F.G_ + "internal-L-row");
+          for (u64 r = firstRow; r <= lastRow; r++) {
+            const HRow &ur = F.trees[uTree].rows[(size_t)r];
+            if (ur.L0 != 0 || ur.L.size() < Kw) refuse(F.G_ + "internal-L-index");
+          }
+          const Ex byStep = ePow(F.theta, stepF());
+          vector<Ex> kr(nsg);
+          const Ex cBase = eS(sphi * sv, 1ull << LBZ);
+          for (u64 sg = 0; sg < nsg; sg++) {
+            if (F.nClaim >= F.planClaimsF) refuse(F.G_ + "internal-f-draws");
+            const Ex k = F.kap();
+            if (sg == 0) {
+              kr[0] = k * ePow(F.theta, (u64)(F.planClaimsF - (F.nClaim - 1)) + eqFirst[NM] + (u64)nX4Laid * stepF());
+            } else {
+              kr[sg] = kr[sg - 1] * byStep;
+            }
+            F.c0 = F.c0 - kr[sg] * cBase;
+          }
+          const u64 uBlk = ENTRIES_PER_PARALLEL_JOB;
+          parFor((totalU + uBlk - 1) / uBlk, [&](u64 b) {
+            const u64 lo = b * uBlk, hi = std::min(totalU, lo + uBlk);
+            u64 c = lo / nsg, sg = lo % nsg;
+            for (u64 idx = lo; idx < hi; idx++) {
+              const u64 at = Fn.at + idx;
+              Ex &dst = F.trees[uTree].rows[(size_t)(at / Kw)].L[(size_t)(at % Kw)];
+              dst = dst - kr[sg] * gc[c];
+              if (++sg == nsg) {
+                sg = 0;
+                ++c;
+              }
+            }
+          });
+          HRow &zzR = F.trees[ix.ZZ].rows[zzRowReads()];
+          const u64 zLo = zzCol(mu, 0, 0), zHi = zzCol(mu, 1, 0);
+          if (zzR.L0 != 0 || zLo > zzR.L.size() || M.m > zzR.L.size() - zLo || zHi > zzR.L.size() || M.m > zzR.L.size() - zHi)
+            refuse(F.G_ + "internal-L-index");
+          Ex *zzLp0 = zzR.L.data() + zLo;
+          Ex *zzLp1 = zzR.L.data() + zHi;
+          const Ex *phi = Fn.phi.data();
+          const u64 Llen = Fn.L;
+          parFor((M.m + uBlk - 1) / uBlk, [&](u64 b) {
+            const u64 lo = b * uBlk, hi = std::min(M.m, lo + uBlk);
+            u64 sg = lo / Llen, rem = lo % Llen;
+            for (u64 x = lo; x < hi; x++) {
+              const Ex ph = phi[rem];
+              if (!isZ(ph)) {
+                const Ex v = kr[sg] * ph;
+                zzLp0[x] = zzLp0[x] + v;
+                zzLp1[x] = zzLp1[x] + eS(v, 1ull << T2D0);
+              }
+              if (++rem == Llen) {
+                rem = 0;
+                ++sg;
+              }
+            }
+          });
+          nX4Laid += (u32)nsg;
+          continue;
+        }
         for (u64 sg = 0; sg < nsg; sg++) {
           const Ex lead = leadF(F, eqFirst[NM] + (u64)nX4Laid * stepF());
           Aff f = affC(eZ() - lead * eS(sphi * sv, 1ull << LBZ));
@@ -722,19 +795,26 @@ void selfTestF(const HFork &F, const u64 nU[3]) const {
   for (int n = 0; n < 3; n++)
     if (ix.U[n] >= 0) {
       const u64 Kw = F.trees[ix.U[n]].K;
-      for (u64 x = 0; x < nU[n]; x++) need(ix.U[n], (u32)(x / Kw), x % Kw);
+      const u64 len = nU[n];
+      parFor((len + ENTRIES_PER_PARALLEL_JOB - 1) / ENTRIES_PER_PARALLEL_JOB, [&](u64 b) {
+        const u64 lo = b * ENTRIES_PER_PARALLEL_JOB, hi = std::min(len, lo + ENTRIES_PER_PARALLEL_JOB);
+        for (u64 x = lo; x < hi; x++) need(ix.U[n], (u32)(x / Kw), x % Kw);
+      });
     }
   const u32 blocksZZ = (u32)zzBlocks(), readsZZ = zzRowReads(), tiesZZ = zzRowTies(); // each makes a list to count it: once, not at every column
-  for (u64 c = 0; c < mz; c++) {
-    for (u32 b = 0; b < blocksZZ; b++) {
-      need(ix.ZZ, b, c);
-      need(ix.ZZ, blocksZZ + b, mz + c);
+  parFor((mz + ENTRIES_PER_PARALLEL_JOB - 1) / ENTRIES_PER_PARALLEL_JOB, [&](u64 blk) {
+    const u64 lo = blk * ENTRIES_PER_PARALLEL_JOB, hi = std::min(mz, lo + ENTRIES_PER_PARALLEL_JOB);
+    for (u64 c = lo; c < hi; c++) {
+      for (u32 b = 0; b < blocksZZ; b++) {
+        need(ix.ZZ, b, c);
+        need(ix.ZZ, blocksZZ + b, mz + c);
+      }
+      need(ix.ZZ, readsZZ, c);
+      need(ix.ZZ, readsZZ, mz + c);
+      need(ix.ZZ, tiesZZ, c);
+      need(ix.ZZ, tiesZZ, mz + c);
     }
-    need(ix.ZZ, readsZZ, c);
-    need(ix.ZZ, readsZZ, mz + c);
-    need(ix.ZZ, tiesZZ, c);
-    need(ix.ZZ, tiesZZ, mz + c);
-  }
+  });
   for (u64 x = 0; x < bzColumns(); x++) {
     need(ix.BZ, 0, x);
     need(ix.BZ, 1, x);
@@ -953,20 +1033,32 @@ void tileSelfTestF(const HFork &F) const {
     const vector<Ex> &LX = X.rows[0].L;
     if (LX.size() != s.k) badW();
     const Ex mka = eZ() - ka;
-    parFor(s.k, [&](u64 c) {
-      u64 before = 0; // cfFirst[mu], recomputed: the number of the earlier matrices' columns
-      for (size_t nu = 0; nu < mu; nu++) before += mats[nu].k;
-      Ex g = eZ(), gv = eZ();
-      for (u32 u = 0; u < T2TAU; u++) {
-        const signed char x = cfF[(size_t)((before + c) * T2TAU + u)];
-        if (x) {
-          g = x < 0 ? g - xi2[u] : g + xi2[u];
-          gv = x < 0 ? gv - vt2[u] : gv + vt2[u];
+    u64 before = 0; // cfFirst[mu], recomputed: the number of the earlier matrices' columns
+    for (size_t nu = 0; nu < mu; nu++) before += mats[nu].k;
+    if (gamX[mu].size() != s.k || gamV[mu].size() != s.k) refuse(F.G_ + "internal-f-fold-array");
+    parFor((s.k + 63) / 64, [&](u64 blk) {
+      const u64 lo = blk * 64, hi = std::min(s.k, lo + 64);
+      for (u64 c = lo; c < hi; c++) {
+        const signed char *cf = cfF.data() + (size_t)((before + c) * T2TAU);
+        u128 px[CE] = {0}, nx[CE] = {0}, pv[CE] = {0}, nv[CE] = {0};
+        for (u32 u = 0; u < T2TAU; u++) {
+          const signed char x = cf[u];
+          if (!x) continue;
+          const bool neg = x < 0;
+          for (int i = 0; i < CE; i++) {
+            (neg ? nx : px)[i] += eC(xi2[u], i);
+            (neg ? nv : pv)[i] += eC(vt2[u], i);
+          }
         }
+        Ex g = eZ(), gv = eZ();
+        for (int i = 0; i < CE; i++) {
+          eSet(g, i, fsub(fredW(px[i]), fredW(nx[i])));
+          eSet(gv, i, fsub(fredW(pv[i]), fredW(nv[i])));
+        }
+        if (!(gamX[mu][c] == g) || !(gamV[mu][c] == gv))
+          refuse(F.G_ + "internal-f-fold-array"); // foldSums' two sums must equal the recomputed ones
+        if (!(LX[c] == mka * g)) badW();
       }
-      if (gamX[mu].size() != s.k || gamV[mu].size() != s.k || !(gamX[mu][c] == g) || !(gamV[mu][c] == gv))
-        refuse(F.G_ + "internal-f-fold-array"); // foldSums' two sums must equal the recomputed ones
-      if (!(LX[c] == mka * g)) badW();
     });
   }
   if (colsSeen != mz || L5.size() != 2 * mz) badT();
@@ -1005,17 +1097,26 @@ void tileSelfTestF(const HFork &F) const {
           kr[0] = ePow(F.theta, (u64)F.planClaimsF + firstR + q * np2);
           for (u64 sg = 1; sg < nsg; sg++) kr[sg] = kr[sg - 1] * byStep;
           parFor((m + 4095) / 4096, [&](u64 blk) { // one functional's reads share no column
-            for (u64 x = blk * 4096; x < m && x < (blk + 1) * 4096; x++) {
-              const Ex v = kr[x / Fn.L] * Fn.phi[x % Fn.L];
-              Ex &lo = want[at + x], &hi = want[mz + at + x];
-              lo = lo + v, hi = hi + eS(v, 1ull << T2D0);
+            const u64 lo = blk * 4096, hi = std::min(m, lo + 4096);
+            u64 sg = lo / Fn.L, rem = lo % Fn.L;
+            for (u64 x = lo; x < hi; x++) {
+              const Ex v = kr[sg] * Fn.phi[rem];
+              Ex &loW = want[at + x], &hiW = want[mz + at + x];
+              loW = loW + v, hiW = hiW + eS(v, 1ull << T2D0);
+              if (++rem == Fn.L) {
+                rem = 0;
+                ++sg;
+              }
             }
           });
           q += nsg;
         }
     if (q != nX4Laid || before != mz) badQ();
-    for (u64 x = 0; x < 2 * mz; x++)
-      if (!(L4[x] == want[x])) badQ();
+    parFor((2 * mz + ENTRIES_PER_PARALLEL_JOB - 1) / ENTRIES_PER_PARALLEL_JOB, [&](u64 blk) {
+      const u64 lo = blk * ENTRIES_PER_PARALLEL_JOB, hi = std::min(2 * mz, lo + ENTRIES_PER_PARALLEL_JOB);
+      for (u64 x = lo; x < hi; x++)
+        if (!(L4[x] == want[x])) badQ();
+    });
   }
   // BZ's weights: docs/format/11-1-machinery.md, "The weights that the test puts on the arrays"
   // (chi: F.theta).
