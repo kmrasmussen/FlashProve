@@ -1,0 +1,33 @@
+=== RTX 4090 Calibration Suite (Runs #21-#24): Project 2 P2-M5 Multi-GPU Validation ===
+Date: 2026-12-18T07:09:32Z (08:09 CET)
+GPU: NVIDIA GeForce RTX 4090 (sm_89, 128 SMs, 72 MB L2, 24 GB GDDR6X, CUDA 13.2 V13.2.86)
+
+--- Run #21: Real cuBLAS FP16 Llama-8B FFN + Real FlashProve BLAKE2b (128 SMs) ---
+Decode=8  / Prover=120 SMs: B=1  cuBLAS=6.01ms (938.0GB/s) | a=3.743x, e=1.006x | Eff=1.273x
+Decode=8  / Prover=120 SMs: B=16 cuBLAS=6.14ms (918.5GB/s) | a=3.142x, e=0.929x | Eff=1.248x
+Decode=12 / Prover=116 SMs: B=1  a=2.430x, e=0.908x | Eff=1.319x | B=16 a=2.145x, e=0.908x | Eff=1.374x
+Decode=16 / Prover=112 SMs: B=1  a=1.845x, e=0.873x | Eff=1.415x | B=16 a=1.679x, e=0.874x | Eff=1.469x
+Decode=24 / Prover=104 SMs: B=1  a=1.293x, e=0.815x | Eff=1.589x | B=16 a=1.262x, e=0.817x | Eff=1.610x
+Decode=32 / Prover=96  SMs: B=1  a=1.099x, e=0.749x | Eff=1.659x | B=16 a=1.133x, e=0.752x | Eff=1.635x
+
+--- Run #22: Real cuBLAS FP16 + Goldilocks Ext3 Sumcheck (128 SMs) ---
+Decode=12 / Prover=116 SMs: B=1 a=2.436x, e=0.893x | Eff=1.303x | B=16 a=2.132x, e=0.894x | Eff=1.363x
+Decode=16 / Prover=112 SMs: B=1 a=1.837x, e=0.831x | Eff=1.375x | B=16 a=1.662x, e=0.832x | Eff=1.434x
+
+--- Run #23 (P2-M4): Exact-Integer Q8_0 __dp4a GEMV vs k_gemm_naive + GreenCtx BLAKE2b (128 SMs) ---
+Exact-Integer Verification: PASS (mismatches=0/32768)
+ISOLATED (128 SMs): k_q8_gemv_naive = 0.560 ms (239.5 GB/s) | k_q8_gemv_dp4a_fast = 0.142 ms (943.0 GB/s) => Speedup = 3.94x!
+ISOLATED (128 SMs): 120x Q8_0 Fast Decode = 17.1 ms | 24x FlashProve BLAKE2b = 25.6 ms
+ 8/120 SMs: Dec=29.8ms (a=1.747x) | Prv=27.5ms (e=0.932x) | Eff=1.504x
+12/116 SMs: Dec=22.7ms (a=1.330x) | Prv=28.6ms (e=0.895x) | Eff=1.647x
+16/112 SMs: Dec=21.8ms (a=1.279x) | Prv=29.8ms (e=0.861x) | Eff=1.643x
+24/104 SMs: Dec=21.1ms (a=1.235x) | Prv=33.0ms (e=0.777x) | Eff=1.586x
+
+--- Run #24 (P2-M4): Exact-Integer 4-Bit Q4_K __dp4a GEMV vs Scalar + GreenCtx BLAKE2b (128 SMs) ---
+Exact-Integer Verification: PASS (mismatches=0/32768)
+ISOLATED (128 SMs): k_q4_gemv_naive = 0.672 ms (249.7 GB/s) | k_q4_gemv_dp4a_fast = 0.177 ms (946.5 GB/s) => Speedup = 3.79x!
+ISOLATED (128 SMs): 120x Q4_K Fast Decode = 21.3 ms | 24x FlashProve BLAKE2b = 25.7 ms
+ 8/120 SMs: Dec=35.8ms (a=1.683x) | Prv=27.5ms (e=0.934x) | Eff=1.528x
+12/116 SMs: Dec=28.8ms (a=1.355x) | Prv=28.4ms (e=0.903x) | Eff=1.641x
+16/112 SMs: Dec=27.4ms (a=1.288x) | Prv=29.6ms (e=0.866x) | Eff=1.643x
+24/104 SMs: Dec=26.5ms (a=1.247x) | Prv=32.9ms (e=0.780x) | Eff=1.582x
