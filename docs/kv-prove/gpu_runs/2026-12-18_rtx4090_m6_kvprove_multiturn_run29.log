@@ -1,0 +1,18 @@
+# Run #29 — Project 1 Milestone 6: Real CUDA Multi-Turn KV-Prove M4.8 vs Naive vs One-Shot (First-Chain Kernels)
+# Date: 2026-12-18
+# GPU: NVIDIA GeForce RTX 4090 (sm_89, 128 SMs, 24.5 GB GDDR6X, ~945 GB/s, CUDA 13.2)
+# Source: prover/tests/kv_prove_cuda_m6_e2e.cu @ exp1-green-ctx-bench (d9a1ba5c)
+# Scope: First-Chain real CUDA kernels (Goldilocks RS-NTT, FlashProve common/blake2b_f.h Merkle,
+#        Goldilocks Ext3 sumcheck + cross-layer batched KV RLC fold) at Llama-3.1 8B per-token trace dimensions.
+#        Shared-Chain weight opening is measured independently in Run #28 (0.39 s fixed + B * 0.54 s).
+
+=== Run #29 (Project 1 Milestone 6): Real CUDA Multi-Turn KV-Prove M4.8 vs Naive vs One-Shot (RTX 4090) ===
+Model: Llama-3.1 8B dimensions (L=32, d=4096, d_kv=1024, c=128 tokens/turn)
+  Naive / Unmodified FP: 251,904 trace elems/tok | M4.8 Incremental: 124,928 trace elems/tok + 65,536 KV elems/tok
+
+   N |  OneSh(FP) | OneSh(+F2) |  M4.8 Incr |  Naive Rep |  M4.8/OneFP |  Naive/M4.8
+   1 |   0.014 s |   0.008 s |   0.012 s |   0.014 s |       0.85x |       1.17x
+   2 |   0.031 s |   0.017 s |   0.027 s |   0.045 s |       0.87x |       1.68x
+   5 |   0.089 s |   0.057 s |   0.080 s |   0.245 s |       0.90x |       3.07x
+  10 |   0.227 s |   0.164 s |   0.211 s |   1.084 s |       0.93x |       5.13x
+M6_KVPROVE_CUDA_E2E_RUN29_DONE
