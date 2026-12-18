@@ -21,6 +21,8 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <memory>
@@ -667,7 +669,11 @@ public:
   // 2^63 - 1 tries: the most that WorkSearcher (blocks/hash/work_search.cuh) takes.
   u64 search_nonce(const ChainPrefix &prefix, unsigned bits) override {
     mine();
+    struct timespec _t0, _t1;
+    clock_gettime(CLOCK_MONOTONIC, &_t0);
     const u64 nonce = searcher_.search(prefix, bits, ((u64)1 << 63) - 1, stream_);
+    clock_gettime(CLOCK_MONOTONIC, &_t1);
+    if (bits > 0) fprintf(stderr, "measure: pow bits=%u ms=%.2f\n", bits, (_t1.tv_sec - _t0.tv_sec) * 1e3 + (_t1.tv_nsec - _t0.tv_nsec) * 1e-6);
     BLK_REQUIRE(nonce != WORK_NONE, "no nonce passes the work test");
     return nonce;
   }
