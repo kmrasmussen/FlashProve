@@ -37,12 +37,12 @@ inline PscSize attention_sc3(unsigned nv, unsigned pairs) {
 // key-value head g (lt + 2), the lt bits of the query token i (lt + 1). `values`: KC_lam (layer
 // lam's keys), lam < Lam, and the lt index bits of each pair; the summand has degree lt + 1 in
 // them.
-inline PscSize attention_scd(unsigned lt, unsigned lgk, unsigned pairs, unsigned Lam) {
+inline PscSize attention_scd(unsigned lt, unsigned lt_kv, unsigned lgk, unsigned pairs, unsigned Lam) {
   PscSize x;
-  x.degree.assign(lt, 3);
-  x.degree.insert(x.degree.end(), lgk, lt + 3);
-  x.degree.insert(x.degree.end(), lt, lt + 2);
-  x.degree_Y = lt + 1, x.values = Lam + pairs * lt;
+  x.degree.assign(lt_kv, 3);
+  x.degree.insert(x.degree.end(), lgk, lt_kv + 3);
+  x.degree.insert(x.degree.end(), lt, lt_kv + 2);
+  x.degree_Y = lt_kv + 1, x.values = Lam + pairs * lt_kv;
   return x;
 }
 
@@ -50,7 +50,7 @@ inline PscSize attention_scd(unsigned lt, unsigned lgk, unsigned pairs, unsigned
 // query head a < HA). A query token's index is the key token with its largest score. A lookup
 // segment (enum ASeg, prover/attn/plan.cuh) is a named list of a lookup call's keys.
 struct AttentionRounds {
-  unsigned lt = 0, lgk = 0;
+  unsigned lt = 0, lt_kv = 0, lgk = 0;
   unsigned pairs = 0, Lam = 0; // NP = Lam * HA, and Lam
   unsigned plane_messages = 0; // lookup segments RM, RD present in calls of kind KR; 3 scalars each
   // For each lookup segment FM, FD that is present, in the order of the calls: (variables, pieces).
@@ -114,7 +114,8 @@ inline void plan_attention_own(Plan &p, const std::string &where, const Attentio
     plan_scalars(p, "plane values and the scores' sum", where, 7);
     plan_psc(p, where + ", scores", attention_sc3(s.first, s.second));
   }
-  plan_scalars(p, "sums, index bits, remainders", where, 5 + (u64)x.lt + 2);
+  const unsigned ltkv = x.lt_kv ? x.lt_kv : x.lt;
+  plan_scalars(p, "sums, index bits, remainders", where, 5 + (u64)ltkv + 2);
   plan_psc(p, where + ", Z o", attention_sc3(x.e, x.pairs));
   plan_bat_sigma(p, where + ", numerator and denominator", 2);
   plan_scalars(p, "the value product's two sums", where, 2);
@@ -125,7 +126,7 @@ inline void plan_attention_own(Plan &p, const std::string &where, const Attentio
   plan_bat_sigma(p, where + ", maxima", x.pairs);
   plan_psc(p, where + ", q k at the index", attention_sc3(x.attained, x.pairs));
   plan_bat_sigma(p, where + ", keys at the index", x.pairs);
-  plan_psc(p, where + ", the key at the index", attention_scd(x.lt, x.lgk, x.pairs, x.Lam));
+  plan_psc(p, where + ", the key at the index", attention_scd(x.lt, ltkv, x.lgk, x.pairs, x.Lam));
   plan_bat_sigma(p, where + ", index bits", x.pairs);
   plan_psc(p, where + ", index bits", attention_sc3(x.bits, x.pairs));
 }

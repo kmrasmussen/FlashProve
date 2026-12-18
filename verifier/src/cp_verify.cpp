@@ -1259,6 +1259,7 @@ struct StageInputs {
   bool quiet = false, shapesAsked = false, fieldsAsked = false;
   bool arraysAsked = false;        // only lists segments' arrays, for prover/tools/pack_layout.py
   u64 posOffset = 0;               // KV-Prove RoPE position offset P (0 for standard FlashProve)
+  const blk::KvCheckpoint *kvInCkpt = nullptr; // Verified KV prefix checkpoint when posOffset > 0
 };
 /* Runs one stage of a call: makes the sub-proofs' plans, which `blk::configure` needs, then runs
    the stage key (`blk::check_key`), leaf (`blk::check_entry_if_tested`) or request
@@ -1953,10 +1954,16 @@ static int runStage(const StageInputs &in) {
     if (h.Gk & (h.Gk - 1)) refuse("af-shape-heads");
     if (h.lmh < h.lt || h.lmh > 24 || h.lmo < h.lt || h.lmo > 24 || h.lmbA > 24 || h.lmS > 24 || !h.NAs || h.NAs > 64)
       refuse("shape-request-matrix-A");
+    if (in.posOffset > 0) {
+      if (!in.kvInCkpt) refuse("kv-in-required");
+      if (in.kvInCkpt->L != h.L || in.kvInCkpt->dkv != y.dkv || in.kvInCkpt->P != in.posOffset)
+        refuse("kv-in-shape");
+    }
     for (u64 g = 0; g < NGr; g++) {
       AFork &A = AF[g];
       ACfg &c = A.cf;
       c.lt = lt;
+      c.P = in.posOffset;
       c.lB = (int)h.lB;
       c.H = h.H;
       c.lgk = clog2(h.Gk);
@@ -1997,6 +2004,11 @@ static int runStage(const StageInputs &in) {
         X.in.aO = 2;
         X.in.col0Q = 0;
         X.in.midQ = tails[g].mats[iQA].aId;
+        if (in.posOffset > 0 && in.kvInCkpt) {
+          const size_t grpOff = (size_t)(g * Lam) * (size_t)in.posOffset * (size_t)y.dkv;
+          X.in.kvPrefK = in.kvInCkpt->K.data() + grpOff;
+          X.in.kvPrefV = in.kvInCkpt->V.data() + grpOff;
+        }
         X.plan();
         // The line iotaA_0: verifier/docs/parameter-file.md, "7. Attention".
         if ((u64)h.iotaA0 != 32 + (u64)X.fs.dT) refuse("policy-iotaA");
@@ -3300,7 +3312,7 @@ static int cpMain(int argc, char **argv) {
   if (argc < first + places) return cpUsage("too few arguments: this call wants " + std::to_string(places) + " file and folder names");
   char **const at = argv + first;
   const char *bitsArg = nullptr, *jArg = nullptr, *idArg = nullptr;
-  const char *posOffsetArg = nullptr, *kvInHashArg = nullptr, *kvOutHashArg = nullptr;
+  const char *posOffsetArg = nullptr, *kvInArg = nullptr, *kvInHashArg = nullptr, *kvOutHashArg = nullptr;
   bool quiet = false, nextTokenAsked = false, showStages = false, noWork = false;
   PolicyNamed policy;
   for (int i = first + places; i < argc; i++) {
@@ -3312,6 +3324,8 @@ static int cpMain(int argc, char **argv) {
       jArg = argv[++i];
     else if (!strcmp(argv[i], "-pos-offset") && !posOffsetArg && !keyPart && !leafPart && i + 1 < argc)
       posOffsetArg = argv[++i];
+    else if (!strcmp(argv[i], "-kv-in") && !kvInArg && !keyPart && !leafPart && i + 1 < argc)
+      kvInArg = argv[++i];
     else if (!strcmp(argv[i], "-kv-in-hash") && !kvInHashArg && !keyPart && !leafPart && i + 1 < argc)
       kvInHashArg = argv[++i];
     else if (!strcmp(argv[i], "-kv-out-hash") && !kvOutHashArg && !keyPart && !leafPart && i + 1 < argc)
@@ -3358,6 +3372,26 @@ static int cpMain(int argc, char **argv) {
     fprintf(stderr, "-kv-out-hash requires 64 hex digits\n");
     return 2;
   }
+  blk::KvCheckpoint kvInCkpt;
+  bool hasKvIn = false;
+  if (posOffset > 0 && !kvInArg) {
+    fprintf(stderr, "cp_verify: -pos-offset > 0 requires -kv-in <ckpt.bin>\n");
+    return 2;
+  }
+  if (kvInArg) {
+    std::string kvErr;
+    if (!blk::kv_checkpoint_read(kvInArg, kvInCkpt, kvErr)) {
+      fprintf(stderr, "cp_verify: %s\n", kvErr.c_str());
+      printf("NO: kv-in-corrupt\n");
+      return 1;
+    }
+    if (kvInHashArg && std::memcmp(kvInCkpt.H_kv, kvInHash, 32) != 0) {
+      printf("NO: kv-in-hash-mismatch\n");
+      return 1;
+    }
+    std::memcpy(kvInHash, kvInCkpt.H_kv, 32);
+    hasKvIn = true;
+  }
   const int nthreads = (int)threads;
   const bool belowBar = askedBelowBar(asked);
   // No stage can reach more than half a digest's bits (vf_common.h, DIGEST_HALF_BITS).
@@ -3393,7 +3427,7 @@ static int cpMain(int argc, char **argv) {
     needBytes(at[4], proofB, "proof");
     const u32 k = cpProofHead(proofB, polVer);
     about.entry = k;
-    if (posOffset > 0 || kvInHashArg != nullptr) about.kvFirst = blk::kv_pack_first_bind(posOffset, kvInHash);
+    if (posOffset > 0 || hasKvIn || kvInHashArg != nullptr) about.kvFirst = blk::kv_pack_first_bind(posOffset, kvInHash);
     if (kvOutHashArg != nullptr) about.kvSecond = blk::kv_pack_second_bind(kvOutHash);
     if (!readWholeFile((string(at[1]) + "/leaf/" + std::to_string(k) + ".bin").c_str(), entryB))
       refuse("cp-entry-missing"); // k is the proof header's: a rejection, not an unreadable input
@@ -3421,6 +3455,7 @@ static int cpMain(int argc, char **argv) {
                          in.quiet = quiet;
                          in.nthreads = innerThreads;
                          in.posOffset = oneTime ? 0 : posOffset;
+                         in.kvInCkpt = (!oneTime && hasKvIn) ? &kvInCkpt : nullptr;
                          return runStage(in);
                        }};
     };

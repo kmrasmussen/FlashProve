@@ -475,6 +475,288 @@ def printLongHorizonReblindTable : IO Unit := do
       padL 12 (fmtPct1 row.kvBlowupSavedBps 10_000))
   IO.println ""
 
+def fmtMsAsSec (ms : Nat) : String :=
+  fmtFixed2 ((ms + 5) / 10)
+
+def fmtErrPct1 (pred actual : Nat) : String :=
+  if actual == 0 then "--"
+  else
+    let diff := if pred ≥ actual then pred - actual else actual - pred
+    fmtPct1 diff actual
+
+def printRTX4090CalibrationAndPredictions : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "14. REAL-SILICON RTX 4090 STAGE-DECOMPOSED CALIBRATION & RUNS #35-#36 VALIDATION"
+  IO.println "    Hardware: RTX 4090 (sm_89, 128 SMs, 945 GB/s GDDR6X, 24.5 GB VRAM)"
+  IO.println "    Anchors:  Runs #25, #28, #31-#36 (128-bit sec, unmodified cp_prove + Part 2)"
+  IO.println "================================================================================"
+  IO.println "  (a) Predicted vs. Real RTX 4090 Calibration Table (17 Empirical Anchors):"
+  IO.println ("  " ++ padR 29 "Anchor (Run #)" ++
+    padL 9 "PredPure" ++ padL 9 "RealPure" ++ padL 7 "Err%" ++
+    padL 9 "PredWall" ++ padL 9 "RealWall" ++ padL 7 "Err%" ++
+    padL 9 "PredVRAM" ++ padL 9 "RealVRAM" ++ padL 7 "Err%")
+  let anchors : List (String × CalibratedModelSpec × Nat × CalibratedProverConfig × Nat × Nat × Nat) :=
+    [("Small T=64 (Run25/31/33)",   specRTXSmall,   64,  {}, 924, 2873, 4878),
+     ("Small T=64 (-spool Run33)",  specRTXSmall,   64,  { spoolMode := true }, 775, 775, 4890),
+     ("Small T=128 (Run31)",        specRTXSmall,   128, {}, 944, 2860, 4880),
+     ("Small T=256 (Run31)",        specRTXSmall,   256, {}, 1066, 2990, 5400),
+     ("Small T=512 (Run31)",        specRTXSmall,   512, {}, 1183, 3100, 5800),
+     ("125M T=64 (Run32)",          specRTX125M,    64,  {}, 1192, 3400, 5410),
+     ("500M T=64 (Run32)",          specRTX500M,    64,  {}, 1776, 4450, 6650),
+     ("Llama-1B T=64 (Run32)",      specRTXLlama1B, 64,  {}, 2781, 6450, 6920),
+     ("Llama-1B T=64 (-spool R33)", specRTXLlama1B, 64,  { spoolMode := true }, 2583, 2583, 6936),
+     ("Llama-1B T=128 (Run32)",     specRTXLlama1B, 128, {}, 3791, 7500, 9170),
+     ("Llama-1B T=128 (-spool R33)",specRTXLlama1B, 128, { spoolMode := true }, 3642, 3642, 9186),
+     ("Llama-1B T=256 (R33 fast)",  specRTXLlama1B, 256, { fastForwardPath := true }, 2801, 6618, 11726),
+     ("1.8B T=64 (Run32)",          specRTX1_8B,    64,  {}, 3847, 8210, 6930),
+     ("Small T=64 B=1 (Run28)",     specRTXSmall,   64,  { batchSize := 1 }, 922, 0, 5114),
+     ("Small T=64 B=2 (Run28)",     specRTXSmall,   64,  { batchSize := 2 }, 1495, 0, 5127),
+     ("Small T=64 B=4 (Run28)",     specRTXSmall,   64,  { batchSize := 4 }, 2508, 0, 5160),
+     ("Small T=64 B=8 (Run28)",     specRTXSmall,   64,  { batchSize := 8 }, 4744, 0, 5194)]
+  for (label, spec, tok, cfg, rPure, rWall, rVram) in anchors do
+    let r := evalCalibratedProver stageCostRTX4090 spec tok cfg
+    let wallPredStr := if rWall == 0 then "--" else s!"{r.totalWallMs}ms"
+    let wallRealStr := if rWall == 0 then "--" else s!"{rWall}ms"
+    let wallErrStr  := if rWall == 0 then "--" else fmtErrPct1 r.totalWallMs rWall
+    IO.println ("  " ++ padR 29 label ++
+      padL 9 s!"{r.pureProveBatchMs}ms" ++ padL 9 s!"{rPure}ms" ++ padL 7 (fmtErrPct1 r.pureProveBatchMs rPure) ++
+      padL 9 wallPredStr ++ padL 9 wallRealStr ++ padL 7 wallErrStr ++
+      padL 9 s!"{r.vramMB}M" ++ padL 9 s!"{rVram}M" ++ padL 7 (fmtErrPct1 r.vramMB rVram))
+  IO.println ""
+  IO.println "  (b) Physical Stage Breakdown (Predicted ms vs. Run #33 -measure):"
+  IO.println ("  " ++ padR 27 "Config" ++ padL 9 "Startup" ++ padL 7 "PoW" ++
+    padL 8 "WtOpen" ++ padL 8 "Tables" ++ padL 8 "Frame" ++ padL 9 "Closing" ++
+    padL 7 "Attn" ++ padL 7 "Fwd" ++ padL 9 "PureTot")
+  let stageRows : List (String × CalibratedModelSpec × Nat × CalibratedProverConfig) :=
+    [("Small T=64 (1-shot)",       specRTXSmall,   64,  {}),
+     ("Small T=64 (-spool)",       specRTXSmall,   64,  { spoolMode := true }),
+     ("Llama-1B T=64 (-spool)",    specRTXLlama1B, 64,  { spoolMode := true }),
+     ("Llama-1B T=128 (-spool)",   specRTXLlama1B, 128, { spoolMode := true }),
+     ("Llama-1B T=256 (cuBLAS)",   specRTXLlama1B, 256, { fastForwardPath := true })]
+  for (label, spec, tok, cfg) in stageRows do
+    let r := evalCalibratedProver stageCostRTX4090 spec tok cfg
+    IO.println ("  " ++ padR 27 label ++
+      padL 9 s!"{r.startupMs}" ++
+      padL 7 s!"{r.powMs}" ++
+      padL 8 s!"{r.sharedWeightOpenMs}" ++
+      padL 8 s!"{r.tablesMs}" ++
+      padL 8 s!"{r.frameFixedMs}" ++
+      padL 9 s!"{r.perTokenClosingMs}" ++
+      padL 7 s!"{r.attentionMs}" ++
+      padL 7 s!"{r.forwardMs}" ++
+      padL 9 s!"{r.pureProveBatchMs}")
+  IO.println ""
+  IO.println "  (c) Pre-Registered Single-Turn Llama-1B Predictions on RTX 4090 (T = 64..512):"
+  IO.println ("  " ++ padR 8 "Tokens" ++
+    padL 12 "(a) Cold(s)" ++ padL 13 "(b) Spool(s)" ++ padL 16 "(c) Spool+GEMM" ++
+    padL 11 "Spd(a/c)" ++ padL 12 "VRAM(MiB)" ++ padL 9 "Fits24G")
+  for T in [64, 128, 256, 512] do
+    let rA := evalCalibratedProver stageCostRTX4090 specRTXLlama1B T
+      { spoolMode := false, fastForwardPath := decide (T ≥ 256) }
+    let rB := evalCalibratedProver stageCostRTX4090 specRTXLlama1B T
+      { spoolMode := true,  fastForwardPath := decide (T ≥ 256) }
+    let rC := evalCalibratedProver stageCostRTX4090 specRTXLlama1B T
+      { spoolMode := true,  fastForwardPath := true }
+    IO.println ("  " ++ padR 8 s!"T={T}" ++
+      padL 12 (fmtMsAsSec rA.totalWallMs) ++
+      padL 13 (fmtMsAsSec rB.totalWallMs) ++
+      padL 16 s!"{fmtMsAsSec rC.totalWallMs} s" ++
+      padL 11 (fmtRatio rA.totalWallMs rC.totalWallMs) ++
+      padL 12 s!"{rC.vramMB}" ++
+      padL 9 s!"{rC.fitsVRAM}")
+  IO.println ""
+  IO.println "  (d) Pre-Registered Phase 3B-3D Multi-Turn Predictions (Llama-1B, c=64, N=1..10):"
+  IO.println ("  " ++ padR 5 "N" ++ padL 7 "Toks" ++
+    padL 12 "(a) Cold(s)" ++ padL 13 "(b) Spool(s)" ++ padL 14 "(c) +cuBLAS" ++
+    padL 15 "(d) +IncrKV(s)" ++ padL 10 "Spd(c/d)" ++ padL 10 "Spd(a/d)" ++
+    padL 17 "VRAM Naive->Incr")
+  for N in [1, 2, 4, 6, 8, 10] do
+    let row := evalPreRegisteredMultiTurn stageCostRTX4090 specRTXLlama1B N 64
+    IO.println ("  " ++ padR 5 s!"{N}" ++ padL 7 s!"{row.totalTokens}" ++
+      padL 12 (fmtMsAsSec row.coldNaiveWallMs) ++
+      padL 13 (fmtMsAsSec row.spoolNaiveWallMs) ++
+      padL 14 (fmtMsAsSec row.spoolFastNaiveWallMs) ++
+      padL 15 (fmtMsAsSec row.spoolFastIncrWallMs) ++
+      padL 10 (fmtRatio row.spoolFastNaiveWallMs row.spoolFastIncrWallMs) ++
+      padL 10 (fmtRatio row.coldNaiveWallMs row.spoolFastIncrWallMs) ++
+      padL 17 s!"{row.naivePeakVRAM_MB}->{row.incrPeakVRAM_MB}M")
+  IO.println ""
+  IO.println "  (e) Run #35 & Run #36 Validation Scorecard (Fair Tensor-Core T=64..512 & Part 2 Rect-Attn P=0..192):"
+  IO.println ("  " ++ padR 34 "Validation Anchor (Run #)" ++
+    padL 9 "PredPure" ++ padL 9 "RealPure" ++ padL 7 "Err%" ++
+    padL 9 "PredVRAM" ++ padL 9 "RealVRAM" ++ padL 7 "Err%")
+  let valAnchors : List (String × Nat × CalibratedProverConfig × Nat × Nat) :=
+    [("Run35A Llama-1B T=64 (-spool)",    64,  { spoolMode := true, fastForwardPath := true }, 1709, 6936),
+     ("Run35A Llama-1B T=128 (-spool)",   128, { spoolMode := true, fastForwardPath := true }, 1933, 9186),
+     ("Run35A Llama-1B T=256 (-spool)",   256, { spoolMode := true, fastForwardPath := true }, 2597, 11742),
+     ("Run35A Llama-1B T=512 (-spool)",   512, { spoolMode := true, fastForwardPath := true }, 4878, 17092),
+     ("Run36 Part2 Llama-1B P=0 (c=64)",  64,  { fastForwardPath := true, incrementalKV := true, pastTokens := 0 },   1968, 7245),
+     ("Run36 Part2 Llama-1B P=64 (c=64)", 64,  { fastForwardPath := true, incrementalKV := true, pastTokens := 64 },  1960, 7255),
+     ("Run36 Part2 Llama-1B P=128 (c=64)",64,  { fastForwardPath := true, incrementalKV := true, pastTokens := 128 }, 2089, 7266),
+     ("Run36 Part2 Llama-1B P=192 (c=64)",64,  { fastForwardPath := true, incrementalKV := true, pastTokens := 192 }, 2132, 7276)]
+  for (label, tok, cfg, rPure, rVram) in valAnchors do
+    let r := evalCalibratedProver stageCostRTX4090 specRTXLlama1B tok cfg
+    IO.println ("  " ++ padR 34 label ++
+      padL 9 s!"{r.pureProveBatchMs}ms" ++ padL 9 s!"{rPure}ms" ++ padL 7 (fmtErrPct1 r.pureProveBatchMs rPure) ++
+      padL 9 s!"{r.vramMB}M" ++ padL 9 s!"{rVram}M" ++ padL 7 (fmtErrPct1 r.vramMB rVram))
+  IO.println ""
+
+def printH100PreRegisteredTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "15. PRE-REGISTERED 1x H100 80 GB SXM5 PREDICTIONS (stageCostH100_SXM5)"
+  IO.println "    Hardware: 1x H100 80 GB SXM5 (sm_90a, 132 SMs, 3350 GB/s HBM3, 81,559 MiB)"
+  IO.println "    Anchors:  Published docs/figures.tsv Maverick 400B (B=1, 8, 24) + RTX 4090 scaling"
+  IO.println "================================================================================"
+  IO.println "  (a) Cross-Anchor Verification vs. Published docs/figures.tsv (Maverick 400B, T=1024):"
+  IO.println ("  " ++ padR 30 "Metric (Maverick 400B)" ++
+    padL 12 "Predicted" ++ padL 12 "Published" ++ padL 9 "Err%")
+  let m400b1  := evalCalibratedProver stageCostH100_SXM5 specH100Maverick400B 1024 { spoolMode := true, fastForwardPath := true, batchSize := 1 }
+  let m400b8  := evalCalibratedProver stageCostH100_SXM5 specH100Maverick400B 1024 { spoolMode := true, fastForwardPath := true, batchSize := 8 }
+  let m400b24 := evalCalibratedProver stageCostH100_SXM5 specH100Maverick400B 1024 { spoolMode := true, fastForwardPath := true, batchSize := 24 }
+  let h100Anchors : List (String × Nat × Nat) :=
+    [("sec-per-request-1  (B=1)",  m400b1.pureProvePerReqMs,  58_796),
+     ("sec-per-request-8  (B=8)",  m400b8.pureProvePerReqMs,  13_413),
+     ("sec-per-request-24 (B=24)", m400b24.pureProvePerReqMs,  9_206),
+     ("First-Chain perReqMs",      m400b1.perReqMs,            7_050)]
+  for (label, pred, pub) in h100Anchors do
+    IO.println ("  " ++ padR 30 label ++
+      padL 12 s!"{pred}ms" ++ padL 12 s!"{pub}ms" ++ padL 9 (fmtErrPct1 pred pub))
+  IO.println ""
+  IO.println "  (b) Pre-Registered Llama-8B Single-Turn Warm -spool Scaling on 1x H100 (T = 64..2048):"
+  IO.println ("  " ++ padR 8 "Tokens" ++
+    padL 12 "B=1(ms)" ++ padL 12 "B=8(ms/r)" ++ padL 13 "VRAM(MiB)" ++ padL 10 "Fits80G")
+  for T in [64, 128, 256, 512, 1024, 2048] do
+    let r1 := evalCalibratedProver stageCostH100_SXM5 specH100Llama8B T { spoolMode := true, fastForwardPath := true, batchSize := 1 }
+    let r8 := evalCalibratedProver stageCostH100_SXM5 specH100Llama8B T { spoolMode := true, fastForwardPath := true, batchSize := 8 }
+    let fitsStr := if r1.fitsVRAM then "YES" else "NO (OOM)"
+    IO.println ("  " ++ padR 8 s!"T={T}" ++
+      padL 12 s!"{r1.pureProvePerReqMs}" ++
+      padL 12 s!"{r8.pureProvePerReqMs}" ++
+      padL 13 s!"{r1.vramMB}" ++
+      padL 10 fitsStr)
+  IO.println ""
+  IO.println "  (c) Pre-Registered Llama-8B Multi-Turn on 1x H100 (Naive vs. Incremental vs. One-Shot):"
+  IO.println ("  " ++ padR 22 "Schedule" ++ padL 4 "B" ++
+    padL 11 "Incr(s)" ++ padL 11 "Naive(s)" ++ padL 10 "Speedup" ++
+    padL 11 "1-Shot(s)" ++ padL 18 "VRAM Inc->Naive")
+  let h100Scheds : List (String × Nat × Nat × Nat) :=
+    [("N=4,  c=128 (T=512)",  4,  128, 1),
+     ("N=4,  c=128 (T=512)",  4,  128, 8),
+     ("N=8,  c=128 (T=1024)", 8,  128, 1),
+     ("N=8,  c=128 (T=1024)", 8,  128, 8),
+     ("N=8,  c=64  (T=512)",  8,  64,  8),
+     ("N=16, c=64  (T=1024)", 16, 64,  8),
+     ("N=16, c=128 (T=2048)", 16, 128, 8)]
+  for (label, N, c, B) in h100Scheds do
+    let row := evalPreRegisteredMultiTurn stageCostH100_SXM5 specH100Llama8B N c B
+    let oneShot := evalCalibratedProver stageCostH100_SXM5 specH100Llama8B (N * c)
+      { spoolMode := true, fastForwardPath := true, batchSize := B }
+    let naiveStr := if row.naivePeakVRAM_MB ≤ stageCostH100_SXM5.vramCapacityMB
+                    then fmtMsAsSec row.spoolFastNaiveWallMs else "OOM"
+    let spdStr := if row.naivePeakVRAM_MB ≤ stageCostH100_SXM5.vramCapacityMB
+                  then fmtRatio row.spoolFastNaiveWallMs row.spoolFastIncrWallMs else "inf(OOM)"
+    let osStr := if oneShot.fitsVRAM then fmtMsAsSec oneShot.pureProvePerReqMs else "OOM"
+    IO.println ("  " ++ padR 22 label ++ padL 4 s!"{B}" ++
+      padL 11 (fmtMsAsSec row.spoolFastIncrWallMs) ++
+      padL 11 naiveStr ++
+      padL 10 spdStr ++
+      padL 11 osStr ++
+      padL 18 s!"{row.incrPeakVRAM_MB}->{row.naivePeakVRAM_MB}M")
+  IO.println ""
+
+def fmtTenths1 (tenths : Nat) : String :=
+  s!"{tenths / 10}.{tenths % 10}"
+
+def printSensitivitySweepTable : IO Unit := do
+  IO.println "================================================================================"
+  IO.println "12. REVIEWER-PROOF 2D SENSITIVITY SWEEP (c ∈ {16,32,64,128,256} x N ∈ {1,5,10,50,100,256})"
+  IO.println "    M4.8 vs. One-Shot(FP) vs. One-Shot(+F2) vs. Naive (Strict Every-Turn, q=128)"
+  IO.println "================================================================================"
+  for (label, s, hw, B) in sensitivityRegimes do
+    IO.println s!"  --- {label} ({hw.name}) ---"
+    IO.println ("  " ++ padR 5 "c" ++ padL 5 "N" ++ padL 11 "OneSh(FP)" ++
+      padL 11 "OneSh(+F2)" ++ padL 10 "M4.8(s)" ++ padL 11 "Naive(s)" ++
+      padL 11 "M4.8/FP" ++ padL 11 "M4.8/F2" ++ padL 12 "Naive/M4.8" ++
+      padL 10 "Proof(MB)" ++ padL 11 "Bottleneck")
+    for c in sensitivityChunkGrid do
+      for N in sensitivityTurnGrid do
+        let row := evalSensitivityPoint label s hw B N c 128
+        IO.println ("  " ++ padR 5 s!"{c}" ++
+          padL 5 s!"{N}" ++
+          padL 11 (fmtUsAsSec row.oneShotFPWallUs) ++
+          padL 11 (fmtUsAsSec row.oneShotF2WallUs) ++
+          padL 10 (fmtUsAsSec row.m48WallUs) ++
+          padL 11 (fmtUsAsSec row.naiveWallUs) ++
+          padL 11 (fmtRatio row.m48WallUs row.oneShotFPWallUs) ++
+          padL 11 (fmtRatio row.m48WallUs row.oneShotF2WallUs) ++
+          padL 12 (fmtRatio row.naiveWallUs row.m48WallUs) ++
+          padL 10 (fmtBytesAsMB row.m48TurnProofBytes) ++
+          padL 11 row.bottleneck.label)
+    IO.println ""
+
+def printMultiGPUCrossCalibration : IO Bool := do
+  IO.println "================================================================================"
+  IO.println "13. MULTI-GPU HARDWARE CROSS-CALIBRATION (H100 docs/figures.tsv + NVIDIA L4 Silicon)"
+  IO.println "================================================================================"
+  IO.println "  (a) Unified Hardware Scaling Profile (CostModel.lean <-> CoDesignModel.lean):"
+  IO.println ("  " ++ padR 24 "GPU Profile" ++ padL 7 "SMs" ++ padL 11 "FP32(TF)" ++
+    padL 11 "DRAM(GB/s)" ++ padL 9 "VRAM(GB)" ++ padL 12 "RS(Gops/s)" ++
+    padL 13 "Merkle(GH/s)" ++ padL 12 "SC(Gops/s)")
+  IO.println ("  " ++ padR 24 "NVIDIA H100 SXM5 (1x)" ++
+    padL 7 s!"{h100SMCount}" ++
+    padL 11 (fmtTenths1 (h100PeakGFLOPs / 100)) ++
+    padL 11 s!"{hwH100_1x.hbmGBsPerGPU}" ++
+    padL 9 s!"{hwH100_1x.vramGB}" ++
+    padL 12 s!"{hwH100_1x.rsOpsPerUsPerGPU / 1000}" ++
+    padL 13 (fmtTenths1 (hwH100_1x.merkleHashesPerUsPerGPU / 100)) ++
+    padL 12 s!"{hwH100_1x.sumcheckOpsPerUsPerGPU / 1000}")
+  IO.println ("  " ++ padR 24 "NVIDIA L4 sm_89 (1x)" ++
+    padL 7 s!"{l4SMCount}" ++
+    padL 11 (fmtTenths1 (l4PeakGFLOPs / 100)) ++
+    padL 11 s!"{hwL4_1x.hbmGBsPerGPU}" ++
+    padL 9 s!"{hwL4_1x.vramGB}" ++
+    padL 12 s!"{hwL4_1x.rsOpsPerUsPerGPU / 1000}" ++
+    padL 13 (fmtTenths1 (hwL4_1x.merkleHashesPerUsPerGPU / 100)) ++
+    padL 12 s!"{hwL4_1x.sumcheckOpsPerUsPerGPU / 1000}")
+  IO.println ("  " ++ padR 24 "H100 / L4 Ratio" ++
+    padL 7 (fmtRatio h100SMCount l4SMCount) ++
+    padL 11 (fmtRatio h100PeakGFLOPs l4PeakGFLOPs) ++
+    padL 11 (fmtRatio hwH100_1x.hbmGBsPerGPU hwL4_1x.hbmGBsPerGPU) ++
+    padL 9 (fmtRatio hwH100_1x.vramGB hwL4_1x.vramGB) ++
+    padL 12 (fmtRatio hwH100_1x.rsOpsPerUsPerGPU hwL4_1x.rsOpsPerUsPerGPU) ++
+    padL 13 (fmtRatio hwH100_1x.merkleHashesPerUsPerGPU hwL4_1x.merkleHashesPerUsPerGPU) ++
+    padL 12 (fmtRatio hwH100_1x.sumcheckOpsPerUsPerGPU hwL4_1x.sumcheckOpsPerUsPerGPU))
+  IO.println ""
+  IO.println "  (b) NVIDIA L4 (sm_89) Silicon Cross-Calibration Anchors (Runs #12b, #16, #18):"
+  IO.println ("  " ++ padR 29 "Anchor" ++ padL 10 "Run" ++ padL 12 "Predicted" ++
+    padL 12 "Measured" ++ padL 10 "RelErr" ++ padL 9 "Tol" ++ padL 8 "Status")
+  for a in evalL4SiliconCrossCalibration do
+    let diff := if a.measuredTenths ≤ a.predictedTenths then
+      a.predictedTenths - a.measuredTenths else a.measuredTenths - a.predictedTenths
+    let ok := decide (withinRelPermille a.predictedTenths a.measuredTenths a.tolPermille)
+    IO.println ("  " ++ padR 29 a.anchorLabel ++
+      padL 10 a.runRef ++
+      padL 12 s!"{fmtTenths1 a.predictedTenths} {a.unit}" ++
+      padL 12 s!"{fmtTenths1 a.measuredTenths} {a.unit}" ++
+      padL 10 (fmtPct1 diff a.measuredTenths) ++
+      padL 9 (fmtPct1 a.tolPermille 1000) ++
+      padL 8 (if ok then "PASS" else "FAIL"))
+  let l4Ok := l4CrossCalibrationPass
+  IO.println ""
+  IO.println "  (c) H100 vs. L4 End-to-End M4.8 Scaling Check (Llama-3.1 8B, c=128, B=1, q=128):"
+  IO.println ("  " ++ padR 6 "N" ++ padL 13 "1xH100 M4.8" ++ padL 13 "1xL4 M4.8" ++
+    padL 12 "L4 / H100" ++ padL 18 "1xL4 Naive/M4.8")
+  for N in [1, 10, 50, 100, 256] do
+    let h := evalSensitivityPoint "H100" llama8BSettings hwH100_1x 1 N 128
+    let l := evalSensitivityPoint "L4" llama8BSettings hwL4_1x 1 N 128
+    IO.println ("  " ++ padR 6 s!"N={N}" ++
+      padL 13 s!"{fmtUsAsSec h.m48WallUs} s" ++
+      padL 13 s!"{fmtUsAsSec l.m48WallUs} s" ++
+      padL 12 (fmtRatio l.m48WallUs h.m48WallUs) ++
+      padL 18 (fmtRatio l.naiveWallUs l.m48WallUs))
+  IO.println s!"\n  L4 CALIBRATION STATUS : {if l4Ok then "PASS" else "FAIL"}\n"
+  return l4Ok
+
 def runReport : IO UInt32 := do
   let calOk ← runCalibrationCheck
   if !calOk then
@@ -497,6 +779,13 @@ def runReport : IO UInt32 := do
   printFormalAblationTable
   printFiveRegimeScoreboard
   printLongHorizonReblindTable
+  printSensitivitySweepTable
+  let l4Ok ← printMultiGPUCrossCalibration
+  if !l4Ok then
+    IO.println "ERROR: L4 silicon cross-calibration failed!"
+    return 1
+  printRTX4090CalibrationAndPredictions
+  printH100PreRegisteredTable
   return 0
 
 end KVProveReport

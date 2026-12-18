@@ -114,7 +114,7 @@ __global__ void k_send_chal(const T *tot, int n, Tr *tr, T *r) {
 // "Occupancy"; the grid-stride loop: the post on grid-stride loops (both at the top).
 template <bool UPD>
 __global__ void __launch_bounds__(NTH)
-    k_scd_j(int lt, int lgk, int HA, size_t R, int kap, const int *__restrict__ ix, T *__restrict__ P,
+    k_scd_j(int lt, int lt_kv, int lgk, int HA, size_t R, int kap, const int *__restrict__ ix, T *__restrict__ P,
             const T *__restrict__ Kw, const T *rp, T *part) {
   T r1, r0;
   if (UPD) {
@@ -132,7 +132,7 @@ __global__ void __launch_bounds__(NTH)
     }
     const size_t hh = q >> lt;
     const int h = (int)(hh % HG), lam = (int)(hh / HG), g = h / HA;
-    const T *K = Kw + ((((size_t)lam << lgk) + g) << lt) + (x & ((1 << kap) - 1));
+    const T *K = Kw + ((((size_t)lam << lgk) + g) << lt_kv) + (x & ((1 << kap) - 1));
     const T K0 = ld16(K), K1 = ld16(K + ((size_t)1 << kap)), K2 = F::sub(F::add(K1, K1), K0);
     if ((x >> kap) & 1) {
       const T m = F::mul(p, K2);

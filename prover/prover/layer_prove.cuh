@@ -584,29 +584,22 @@ inline void Prover::copy_qkv_for_attention(int g) {
     k_c2t<<<grid_blocks((size_t)NT * dkv), 256>>>(K.g.qcell(1, 0, lam), K.g.qlst(1), NT, dkv, Ak + (size_t)lam * NT * dkv);
     k_c2t<<<grid_blocks((size_t)NT * dkv), 256>>>(K.g.qcell(2, 0, lam), K.g.qlst(2), NT, dkv, Av + (size_t)lam * NT * dkv);
   }
-  // KV-Prove: extract real post-RoPE K_new, V_new and run rectangular prefix attention when active.
-  if (kv_has_in && args.pos_offset > 0 && kv_pref_k_dev && kv_pref_v_dev && kv_rect_o_dev && kv_texp_dev) {
-    struct timespec _r0, _r1;
-    CK(cudaStreamSynchronize(cudaStreamPerThread));
-    clock_gettime(CLOCK_MONOTONIC, &_r0);
-    const int P = args.pos_offset;
+  // KV-Prove: assemble rectangular [K_prefix; K_new] and [V_prefix; V_new] for attention sub-proof A_g.
+  if (kv_has_in && args.pos_offset > 0 && kv_pref_k_dev && kv_pref_v_dev && Ak_full && Av_full) {
+    const size_t pref_elems = (size_t)args.pos_offset * dkv;
+    const size_t new_elems = (size_t)NT * dkv;
+    const size_t full_elems = pref_elems + new_elems;
     for (int lam = 0; lam < Lam; lam++) {
       const int l = g * Lam + lam;
-      const int sh = (int)KL[(size_t)l * KLW + 11];
-      const int total_rows = H * NT;
-      k_kv_rect_attn<<<(total_rows + 127) / 128, 128, 0, cudaStreamPerThread>>>(
-          Aq + (size_t)lam * NT * dq,
-          kv_pref_k_dev + (size_t)l * P * dkv,
-          Ak + (size_t)lam * NT * dkv,
-          kv_pref_v_dev + (size_t)l * P * dkv,
-          Av + (size_t)lam * NT * dkv,
-          kv_texp_dev, (int)Te.size(), sh, P, NT, H, Gk, dh,
-          kv_rect_o_dev + (size_t)lam * NT * dq);
+      CK(cudaMemcpyAsync(Ak_full + (size_t)lam * full_elems, kv_pref_k_dev + (size_t)l * pref_elems,
+                         pref_elems * sizeof(int16_t), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
+      CK(cudaMemcpyAsync(Ak_full + (size_t)lam * full_elems + pref_elems, Ak + (size_t)lam * new_elems,
+                         new_elems * sizeof(int16_t), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
+      CK(cudaMemcpyAsync(Av_full + (size_t)lam * full_elems, kv_pref_v_dev + (size_t)l * pref_elems,
+                         pref_elems * sizeof(int16_t), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
+      CK(cudaMemcpyAsync(Av_full + (size_t)lam * full_elems + pref_elems, Av + (size_t)lam * new_elems,
+                         new_elems * sizeof(int16_t), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
     }
-    CK(cudaStreamSynchronize(cudaStreamPerThread));
-    clock_gettime(CLOCK_MONOTONIC, &_r1);
-    const double ms = (_r1.tv_sec - _r0.tv_sec) * 1e3 + (_r1.tv_nsec - _r0.tv_nsec) * 1e-6;
-    if (args.measure) fprintf(stderr, "measure: kv_rect_attn g=%d P=%d c=%d ms=%.3f\n", g, P, NT, ms);
   }
   if (!args.kv_out.empty()) {
     const size_t grp_elems = (size_t)Lam * NT * dkv;
@@ -685,7 +678,8 @@ inline int Prover::prove_attention_fork(int g) {
       return Hd.assemble();
     };
     lie::here(g * Lam, lie::ATTENTION, cudaStreamPerThread); // test hook: the group's first layer
-    Hd.phase1(Aq, Ak, Av);
+    const bool use_full_kv = kv_has_in && args.pos_offset > 0 && Ak_full && Av_full;
+    Hd.phase1(Aq, use_full_kv ? Ak_full : Ak, use_full_kv ? Av_full : Av);
     compare_attention_cells(Hd);
     // As in g_commit(): counts the zero filler cells (`zero_fill`) before the first commitment.
     for (int i = 0; i < 5; i++)

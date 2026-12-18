@@ -114,6 +114,24 @@ inline int Prover::g_setup_layout(int g) {
     K.g.b.Sig = Sigd;
 
     K.g.fa = &attF;
+    if (kv_has_in && args.pos_offset > 0) {
+      K.g.attention = [this](int l, const i16 *q16, const i16 *k16, const i16 *v16, int sh, i16 *o16, cudaStream_t s) {
+        const size_t pref_elems = (size_t)args.pos_offset * dkv;
+        const size_t new_elems = (size_t)NT * dkv;
+        CK(cudaMemcpyAsync(kv_layer_k_full, kv_pref_k_dev + (size_t)l * pref_elems, pref_elems * sizeof(i16),
+                           cudaMemcpyDeviceToDevice, s));
+        CK(cudaMemcpyAsync(kv_layer_k_full + pref_elems, k16, new_elems * sizeof(i16), cudaMemcpyDeviceToDevice, s));
+        CK(cudaMemcpyAsync(kv_layer_v_full, kv_pref_v_dev + (size_t)l * pref_elems, pref_elems * sizeof(i16),
+                           cudaMemcpyDeviceToDevice, s));
+        CK(cudaMemcpyAsync(kv_layer_v_full + pref_elems, v16, new_elems * sizeof(i16), cudaMemcpyDeviceToDevice, s));
+        attF.run(q16, kv_layer_k_full, kv_layer_v_full, sh, o16, s);
+        static const bool tamper_o = [] {
+          const char *e = getenv("KV_TAMPER_O_NEW");
+          return e && atoi(e) != 0;
+        }();
+        if (tamper_o && (l % Lam == 0)) gf::k_kv_flip_i16<<<1, 1, 0, s>>>(o16);
+      };
+    }
 
     K.g.rope_tables((double)(policy["theta0_lo"] | ((u64)policy["theta0_hi"] << 32)), args.pos_offset);
 
@@ -274,7 +292,8 @@ inline int Prover::g_setup_engines(int g) {
     // The arena is memory that three steps of a run use in turn. First: the forward pass's scratch.
     fork_memory.arena_begin();
     K.g.alloc_scratch();
-    attF.init(lt, policy["lB"], H, l2i(Gk), ldh, policy["S"], policy["rx"], policy["kFM"], policy["kFD"]);
+    attF.init(lt, policy["lB"], H, l2i(Gk), ldh, policy["S"], policy["rx"], policy["kFM"], policy["kFD"],
+              kv_has_in ? args.pos_offset : 0);
     fork_memory.arena_next();
     // The arena's second user: the lookup forest, whose scratch memory is one allocation.
     K.F = new Forest;

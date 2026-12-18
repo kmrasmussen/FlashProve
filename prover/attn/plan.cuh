@@ -39,6 +39,7 @@ enum ATab { A_KR = 0, A_KFM = 1, A_KFD = 2, A_R16 = 3, A_TWH = 4 };
 // scores are cut into tiles: region D is the nT diagonal tiles, region M is the tiles below them.
 struct AP {
   int lt;  // T = 2^lt tokens
+  int P = 0; // prefix tokens (pos_offset), non-negative multiple of B
   int lB;  // tiles of B x B scores, B = 2^lB
   int H;   // query heads
   int lgk; // G = 2^lgk key-value heads
@@ -61,6 +62,7 @@ struct AP {
   int wd = 0; // bytes of a division remainder: 3 or 4
   int Sw = 0; // the value of the line S as the parameter file has it
   int T, B, nT, lnT, hP, G, HA, dh, Lam, u0, ls, dq, dkv;
+  int Tkv = 0, nP = 0, nTkv = 0, lt_kv = 0, validM = 0, lnSM = 0, nSM = 0, lslM = 0;
   int nM, nD; // a piece of RM or FM has 2^nM keys, and a piece of RD or FD has 2^nD keys
   I64 Smax;   // the largest |score|
 };
@@ -182,6 +184,20 @@ struct APlan {
     p.lnT = p.lt - p.lB;
     p.nT = 1 << p.lnT;
     p.hP = p.nT / 2;
+    if (p.P < 0 || (p.P % p.B) != 0) {
+      printf("attention: prefix P = %d must be a non-negative multiple of tile size B = %d\n", p.P, p.B);
+      exit(2);
+    }
+    p.nP = p.P / p.B;
+    p.Tkv = p.P + p.T;
+    p.nTkv = p.nP + p.nT;
+    p.lt_kv = p.lt;
+    while ((1 << p.lt_kv) < p.Tkv) p.lt_kv++;
+    p.validM = 2 * p.nP + p.nT - 1;
+    p.lnSM = p.lnT;
+    while ((1 << p.lnSM) <= p.validM) p.lnSM++;
+    p.nSM = 1 << p.lnSM;
+    p.lslM = (p.lnT - 1) + p.lnSM;
     p.G = 1 << p.lgk;
     p.HA = p.H / p.G;
     p.dh = 1 << p.ldh;
@@ -190,11 +206,11 @@ struct APlan {
     p.dq = p.H * p.dh;
     p.dkv = p.G * p.dh;
     p.Smax = (I64)p.dh * 2047 * 2047;
-    p.nM = p.lgk + 2 * p.lt - 1;
+    p.nM = p.lgk + p.lslM + 2 * p.lB;
     p.nD = p.lgk + p.lt + p.lB;
     Tt = expTable(p.S, p.rx);
     p.u0 = (int)Tt.size();
-    if (p.H % p.G || p.nT < 4 || p.ls > p.ldh || p.ls < 0 || p.lt + p.S + 1 > 8 * p.wd || (int)sh.size() != p.Lam) {
+    if (p.H % p.G || p.nT < 4 || p.ls > p.ldh || p.ls < 0 || p.lt_kv + p.S + 1 > 8 * p.wd || (int)sh.size() != p.Lam) {
       printf("attention: this shape is not supported. Required: G divides H, T / B >= 4, 0 <= la - lt <= ldh, lt + S < "
              "8 wd, and one shift for each of the Lam layers\n");
       exit(2);
