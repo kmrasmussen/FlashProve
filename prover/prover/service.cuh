@@ -679,11 +679,51 @@ inline int Prover::set_up_the_opening_library() {
   return 0;
 }
 
+// Initializes KV-Prove checkpoint input and FirstQuery binding (no-op when unused).
+inline int Prover::kv_init() {
+  if (!args.kv_in.empty()) {
+    std::string err;
+    if (!blk::kv_checkpoint_read(args.kv_in, kv_in_ckpt, err)) {
+      printf("refused (kv-in): %s\n", err.c_str());
+      return refused("kv-in");
+    }
+    if (kv_in_ckpt.L != (blk::u32)Lr || kv_in_ckpt.dkv != (blk::u32)dkv || kv_in_ckpt.P != (blk::u32)args.pos_offset) {
+      printf("refused (kv-in-shape): checkpoint (L=%u, dkv=%u, P=%u) != expected (L=%d, dkv=%d, P=%d)\n",
+             (unsigned)kv_in_ckpt.L, (unsigned)kv_in_ckpt.dkv, (unsigned)kv_in_ckpt.P, Lr, dkv, args.pos_offset);
+      return refused("kv-in-shape");
+    }
+    kv_has_in = true;
+    kv_first_bind = blk::kv_pack_first_bind((blk::u64)args.pos_offset, kv_in_ckpt.H_kv);
+    fprintf(stderr, "measure: kv_in P=%u hash=%s\n", (unsigned)kv_in_ckpt.P, blk::kv_format_hex32(kv_in_ckpt.H_kv).c_str());
+  } else if (args.pos_offset > 0) {
+    blk::u8 z[32] = {0};
+    kv_first_bind = blk::kv_pack_first_bind((blk::u64)args.pos_offset, z);
+  }
+  if (!args.kv_out.empty()) {
+    kv_new_k.assign((size_t)Lr * NT * dkv, 0);
+    kv_new_v.assign((size_t)Lr * NT * dkv, 0);
+  }
+  return 0;
+}
+
+inline void Prover::kv_upload_prefix() {
+  if (!kv_has_in || kv_in_ckpt.P == 0) return;
+  const size_t nbytes = (size_t)Lr * kv_in_ckpt.P * dkv * sizeof(int16_t);
+  CK(cudaMalloc(&kv_pref_k_dev, nbytes));
+  CK(cudaMalloc(&kv_pref_v_dev, nbytes));
+  CK(cudaMemcpy(kv_pref_k_dev, kv_in_ckpt.K.data(), nbytes, cudaMemcpyHostToDevice));
+  CK(cudaMemcpy(kv_pref_v_dev, kv_in_ckpt.V.data(), nbytes, cudaMemcpyHostToDevice));
+  CK(cudaMalloc(&kv_rect_o_dev, (size_t)Lam * NT * dq * sizeof(int16_t)));
+  CK(cudaMalloc(&kv_texp_dev, Te.size() * sizeof(int)));
+  CK(cudaMemcpy(kv_texp_dev, Te.data(), Te.size() * sizeof(int), cudaMemcpyHostToDevice));
+}
+
 // The whole program: set-up, then the service. end_of_main() turns the result into the exit code.
 inline int Prover::run(int argc, char **argv) {
   this->argc = argc;
   this->argv = argv;
   if (int rc = read_inputs()) return rc;
+  if (int rc = kv_init()) return rc;
   // A production build prints no time here: open_the_spool() takes longer the more requests were
   // left in work/. Every build prints setup_opening()'s duration, which depends on no request.
   auto stamp = [&](const char *what) {
@@ -725,6 +765,7 @@ inline int Prover::run(int argc, char **argv) {
   stop_if_asked();
   if (int rc = plan_stream_ids()) return rc;
   if (int rc = setup_buffers()) return rc;
+  kv_upload_prefix();
   stop_if_asked();
   if (int rc = build_header()) return rc;
   stop_if_asked();

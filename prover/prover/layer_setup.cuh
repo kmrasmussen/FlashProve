@@ -115,7 +115,7 @@ inline int Prover::g_setup_layout(int g) {
 
     K.g.fa = &attF;
 
-    K.g.rope_tables((double)(policy["theta0_lo"] | ((u64)policy["theta0_hi"] << 32)));
+    K.g.rope_tables((double)(policy["theta0_lo"] | ((u64)policy["theta0_hi"] << 32)), args.pos_offset);
 
   } else {
     const LayerLayout Lg = K.g.L;

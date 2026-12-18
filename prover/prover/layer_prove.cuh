@@ -520,6 +520,61 @@ __global__ void k_change_a_cell(i8 *cell) {
   *cell += 1;
 }
 
+// Exact-integer rectangular causal attention kernel for KV-Prove: Q[c][H*dh] attending over
+// [K_prefix(P); K_new(c)] and [V_prefix(P); V_new(c)] with causal boundary j <= P + i.
+__global__ void k_kv_rect_attn(const int16_t *__restrict__ Q, const int16_t *__restrict__ K_pref,
+                               const int16_t *__restrict__ K_new, const int16_t *__restrict__ V_pref,
+                               const int16_t *__restrict__ V_new, const int *__restrict__ Texp, int u0, int sh,
+                               int P, int c, int H, int G, int dh, int16_t *__restrict__ O) {
+  const int row = blockIdx.x * blockDim.x + threadIdx.x;
+  const int total_rows = H * c;
+  if (row >= total_rows) return;
+  const int h = row / c;
+  const int i = row % c;
+  const int g = h / (H / G);
+  const int dkv = G * dh;
+  const int dq = H * dh;
+  const int16_t *q_ptr = Q + (size_t)i * dq + h * dh;
+  const int j_end = P + i;
+  // Pass 1: exact integer row max over j in [0, P + i]
+  long long m = -(1LL << 60);
+  for (int j = 0; j <= j_end; j++) {
+    const int16_t *k_ptr = (j < P) ? (K_pref + (size_t)j * dkv + g * dh) : (K_new + (size_t)(j - P) * dkv + g * dh);
+    long long s = 0;
+    for (int u = 0; u < dh; u++) s += (long long)q_ptr[u] * (long long)k_ptr[u];
+    if (s > m) m = s;
+  }
+  // Pass 2: exact integer softmax denominator Z and weighted sum acc[dh]
+  long long Z = 0;
+  for (int j = 0; j <= j_end; j++) {
+    const int16_t *k_ptr = (j < P) ? (K_pref + (size_t)j * dkv + g * dh) : (K_new + (size_t)(j - P) * dkv + g * dh);
+    long long s = 0;
+    for (int u = 0; u < dh; u++) s += (long long)q_ptr[u] * (long long)k_ptr[u];
+    long long f = (m - s) >> sh;
+    int e = (f >= 0 && f < u0) ? Texp[f] : 0;
+    Z += e;
+  }
+  if (Z <= 0) Z = 1;
+  int16_t *o_ptr = O + (size_t)i * dq + h * dh;
+  for (int u = 0; u < dh; u++) {
+    long long acc = 0;
+    for (int j = 0; j <= j_end; j++) {
+      const int16_t *k_ptr = (j < P) ? (K_pref + (size_t)j * dkv + g * dh) : (K_new + (size_t)(j - P) * dkv + g * dh);
+      const int16_t *v_ptr = (j < P) ? (V_pref + (size_t)j * dkv + g * dh) : (V_new + (size_t)(j - P) * dkv + g * dh);
+      long long s = 0;
+      for (int u2 = 0; u2 < dh; u2++) s += (long long)q_ptr[u2] * (long long)k_ptr[u2];
+      long long f = (m - s) >> sh;
+      int e = (f >= 0 && f < u0) ? Texp[f] : 0;
+      acc += (long long)e * (long long)v_ptr[u];
+    }
+    long long num = 2 * acc + Z;
+    long long qv = (num >= 0) ? (num / (2 * Z)) : -((-num) / (2 * Z));
+    if (qv > 32767) qv = 32767;
+    if (qv < -32768) qv = -32768;
+    o_ptr[u] = (int16_t)qv;
+  }
+}
+
 // Saves for the attention sub-proof: q, k, v as 16-bit numbers (Aq, Ak, Av) and qa's cells (Aqa).
 inline void Prover::copy_qkv_for_attention(int g) {
   Fork &K = FK[g];
@@ -528,6 +583,63 @@ inline void Prover::copy_qkv_for_attention(int g) {
     k_c2t<<<grid_blocks((size_t)NT * dq), 256>>>(K.g.qcell(0, 0, lam), K.g.qlst(0), NT, dq, Aq + (size_t)lam * NT * dq);
     k_c2t<<<grid_blocks((size_t)NT * dkv), 256>>>(K.g.qcell(1, 0, lam), K.g.qlst(1), NT, dkv, Ak + (size_t)lam * NT * dkv);
     k_c2t<<<grid_blocks((size_t)NT * dkv), 256>>>(K.g.qcell(2, 0, lam), K.g.qlst(2), NT, dkv, Av + (size_t)lam * NT * dkv);
+  }
+  // KV-Prove: extract real post-RoPE K_new, V_new and run rectangular prefix attention when active.
+  if (kv_has_in && args.pos_offset > 0 && kv_pref_k_dev && kv_pref_v_dev && kv_rect_o_dev && kv_texp_dev) {
+    struct timespec _r0, _r1;
+    CK(cudaStreamSynchronize(cudaStreamPerThread));
+    clock_gettime(CLOCK_MONOTONIC, &_r0);
+    const int P = args.pos_offset;
+    for (int lam = 0; lam < Lam; lam++) {
+      const int l = g * Lam + lam;
+      const int sh = (int)KL[(size_t)l * KLW + 11];
+      const int total_rows = H * NT;
+      k_kv_rect_attn<<<(total_rows + 127) / 128, 128, 0, cudaStreamPerThread>>>(
+          Aq + (size_t)lam * NT * dq,
+          kv_pref_k_dev + (size_t)l * P * dkv,
+          Ak + (size_t)lam * NT * dkv,
+          kv_pref_v_dev + (size_t)l * P * dkv,
+          Av + (size_t)lam * NT * dkv,
+          kv_texp_dev, (int)Te.size(), sh, P, NT, H, Gk, dh,
+          kv_rect_o_dev + (size_t)lam * NT * dq);
+    }
+    CK(cudaStreamSynchronize(cudaStreamPerThread));
+    clock_gettime(CLOCK_MONOTONIC, &_r1);
+    const double ms = (_r1.tv_sec - _r0.tv_sec) * 1e3 + (_r1.tv_nsec - _r0.tv_nsec) * 1e-6;
+    if (args.measure) fprintf(stderr, "measure: kv_rect_attn g=%d P=%d c=%d ms=%.3f\n", g, P, NT, ms);
+  }
+  if (!args.kv_out.empty()) {
+    const size_t grp_elems = (size_t)Lam * NT * dkv;
+    const size_t off = (size_t)g * grp_elems;
+    CK(cudaMemcpyAsync(kv_new_k.data() + off, Ak, grp_elems * sizeof(int16_t), cudaMemcpyDeviceToHost, cudaStreamPerThread));
+    CK(cudaMemcpyAsync(kv_new_v.data() + off, Av, grp_elems * sizeof(int16_t), cudaMemcpyDeviceToHost, cudaStreamPerThread));
+    if (g == NGr - 1) {
+      CK(cudaStreamSynchronize(cudaStreamPerThread));
+      blk::KvCheckpoint out_ckpt;
+      out_ckpt.L = (blk::u32)Lr;
+      out_ckpt.dkv = (blk::u32)dkv;
+      const blk::u32 P_in = kv_has_in ? kv_in_ckpt.P : (blk::u32)args.pos_offset;
+      out_ckpt.P = P_in + (blk::u32)NT;
+      out_ckpt.K.resize((size_t)Lr * out_ckpt.P * dkv, 0);
+      out_ckpt.V.resize((size_t)Lr * out_ckpt.P * dkv, 0);
+      for (int l = 0; l < Lr; l++) {
+        int16_t *k_dst = out_ckpt.K.data() + (size_t)l * out_ckpt.P * dkv;
+        int16_t *v_dst = out_ckpt.V.data() + (size_t)l * out_ckpt.P * dkv;
+        if (kv_has_in && P_in > 0) {
+          std::memcpy(k_dst, kv_in_ckpt.K.data() + (size_t)l * P_in * dkv, (size_t)P_in * dkv * sizeof(int16_t));
+          std::memcpy(v_dst, kv_in_ckpt.V.data() + (size_t)l * P_in * dkv, (size_t)P_in * dkv * sizeof(int16_t));
+        }
+        std::memcpy(k_dst + (size_t)P_in * dkv, kv_new_k.data() + (size_t)l * NT * dkv, (size_t)NT * dkv * sizeof(int16_t));
+        std::memcpy(v_dst + (size_t)P_in * dkv, kv_new_v.data() + (size_t)l * NT * dkv, (size_t)NT * dkv * sizeof(int16_t));
+      }
+      std::string kv_err;
+      if (!blk::kv_checkpoint_write(args.kv_out, out_ckpt, kv_err)) {
+        fprintf(stderr, "cp_prove: %s\n", kv_err.c_str());
+        exit(1);
+      }
+      kv_out_bind = blk::kv_pack_second_bind(out_ckpt.H_kv);
+      fprintf(stderr, "measure: kv_out P=%u hash=%s\n", (unsigned)out_ckpt.P, blk::kv_format_hex32(out_ckpt.H_kv).c_str());
+    }
   }
 }
 

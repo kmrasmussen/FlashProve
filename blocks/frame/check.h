@@ -70,11 +70,12 @@ inline RequestPublic bind_request_parameters(Binder &b, const Configured &c) {
   return x;
 }
 // The first item of the statement closes the parameters: bind every parameter before this call.
-inline void bind_request_statement(Binder &b, RequestPublic &x, const IndexName &table, u32 entry, const std::vector<u8> &request, const std::vector<u8> &file_words) {
+inline void bind_request_statement(Binder &b, RequestPublic &x, const IndexName &table, u32 entry, const std::vector<u8> &request, const std::vector<u8> &file_words, const std::vector<u8> &kv_first = {}) {
   lin_bind_table(b, table, x.lin);
   x.entry = b.statement("stored copy", (u64)entry);
   x.request = b.statement("request", request);
   x.file_words = b.statement("the request file's words", file_words);
+  if (!kv_first.empty()) (void)b.statement("kv-prove-in", kv_first);
 }
 // Every chain binds the configuration digest (a hash of the public files): the hashes of its trees'
 // vertices start from it.
@@ -82,9 +83,10 @@ inline LinPublic bind_shared_chain(Binder &b, const Configured &c, const IndexNa
   b.configuration(c.fixed().configuration);
   return lin_bind_shared(b, c.fixed().codes, c.fixed().lin, table, binding_root);
 }
-inline void bind_second_chain(Binder &b, const Configured &c, const Sealed &own, const Sealed &shared) {
+inline void bind_second_chain(Binder &b, const Configured &c, const Sealed &own, const Sealed &shared, const std::vector<u8> &kv_second = {}) {
   b.configuration(c.fixed().configuration);
   lin_bind_second(b, own, shared);
+  if (!kv_second.empty()) (void)b.statement("kv-prove-out", kv_second);
 }
 
 /* Filled in by the caller's callback (`LinksCheck`), which must check all the segments, the
@@ -141,7 +143,8 @@ struct ProofFacts {
      This file only writes `*at`: no decision reads it. (`ProofFacts::place` is another thing:
      the request's place in its batch.) */
 [[nodiscard]] inline ProofVerdict check_proof(const Configured &c, const TestedTable &tested, u32 entry, const std::vector<u8> &request, const std::vector<u8> &file_words, const E &reply, Reader &file, const LinksCheck &links,
-                                      const MoreParameters &more, const char *&why, ProofFacts *facts = nullptr, const char **at = nullptr) {
+                                      const MoreParameters &more, const char *&why, ProofFacts *facts = nullptr, const char **at = nullptr,
+                                      const std::vector<u8> &kv_first = {}, const std::vector<u8> &kv_second = {}) {
   const IndexReader &table = tested.reader();
   auto stands = [&](const char *where) {
     if (at) *at = where;
@@ -165,7 +168,7 @@ struct ProofFacts {
   Binder first_b(LABEL_FIRST_CHAIN, plans.chains[0].plan);
   RequestPublic x = bind_request_parameters(first_b, c);
   if (more) more(first_b);
-  bind_request_statement(first_b, x, name, entry, request, file_words);
+  bind_request_statement(first_b, x, name, entry, request, file_words, kv_first);
   VerifierSession session;  // one per verdict: all three chains share it
   VerifierRounds first_ch(first_b, file, session);
   VerifierContext first_V(x.lin.codes, first_ch);
@@ -201,7 +204,7 @@ struct ProofFacts {
   shared_V.st.require_all_tested();
 
   Binder second_b(LABEL_PROOF_SECOND_CHAIN, plans.chains[2].plan);
-  bind_second_chain(second_b, c, seal, shared_seal);
+  bind_second_chain(second_b, c, seal, shared_seal, kv_second);
   VerifierRounds second_ch(second_b, file, session);
   VerifierContext V = lin_go_on(std::move(first_V), second_ch);
   LinSecond second;
@@ -222,8 +225,9 @@ struct ProofFacts {
    passed on the same bytes; nothing here checks that. It comes with IF_TESTED_WHY in `why` and
    `*at`. */
 [[nodiscard]] inline IfTested check_proof_if_tested(const Configured &c, const UnprovedTable &table, u32 entry, const std::vector<u8> &request, const std::vector<u8> &file_words, const E &reply, Reader &file, const LinksCheck &links,
-                                                    const MoreParameters &more, const char *&why, ProofFacts *facts = nullptr, const char **at = nullptr) {
-  const ProofVerdict verdict = check_proof(c, table.as_if_tested(), entry, request, file_words, reply, file, links, more, why, facts, at);
+                                                    const MoreParameters &more, const char *&why, ProofFacts *facts = nullptr, const char **at = nullptr,
+                                                    const std::vector<u8> &kv_first = {}, const std::vector<u8> &kv_second = {}) {
+  const ProofVerdict verdict = check_proof(c, table.as_if_tested(), entry, request, file_words, reply, file, links, more, why, facts, at, kv_first, kv_second);
   if (verdict == ProofVerdict::NO) return IfTested::NO;
   why = IF_TESTED_WHY;  // never null here, so that "no reason was given" cannot be taken for a yes
   if (at) *at = IF_TESTED_WHY;

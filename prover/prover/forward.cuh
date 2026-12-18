@@ -1166,7 +1166,7 @@ struct ForwardPass {
     k_synth_weights<<<grid_blocks((size_t)nrow * ncol), 256, 0, s>>>(seed, st, synth_weight_bits(st, L.s.cw), base, nrow, ncol, jofs, w0,
                                                        w1);
   }
-  void rope_tables(double theta0) {
+  void rope_tables(double theta0, int pos_offset = 0) {
     const int T = L.T, hd = L.s.dh / 2;
     std::vector<short> c((size_t)T * hd), sn((size_t)T * hd);
     auto rha = [](double v) {
@@ -1174,7 +1174,7 @@ struct ForwardPass {
     };
     for (int t = 0; t < T; t++)
       for (int i = 0; i < hd; i++) {
-        double an = (double)t * pow(theta0, -2.0 * i / L.s.dh);
+        double an = (double)(t + pos_offset) * pow(theta0, -2.0 * i / L.s.dh);
         c[(size_t)t * hd + i] = rha(4096.0 * cos(an));
         sn[(size_t)t * hd + i] = rha(4096.0 * sin(an));
       }
