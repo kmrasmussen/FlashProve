@@ -1,11 +1,11 @@
 # RTX 4090 (`sm_89`) Engineering Lab Notebook
 
-> **Scope:** Internal research & engineering knowledge base compiling everything empirically learned from running FlashProve (`cp_commit` / `cp_prove` / `cp_verify`) and KV-Prove on real NVIDIA GeForce RTX 4090 (`sm_89`) silicon (**Runs #21–#35**).  
+> **Scope:** Internal research & engineering knowledge base compiling everything empirically learned from running FlashProve (`cp_commit` / `cp_prove` / `cp_verify`) and KV-Prove on real NVIDIA GeForce RTX 4090 (`sm_89`) silicon (**Runs #21–#36**).  
 > **Note:** This is a living operational notebook (not part of the paper). Every empirical number below links directly to its Run # and raw log in [`docs/kv-prove/gpu_runs/`](./gpu_runs/).
 
 **Last updated:** 2026-12-18  
 **Branch:** `origin/kv-prove-docs`  
-**Primary Index:** [`gpu_runs/2026-12-18_rtx4090_flashprove_baseline_runs30_32.md`](./gpu_runs/2026-12-18_rtx4090_flashprove_baseline_runs30_32.md) | [`gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.md`](./gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.md) | [`gpu_runs/2026-12-18_rtx4090_incremental_kvprove_multiturn_run34.md`](./gpu_runs/2026-12-18_rtx4090_incremental_kvprove_multiturn_run34.md) | [`gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md`](./gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md)
+**Primary Index:** [`gpu_runs/2026-12-18_rtx4090_flashprove_baseline_runs30_32.md`](./gpu_runs/2026-12-18_rtx4090_flashprove_baseline_runs30_32.md) | [`gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.md`](./gpu_runs/2026-12-18_rtx4090_stage_breakdown_and_spool_run33.md) | [`gpu_runs/2026-12-18_rtx4090_incremental_kvprove_multiturn_run34.md`](./gpu_runs/2026-12-18_rtx4090_incremental_kvprove_multiturn_run34.md) | [`gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md`](./gpu_runs/2026-12-18_rtx4090_tensorcore_t512_run35.md) | [`gpu_runs/2026-12-18_rtx4090_part2_rect_attn_soundness_run36.md`](./gpu_runs/2026-12-18_rtx4090_part2_rect_attn_soundness_run36.md)
 
 ---
 
