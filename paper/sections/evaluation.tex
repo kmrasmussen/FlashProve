@@ -1,0 +1,114 @@
+\section{Evaluation}
+\label{sec:eval}
+
+We strictly separate our evaluation into:
+(1)~calibrated analytical cost-model projections and machine-checked asymptotic bounds (\S\ref{sec:eval-analytical}), explicitly labeled as model predictions calibrated to \FlashProve{}'s published H100 measurements;
+(2)~real GPU silicon benchmarks of \texttt{cp\_prove} / \texttt{cp\_verify} on RTX~4090 (\texttt{sm\_89}) and H100 (\texttt{sm\_90a}) (\S\ref{sec:eval-silicon}); and
+(3)~end-to-end agentic harness verification (\S\ref{sec:eval-harness}).
+
+\subsection{Analytical Cost Model \& Asymptotic Bounds}
+\label{sec:eval-analytical}
+
+Our two-layer cost model (\texttt{KVProve/CostModel.lean}) pairs Layer~1 (exact algebraic element, hash, round, barrier, and proof-byte counts linked to the executable Lean prover by extrinsic dominance theorems) with Layer~2 (an H100 SXM5 Roofline + NVLink/PCIe cluster model: $3{,}350\text{ GB/s}$ HBM3, $64\text{ GB/s}$ PCIe Gen5, $900\text{ GB/s}$ NVLink~4.0, $15\,\mu\text{s}$ multi-GPU sumcheck barrier).
+Against \FlashProve{}'s published Llama-4 Maverick 400B (\texttt{docs/figures.tsv}, $N=1, c=1024$) baselines, calibration matches within $0.02\%$: \texttt{58.79 s} vs.\ \texttt{58.80 s} ($B=1$), \texttt{13.41 s} vs.\ \texttt{13.41 s} ($B=8$), \texttt{9.20 s} vs.\ \texttt{9.21 s} ($B=24$), and \texttt{18.78 MB} proof size.
+
+\paragraph{Four-Bucket Asymptotic Classification.}
+In \texttt{KVProve/Asymptotics.lean} (25 theorems, 0~\texttt{sorry}), we partition every protocol metric into four provably complete buckets:
+(1)~\emph{Exact Optimal Match}: full-layer activations $\Theta(Nc)$ (vs.\ $\Theta(N^2 c)$ naive) and causal attention $\Theta(N^2 c^2)$ (vs.\ $\Theta(N^3 c^2)$ naive), matching non-ZK and one-shot lower bounds;
+(2)~\emph{Genuine Asymptotic Wins}: LSM KV compaction $O(\log t)$/turn and $O(N\log N)$ total, ZK-RS Trace PCS $O((L+q)\log(Lcd))$, explicit LSM re-blinding $O(1)$ mask-to-data ratio as $N \to \infty$, cross-layer batched sumchecks $O(N\log d)$ rounds ($L\times$ reduction), and optional irreversible-barrier batching $\Theta(m)$ weight openings for $m \ll N$ irreversible turns;
+(3)~\emph{Honest Online Lower Bounds}: $\Omega(N)$ every-turn live weight openings (hash-only, no IVC) and $\Omega(N)$ total live session proof bytes; and
+(4)~\emph{Constant-Factor Wins}: 8B $\Fp$-native leaves ($3\times$), RLC MatMul fusion ($7 \to 4$), Merkle multiproofs ($1.5\times$--$2\times$), and shared KV prefix amortization $\Theta(ST_0) \to \Theta(T_0)$.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Analytical Model Projection:} Step-by-step optimization ablation on Llama-3.1 8B ($N=10, c=128$, $1\times\text{H100}$, $B=1$, $q=128$, strict every-turn) from \texttt{kv-cost-report}. Every step is backed by an extrinsic Lean~4 dominance theorem.}
+\label{tab:ablation}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l r r r r r r r r r@{}}
+\toprule
+\textbf{Protocol Configuration} & \textbf{Roots} & \textbf{Leaf} & \textbf{MM/L} & \textbf{Rounds} & \textbf{Barriers} & \textbf{Turn (MB)} & \textbf{Clear (MB)} & \textbf{Wall (s)} & \textbf{vs.\ Naive} \\
+\midrule
+0. Uncompacted baseline & 9 & 24\,B & 7 & 384 & 6,400 & 8,279.69 & 8,254.39 & 5.74 & $4.67\times$ \\
+1. + Binary LSM compaction & 2 & 24\,B & 7 & 384 & 6,400 & 8,269.14 & 8,254.39 & 5.74 & $4.67\times$ \\
+2. + $\Fp$-native 8\,B leaves & 2 & 8\,B & 7 & 384 & 6,400 & 8,268.79 & 8,254.39 & 5.74 & $4.67\times$ \\
+3. + RLC MatMul fusion & 2 & 8\,B & 4 & 384 & 6,400 & 8,267.56 & 8,254.39 & 5.44 & $4.93\times$ \\
+4. + Merkle multiproofs & 2 & 8\,B & 4 & 384 & 6,400 & 8,265.99 & 8,254.39 & 5.44 & $4.93\times$ \\
+5. + ZK-RS Trace PCS & 2 & 8\,B & 4 & 384 & 6,400 & 11.60 & 0.00 & 5.45 & $4.92\times$ \\
+6. + Cross-Layer Sumcheck/PCS & 2 & 8\,B & 4 & 12 & 200 & 9.19 & 0.00 & 5.23 & $5.12\times$ \\
+7. + Virtual Trace \& KV Dedup & 2 & 8\,B & 4 & 12 & 200 & 9.19 & 0.00 & 5.07 & $5.28\times$ \\
+8. + Cross-Layer KV Opening & 2 & 8\,B & 4 & 12 & 200 & 7.99 & 0.00 & 5.07 & $5.28\times$ \\
+9. + Single-Limb $\Fp$ \& 4-Tbl LogUp & \textbf{2} & \textbf{8\,B} & \textbf{4} & \textbf{12} & \textbf{200} & \textbf{6.77} & \textbf{0.00} & \textbf{3.60} & \textbf{7.44$\times$} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Analytical Model Projection:} Apples-to-apples 5-regime comparison ($N=10, c=128, q=128$, strict every-turn, zero policy relaxation). \emph{OneSh(Base)} is base \FlashProve{} one-shot; \emph{OneSh(+SL/PL)} applies our single-limb $\Fp$ and 4-table pooled LogUp optimizations equally to one-shot for a strictly fair comparison.}
+\label{tab:five-regime}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l r r r r r r r r@{}}
+\toprule
+\textbf{Model / Hardware Regime} & \textbf{$B$} & \textbf{OneSh(Base)} & \textbf{OneSh(+SL/PL)} & \textbf{\KVProve{}} & \textbf{Naive} & \textbf{Ours/One(SL)} & \textbf{Naive/Ours} & \textbf{Proof (MB)} \\
+\midrule
+1. Llama-3.1 8B ($1\times\text{H100}$, VRAM) & 1 & 4.98\,s & 3.48\,s & \textbf{3.60\,s} & 26.78\,s & \textbf{1.03$\times$} & \textbf{7.44$\times$} & 6.77 \\
+2. Llama-3.1 70B ($1\times\text{H100}$, VRAM) & 1 & 24.73\,s & 17.39\,s & \textbf{19.70\,s} & 133.74\,s & \textbf{1.13$\times$} & \textbf{6.79$\times$} & 14.56 \\
+3. Maverick 400B ($1\times\text{H100}$, PCIe) & 1 & 61.33\,s & 58.32\,s & 522.97\,s & 568.59\,s & 8.97$\times$ & 1.09$\times$ & 9.37 \\
+4. Maverick 400B ($8\times\text{H100}$, VRAM) & 1 & 1.66\,s & 1.28\,s & 5.16\,s & 11.00\,s & 4.02$\times$ & 2.13$\times$ & 9.37 \\
+5. \textbf{Maverick 400B ($8\times\text{H100}$, VRAM)} & \textbf{24} & \textbf{1.23\,s} & \textbf{0.85\,s} & \textbf{0.88\,s} & \textbf{6.72\,s} & \textbf{1.03$\times$} & \textbf{7.66$\times$} & \textbf{9.37} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Optimization Ablation \& 5-Regime Comparison.}
+Table~\ref{tab:ablation} breaks down our optimization ladder on Llama-3.1 8B ($N=10, c=128$).
+ZK-RS Trace PCS eliminates all $8{,}254\text{ MB}$ of clear intermediate activations; cross-layer batching collapses sumcheck rounds ($384 \to 12$) and NVLink barriers ($6{,}400 \to 200$); cross-layer KV openings shrink KV opening bytes by $28.65\times$--$66.25\times$ ($1.22 \to 0.04\text{ MB}$ on 8B, $3.05 \to 0.05\text{ MB}$ on 70B, $1.83 \to 0.04\text{ MB}$ on 400B); and native single-limb $\Fp$ + global 4-table pooled LogUp drops turn proof size to $6.77\text{ MB}$ and wall-clock time to $3.60\text{ s}$ ($7.44\times$ over naive).
+
+Table~\ref{tab:five-regime} compares strict every-turn \KVProve{} against one-shot and naive repeated \FlashProve{} across five hardware regimes.
+In production VRAM-resident serving (Rows~1, 2, and~5), \KVProve{} lands within \textbf{$1.03\times$--$1.13\times$} of matched post-hoc one-shot while beating naive re-proving by \textbf{$6.79\times$--$7.66\times$}, breaking the \textbf{sub-second barrier ($0.88\text{ s}$)} on Maverick 400B ($8\times\text{H100}, B=24$).
+Row~3 confirms honestly that single-GPU PCIe-streamed 400B ($B=1$) remains PCIe-bound ($522.97\text{ s}$) under strict every-turn weight openings, unless optional relaxed-finality barrier batching ($m=1 \implies 60.91\text{ s}$) or multi-GPU VRAM residency (Row~5) is used.
+
+\paragraph{Long-Horizon Re-Blinding \& Agentic Wall-Clock Overhead.}
+Across $N \in \{10, 65, 256, 512\}$ turns ($c=128, q=128$), static KV masking blows up from $1.8\%$ to $99.8\%$ ($33.49\text{M}$ mask symbols at $N=512$), whereas explicit LSM re-blinding holds mask overhead strictly constant at \textbf{$0.2\%$} ($655\text{K}$ symbols at $N=512$, saving $99.6\%$ of mask blowup).
+Grounded in empirical coding-agent telemetry~\cite{tracelab2026,cpucentric2025,openhands2024} (median $77\text{ s}$ for 10 turns with $2.0\text{ s}$ read-only tool calls), overlapping First-Chain proving with read-only tool execution and gating only $m=2$ irreversible turns reduces end-to-end agent wall-clock overhead to \textbf{+0.2\%--+1.5\%} on 8B and 400B, while amortizing a 2K shared system-prompt KV prefix yields an effective proving cost of \textbf{\$3.50/M} tokens on Maverick 400B ($8\times\text{H100}, B=24$ at \$4/GPU-hr).
+
+\subsection{Real Silicon Benchmarks (RTX~4090 \& H100)}
+\label{sec:eval-silicon}
+
+To ground our analytical model in real GPU hardware, Table~\ref{tab:silicon} reports live end-to-end \texttt{cp\_prove} and \texttt{cp\_verify} measurements compiled with our Ada Lovelace compact-SMEM profile (\texttt{-DFP\_COMPACT\_SMEM\_96K}, \S\ref{sec:method-sm89}) on a commodity NVIDIA RTX~4090 (24\,GiB VRAM, \texttt{sm\_89}), alongside reserved slots for our ongoing multi-scale RTX~4090 and H100 silicon sweeps.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Real Silicon Benchmarks:} End-to-end GPU \texttt{cp\_prove} and CPU \texttt{cp\_verify} measurements on real RTX~4090 (\texttt{sm\_89}, \texttt{-DFP\_COMPACT\_SMEM\_96K}) and H100 (\texttt{sm\_90a}) hardware. Pending sweeps are explicitly marked.}
+\label{tab:silicon}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l l r r r r c@{}}
+\toprule
+\textbf{GPU / Arch} & \textbf{Workload / Target} & \textbf{Seq.\ Len $T$} & \textbf{Prove (s)} & \textbf{Proof (MB)} & \textbf{Peak VRAM} & \textbf{\texttt{cp\_verify}} \\
+\midrule
+RTX 4090 (\texttt{sm\_89}) & \texttt{target\_small\_f2\_roomy} (exact) & default & \textbf{0.924} & \textbf{4.15} & \textbf{5.11\,GB} & \textbf{YES} \\
+RTX 4090 (\texttt{sm\_89}) & \texttt{target\_small\_f2\_gap} (clippedGap) & default & \textbf{0.971} & --- & --- & \textbf{YES} \\
+RTX 4090 (\texttt{sm\_89}) & Sequence sweep (\texttt{cp\_prove}) & $T \in \{64\dots 512\}$ & \multicolumn{4}{c}{\todo{RTX 4090 T=64..512 sweep}} \\
+RTX 4090 (\texttt{sm\_89}) & Llama-1B / Llama-3.1 8B & $T=128\dots 512$ & \multicolumn{4}{c}{\todo{RTX 4090 Llama-1B/8B}} \\
+RTX 4090 (\texttt{sm\_89}) & Real Incremental KV-Prove ($N$-turn) & $N=1\dots 10$ & \multicolumn{4}{c}{\todo{Real Incremental KV-Prove on RTX 4090}} \\
+H100 SXM5 (\texttt{sm\_90a}) & Llama-3.1 8B / 70B & $N=1\dots 10$ & \multicolumn{4}{c}{\todo{H100 SXM5 8B/70B incremental vs.\ naive}} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Both verified RTX~4090 targets (\texttt{target\_small\_f2\_roomy}: $0.924\text{ s}$, $4.15\text{ MB}$ proof, $5.11\text{ GB}$ peak VRAM; \texttt{target\_small\_f2\_gap}: $0.971\text{ s}$) execute natively on Ada Lovelace under the $96\text{ KiB}$ SMEM ceiling and pass the unmodified CPU verifier \texttt{cp\_verify} with verdict \texttt{YES}.
+
+\subsection{End-to-End Agentic Harness Evaluation}
+\label{sec:eval-harness}
+
+Our zero-dependency Python agentic harness (\texttt{kv-prove/harness/}) exercises the full multi-turn loop against the compiled Lean prover (\texttt{kv-prove-cli}) across a 6-test automated suite:
+(1)~honest 5-turn tool-calling session (\texttt{accept = true} every turn);
+(2)~adversarial \texttt{\textless{}tool\_call\textgreater{}} argument tampering (\texttt{refusedEmpty}, 0\,B proof, physical tool blocking verified with \texttt{execution\_count == 0}, \texttt{SessionState} unchanged);
+(3)~3-vector $\InputReceipt$ forgery rejection (bad signature, mismatched \texttt{turn\_id}, mismatched \texttt{args\_hash});
+(4)~BPE split-token and straddling delimiter boundary safety;
+(5)~outset post-quantum $\ProviderManifest$ handshake and forged-manifest rejection; and
+(6)~offline third-party audit of \texttt{session\_bundle.json} using only public keys.
+All 6/6 end-to-end tests pass deterministically on CPU.

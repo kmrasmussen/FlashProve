@@ -1,0 +1,78 @@
+\section{Detailed Algorithmic Specifications}
+\label{app:algorithms}
+
+\subsection{Explicit LSM Re-Blinding Merge Protocol}
+\label{app:lsm-reblind}
+
+Algorithm~\ref{alg:lsm-reblind} details the explicit LSM re-blinding merge step executed whenever appending a new level-0 KV block triggers a binary carry chain in the LSM hierarchy.
+Because every level-$\ell$ block lives for at most $2^\ell$ turns before merging and carries $r_\ell = 2^\ell q$ fresh uniform RS mask symbols, its cumulative column queries never exceed $r_\ell$, yielding an unbounded-$N$ constant mask-to-data ratio.
+
+\begin{algorithm}[htbp]
+\caption{Explicit LSM Re-Blinding Merge (Level $\ell \to \ell+1$)}
+\label{alg:lsm-reblind}
+\KwIn{Left/right level-$\ell$ ZK-RS blocks $B_L, B_R$ (each with $2^\ell c$ payload rows, $r_\ell = 2^\ell q$ mask cols); transcript $\sigma$.}
+\KwOut{Level-$(\ell+1)$ re-blinded block $B_M$ with $r_{\ell+1} = 2^{\ell+1} q$ fresh mask cols; merge proof $\pi_{\mathrm{merge}}$.}
+Concatenate payload rows $P_M \gets P_L \mathbin{\|} P_R$ ($2^{\ell+1} c$ rows)\;
+Sample fresh uniform mask matrix $M_M \xleftarrow{\$} \Fp^{2^{\ell+1} c \times r_{\ell+1}}$\;
+Encode $P_M \mathbin{\|} M_M$ with rate-$\frac{1}{4}$ RS code and commit via salted 8\,B $\Fp$ Merkle tree $\to C_M$\;
+Absorb $C_M$ into transcript $\sigma$ and squeeze challenge $\alpha \in \Ext$\;
+Open blinded folded evaluations $(\hat{p}_L, \mu_L)$, $(\hat{p}_R, \mu_R)$, $(\hat{p}_M, \mu_M)$ at $\alpha$\;
+Verifier checks $\hat{p}_M + (\mu_L + \alpha \mu_R) \stackrel{?}{=} \mu_M + (\hat{p}_L + \alpha \hat{p}_R)$ and all three ZK-RS column openings\;
+Retire $B_L, B_R$ from active LSM state; insert $B_M$ at level $\ell+1$\;
+\end{algorithm}
+
+\subsection{Cross-Layer Batched KV RLC \& Global 4-Table Pooled LogUp}
+\label{app:m48}
+
+\paragraph{Cross-Layer Batched KV Openings.}
+Let $\{(K_\ell^{(t)}, V_\ell^{(t)})\}_{\ell=0}^{L-1}$ denote the $2L$ new KV evaluation claims and $\{P_{\ell, b}\}_{\ell < L, b < B}$ denote the $L \cdot B$ past-KV block claims across $B = \mathrm{popcount}(t-1)$ active LSM blocks.
+Rather than opening $L$ separate per-layer KV commitments, the prover absorbs all claimed evaluations into the Fiat--Shamir transcript, squeezes $\gamma_{\mathrm{KV}} \in \Ext$, and opens a single RLC-combined row with one fresh random mask row.
+By Schwartz--Zippel over $\Ext$ ($|\Ext| = \pGold^3 \approx 2^{192}$), any single disagreeing claim vanishes with probability at most $(2L-1)/|\Ext|$ (new KV) and $(LB-1)/|\Ext|$ (past KV).
+
+\paragraph{Global 4-Table Pooled LogUp.}
+All integer range and non-linear lookups across all $L$ layers are pooled into four canonical global tables: \texttt{R16} (16-bit range), \texttt{FC} (fractional/clamp), \texttt{FL} (floor/shift), and \texttt{EX} (exponential/SiLU), totaling $196{,}864$ static entries.
+For each global table $T_k$, the prover commits a single pooled multiplicity vector $m_k$ inside $\Ctrace^{(t)}$ and proves \eqref{eq:logup} at a single challenge $\beta_k \in \Ext$.
+In \texttt{M48Sound.lean}, we prove two complementary pole-cancellation lemmas:
+(i)~if all pooled lookups lie in $T_k$ but any multiplicity disagrees ($m_k(t_0) \neq \mathrm{actualMult}(t_0)$), the cleared-denominator polynomial is non-zero at $-T_k(t_0)$ and vanishes with probability $\le |T_k|/|\Ext|$;
+(ii)~if any pooled lookup $a_{i_0} \notin T_k$ across any layer is absent from $T_k$ (with non-zero multiplicity mod $\pGold$), the rational sum has an uncompensated pole at $\beta_k = -a_{i_0}$ and vanishes with probability $\le (|T_k| + |S_{\mathrm{out},k}| - 1)/|\Ext|$.
+
+\subsection{End-to-End Post-Quantum Agentic Harness Flow}
+\label{app:harness}
+
+Our post-quantum signature scheme (\texttt{pq\_hash\_sig}, \texttt{kv-prove/harness/crypto\_pq\_sig.py}) implements XMSS-style Merkle-WOTS+~\cite{rfc8391} over domain-separated BLAKE2b-256 ($n = 32\text{ B}$, $w = 16$, $l_1 = 64$ message nibbles + $l_2 = 3$ checksum nibbles $= 67$ chains, default tree height $H = 5$ giving 32 one-time keys under a 64-byte static public key $\mathrm{pub\_root} \mathbin{\|} \mathrm{pub\_seed}$, with a drop-in NIST FIPS~205 SLH-DSA interface).
+Every session executes four cryptographically linked phases:
+(1)~Outset verification of the \texttt{pq\_hash\_sig}-signed $\ProviderManifest$ against $\CM$;
+(2)~BPE-boundary-safe tagging of \texttt{\textless{}tool\_call\textgreater{}} spans to \texttt{.exact} ($\mathrm{cap} = 0$) and prose to \texttt{.clippedGap};
+(3)~Pre-action verification of Turn $t$ before dispatching any sandboxed tool (\texttt{file\_search}, \texttt{calculator}, \texttt{kv\_store\_get/put}), physically blocking execution on \texttt{refusedEmpty}; and
+(4)~Signing of $\InputReceipt$ binding \texttt{(turn\_id, args\_hash, result\_bytes)} into Turn $t+1$ and exporting \texttt{session\_bundle.json} for offline third-party public-key auditing.
+
+\section{Complete 13-Site Ada Lovelace (\texttt{sm\_89}) SMEM Audit}
+\label{app:sm89}
+
+Table~\ref{tab:sm89-audit} lists all 13 \texttt{cudaFuncAttribute\-MaxDynamic\-SharedMemorySize} opt-in sites audited in \texttt{prover/} under \texttt{-DFP\_COMPACT\_SMEM\_96K}, confirming that every kernel stays strictly $\le 96\text{ KiB}$ ($98{,}304\text{ B}$) with $\ge 3\text{ KiB}$ headroom below Ada Lovelace's $99\text{ KiB}$ hardware ceiling while leaving the default Hopper (\texttt{sm\_90a}) binary completely unchanged.
+
+\begin{table}[t]
+\centering
+\caption{Complete audit of all 13 dynamic shared-memory opt-in sites in \texttt{prover/} under \texttt{-DFP\_COMPACT\_SMEM\_96K} (\texttt{sm\_89}) vs.\ default Hopper (\texttt{sm\_90a}). All sites produce bit-for-bit identical proof bytes.}
+\label{tab:sm89-audit}
+\scriptsize\setlength{\tabcolsep}{3.5pt}\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\textwidth}{@{}l l r r X@{}}
+\toprule
+\textbf{File} & \textbf{Kernel(s)} & \textbf{Hopper} & \textbf{Ada} & \textbf{Bit-Exact Portability Strategy} \\
+\midrule
+\texttt{engine/fold.cuh} & \texttt{k\_fold\_combine\_bytes} & 100\,KiB & \textbf{96\,KiB} & Cap \texttt{FOLD\_BYTES\_MAX\_ROOM} to 96\,KiB; clean fallback \\
+\texttt{engine/tiled.cuh} & \texttt{k\_tiled\_multiply} & 108\,KiB (3 stg) & \textbf{72\,KiB} (2 stg) & Reduce pipeline depth \texttt{TILED\_STAGES} $3 \to 2$ \\
+\texttt{hf\_range\_windows.cuh} & \texttt{k\_count*} & 128\,KiB & \textbf{64\,KiB} & Halve histogram window $2^{15} \to 2^{14}$ bins \\
+\texttt{hiding/count\_keys16.cuh} & \texttt{k\_count\_keys16} & 128\,KiB (2 pass) & \textbf{64\,KiB} (4 pass) & 4-pass 16,384-bin disjoint partition \\
+\texttt{hiding/forest\_table.cuh} & \texttt{h\_idk<1>} & 128\,KiB & \textbf{64\,KiB} & Route $k=15$ through 64\,KiB \texttt{count\_keys16} \\
+\texttt{hiding/forest\_keys.cuh} & \texttt{k\_build}, \texttt{k\_digits\_*}, \texttt{k\_fold\_*} & 128.25\,KiB & \textbf{256\,B} & Read immutable \texttt{tab8}/\texttt{ctab} via \texttt{\_\_ldg} \\
+\texttt{hiding/forest\_fused.cuh} & \texttt{ff::k\_pass} & $\le$197.4\,KiB & \textbf{$\le$69.4\,KiB} & Inherits 256\,B \texttt{Form<S>::shared}; cap 96\,KiB \\
+\texttt{hiding/forest\_fused.cuh} & \texttt{ff::k\_stored} & 214.0\,KiB (2x) & \textbf{54.0\,KiB} (1x) & Single-buffer digit tiles; \texttt{\_\_ldg} for \texttt{J.L/R/eqlo} \\
+\texttt{forest\_fused\_first.cuh} & \texttt{ff::k\_first\_range} & 94.375\,KiB & \textbf{94.375\,KiB} & Already $\le$96\,KiB; guarded by \texttt{static\_assert} \\
+\texttt{forest\_fused\_folds.cuh} & \texttt{k\_fold\_values}, \texttt{k\_fold64\_*} & 188.75\,KiB & \textbf{48.75\,KiB} & Inherits 256\,B \texttt{Form<S>::shared}; \texttt{static\_assert} \\
+\texttt{forest\_fused\_second.cuh} & \texttt{ff::k\_second\_range} & 162.0\,KiB (2x) & \textbf{81.0\,KiB} (1x) & Single-buffer \texttt{PAIR + 8*NEAR}; sync tile loop \\
+\texttt{hiding/tails.cuh} & \texttt{k\_tails} & $\sim$52.8\,KiB & \textbf{$\sim$52.8\,KiB} & Already $\le$96\,KiB; guarded by \texttt{static\_assert} \\
+\texttt{experts\_in\_one\_launch.cuh} & \texttt{pk::k\_grouped\_blocks} & $>$99\,KiB & \textbf{Disabled} & Falls back cleanly to standard exact decode + GEMM \\
+\bottomrule
+\end{tabularx}
+\end{table}

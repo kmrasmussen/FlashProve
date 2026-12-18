@@ -1,0 +1,86 @@
+\section{Formal Security \& Differential Verification}
+\label{sec:security}
+
+\subsection{Machine-Checked Lean~4 Verification Architecture}
+\label{sec:security-lean}
+
+We structure our Lean~4~\cite{moura2021lean4} formalization into two packages:
+(1)~\texttt{kv-prove/} (Mathlib-free, \textbf{600 theorems}, 0~\texttt{sorry}), containing the executable prover, verifier, incremental-vs-full equivalence proofs, completeness proofs, extrinsic prover-to-cost theorems, and asymptotic bounds; and
+(2)~\texttt{kv-prove-soundness/} (Mathlib-backed, \textbf{544 theorems} across 10 modules, 0~\texttt{sorry}), which imports \FlashProve{}'s compiled \texttt{.olean} security library (\texttt{Alg.SumCheck}, \texttt{Alg.Lookup}, \texttt{Cb.BCHKS46RowsAt}, \texttt{Hash.MerklePure}, \texttt{fold\_chain}, \texttt{cmsRA\_binding\_at}, \texttt{Enc.Props.hides\_table}, \texttt{SC.Prover.masked\_sc\_on}, \texttt{LookupSim}, and \texttt{Rom.OComp}) to establish end-to-end 3-pillar security and raw-byte ROM verification.
+
+\begin{table}[t]
+\centering
+\caption{Summary of all 10 machine-checked formal security modules in \texttt{kv-prove-soundness/Soundness/} (544 theorems total, 0~\texttt{sorry}, strictly standard Lean~4 axioms \texttt{[propext, Classical.choice, Quot.sound]}).}
+\label{tab:soundness-modules}
+\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{@{}l r l X@{}}
+\toprule
+\textbf{Module} & \textbf{Thms} & \textbf{Pillar / Scope} & \textbf{Key Proved Theorems \& Explicit Error Bounds} \\
+\midrule
+\texttt{Bridges.lean} & 20 & Algebraic / ROM bridges & Maps \texttt{OnBytes.E} to \texttt{Cb.Gl.E}; lifts \texttt{verifySumcheck} to \texttt{RoundFormat.count\_bad\_le}, \texttt{verifyLogUp} to \texttt{Alg.Lookup}, and Merkle paths to \texttt{Compile.climbF}. \\
+\texttt{KVFoldSound.lean} & 11 & Pillar 1: Past-KV binding & \texttt{kvFold\_sound}: binds Turn-$t$ cross-turn attention to extracted $(K_{\le t-1}, V_{\le t-1})$ via \texttt{BCHKS46RowsAt} + \texttt{MerklePure} with error $\le \frac{t-2}{|\Ext|} + \varepsilon_{\mathrm{RS}} + \varepsilon_{\mathrm{Merkle}}$. \\
+\texttt{MultiTurnSound.lean} & 30 & Pillar 1: Multi-turn comp. & \texttt{intToE\_injective\_of\_abs\_lt}, \texttt{singleTurnStepSound\_of\_primitives}, \texttt{multiTurnSound\_underPolicy} ($\le N\varepsilon_{\mathrm{turn}} + \varepsilon_{\mathrm{weight}}$), exact \& span-adaptive corollaries. \\
+\texttt{ZeroKnowledge.lean} & 13 & Pillar 3: ZK / hiding & \texttt{kvBlock\_hides\_across\_turns} (exact uniformity for $\le r_{\mathrm{KV}}$ queries via \texttt{hides\_table}), \texttt{multiTurn\_hvzk}, refusal \& budget preservation. \\
+\texttt{OnBytesKV.lean} & 82 & Byte-level KV $\RomOComp$ & Canonical LE codecs with injective \texttt{decode\_encode\_roundtrip} for KV commitments/openings; \texttt{kvFoldBytes\_sound} inside $\RomOComp$. \\
+\texttt{OnBytesTurn.lean} & 112 & Byte-level Turn $\RomOComp$ & End-to-end codecs for \texttt{TurnVerdict}/\texttt{SuccinctTurnProof}; \texttt{refusedTurnBytes\_empty} ($0\text{ B}$); \texttt{multiTurnSoundBytes\_exact}, \texttt{\_spanAdaptive}. \\
+\texttt{CrossLayerSound.lean} & 64 & Cross-layer batched IOP & RLC soundness $\le (L-1)/|\Ext|$, batched masked sumcheck HVZK, single-query-set Trace PCS hiding, and full $\RomOComp$ byte-stream soundness. \\
+\texttt{LSMReblindSound.lean} & 60 & Unbounded LSM re-blinding & Degree-1 merge binding $\le 1/|\Ext|$ ($\le (\lfloor\log_2 t\rfloor + 1)/|\Ext|$ per turn), unbounded-$N$ hiding (\texttt{m47a\_reblindedBlock\_hides\_unbounded}), and $\RomOComp$. \\
+\texttt{VirtualTraceSound.lean} & 58 & Virtual res.\ \& KV dedup & MLE residual linearity (\texttt{mle\_add\_linearity\_three}), Schwartz--Zippel $\le v/|\Ext|$, $(K,V)$ cross-commitment binding, reduced-row ZK, and $\RomOComp$. \\
+\texttt{M48Sound.lean} & 94 & Batched KV + Pooled LogUp & Cross-layer KV RLC ($\le (2L-1)/|\Ext|$, $\le (LB-1)/|\Ext|$), 4-table pooled LogUp pole cancellation ($\le (|T|+|S_{\mathrm{out}}|-1)/|\Ext|$), single-limb $\Fp$ injectivity, and $\RomOComp$. \\
+\midrule
+\textbf{Total} & \textbf{544} & \textbf{All 3 Pillars + $\RomOComp$} & \textbf{0 \texttt{sorry}}, strictly standard axioms; accompanied by \textbf{600} theorems in \texttt{kv-prove/}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:soundness-modules} summarizes all 10 security modules.
+Every protocol optimization obeys a strict \emph{extrinsic verification discipline}: we prove completeness, soundness, zero-knowledge, and canonical little-endian byte-stream equivalence in $\RomOComp$ directly against the executable Lean verifier definitions, and we audit \texttt{\#print axioms} across all theorems to confirm only \texttt{[propext, Classical.choice, Quot.sound]} (with zero unproven coding-theory conjectures).
+
+\begin{theorem}[Multi-Turn Raw-Byte Soundness in $\RomOComp$]
+\label{thm:multiturn-sound}
+For any $N$-turn session under a $\SpanPolicy$ sequence (including all-\texttt{.exact} and span-adaptive \texttt{\textless{}tool\_call\textgreater{}} policies), if the raw-byte verifier \texttt{verifyTurnM48BytesROM} accepts all $N$ turns against weight commitment $\CM$, then either the model's exact integer execution matches every turn's policy or the prover broke at least one underlying primitive with total probability bounded by
+\[
+  \Pr[\text{forge}] \;\le\; N \cdot \varepsilon_{\mathrm{turn}}(L, B, v, q, |T|) \;+\; \varepsilon_{\mathrm{weight}},
+\]
+where $\varepsilon_{\mathrm{turn}}$ sums the explicit Schwartz--Zippel terms for cross-layer RLC ($\frac{L-1}{|\Ext|}$), virtual residuals ($\frac{v}{|\Ext|}$), LSM re-blinding ($\frac{\lfloor\log_2 t\rfloor+1}{|\Ext|}$), cross-layer KV RLC ($\frac{2L+LB-2}{|\Ext|}$), 4-table pooled LogUp pole cancellation ($\sum_{k=1}^4 \frac{|T_k| + |S_{\mathrm{out},k}| - 1}{|\Ext|}$), sumcheck round bounds, RS proximity (\texttt{Cb.BCHKS46RowsAt}), and BLAKE2b Merkle binding (\texttt{Hash.MerklePure}).
+\end{theorem}
+
+\begin{theorem}[Unbounded-Horizon Multi-Turn Zero-Knowledge]
+\label{thm:multiturn-zk}
+Under \texttt{.exact} matching and enforced query budgets (\texttt{BudgetState.withinBudget}), every accepted turn proof emits $0\text{ B}$ of clear intermediate activations and every refused turn emits $0\text{ B}$ (\texttt{refusedEmpty}). With explicit LSM re-blinding, each level-$\ell$ KV block carries $r_\ell = 2^\ell q$ fresh uniform RS mask symbols and retires after at most $2^\ell$ turns, preserving exact column uniformity via \texttt{Enc.Props.hides\_table} for arbitrarily large turn horizons $N \to \infty$ with zero static Turn-1 cap.
+\end{theorem}
+
+\subsection{A Real Forgery Bug Caught by Formalization}
+\label{sec:security-bug}
+
+During formalization of \texttt{MultiTurnSound.lean}, 29 of 30 frozen theorem statements discharged on the first pass, while the 30th (\texttt{singleTurnStepSound\_of\_primitives}) proved \emph{unprovable because it was false as stated}.
+Our earlier prototype verifier checked argmax policy compliance on raw \texttt{Int} logits while the final-head sumcheck bound \texttt{matrixToE proof.logits} only modulo $\pGold = 2^{64} - 2^{32} + 1$.
+A malicious prover could add $\pGold$ to a non-argmax token's integer logit to forge an arbitrary output token while still passing the field-level head sumcheck.
+(Anthropic's base \FlashProve{} is unaffected because its Second Chain range-checks all tensors.)
+We patched all verifier versions with mandatory $(-\pGold/2, \pGold/2)$ range checks on proved logits and $< \pGold$ LogUp bounds, proved \texttt{intToE\_injective\_of\_abs\_lt}, added an explicit mod-$\pGold$ wraparound attack test (11/11 adversarial attacks rejected), and discharged the theorem.
+
+\subsection{Bit-for-Bit CUDA$\leftrightarrow$Lean~4 Differential Testing}
+\label{sec:security-diff}
+
+Formal security of a Lean specification does not by itself rule out divergence in GPU CUDA kernels.
+We built a bit-for-bit differential test harness (\texttt{prover/tests/cuda\_lean\_diff\_vectors.cu} $\leftrightarrow$ \texttt{KVProve/DiffTest.lean}) executed on real NVIDIA L4 (\texttt{sm\_89}) silicon and archived as compile-time kernel-checked Lean~4 \texttt{decide} theorems across \textbf{52/52 checks in 7 categories}:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item Goldilocks base field $\Fp$ (\texttt{addF}, \texttt{subF}, \texttt{mulF}): $8 \times 3 = 24$ checks.
+  \item Cubic extension $\Ext = \Fp[X]/(X^3-2)$ (\texttt{mulE}, \texttt{foldPairE}): $4 \times 2 = 8$ checks.
+  \item 16-element multilinear extension (\texttt{evalMLE}): 1 check.
+  \item 16-element sumcheck round-0 polynomial (\texttt{g(0), g(1), g(2)}): 3 checks.
+  \item Domain-separated BLAKE2b-256 transcript (\texttt{init}, \texttt{seal}): 2 checks.
+  \item 16-leaf BLAKE2b Merkle tree (\texttt{build}, \texttt{root}, \texttt{openCol}, \texttt{verifyPath}): 9 checks.
+  \item Negative 1-bit tamper controls ($\Fp$, $\Ext$, seal, root, sibling): 5 checks (all rejected).
+\end{enumerate}
+All 52/52 checks match with zero bit divergence; any future regression in Lean algebraic or cryptographic primitives fails \texttt{lake build} at compile time.
+
+\subsection{Honest Scope \& Trust Assumptions}
+\label{sec:security-scope}
+
+\KVProve{} relies on four explicit assumptions:
+(1)~the Random Oracle Model instantiated with BLAKE2b-256;
+(2)~the Lean~4 kernel and standard axioms \texttt{[propext, Classical.choice, Quot.sound]};
+(3)~honest operator enforcement of \FlashProve{}'s operational duties (verifying before releasing proofs and never rolling back secret seeds or query counters); and
+(4)~signing-key integrity for $\ProviderManifest$ and $\InputReceipt$ when external authentication is enabled.
+Matching \FlashProve{}'s own specification, formal zero-knowledge holds under \texttt{.exact} matching; under \texttt{.clippedGap}, an adaptive client can probe score gaps to leak last-layer linear maps. Moreover, \FlashProve{}'s exact integer model disagrees with BF16 serving on $\approx 6.8\%$ of top tokens, so long critical code-generation spans requiring $\mathrm{cap} = 0$ without false rejects should be decoded using the exact integer model.

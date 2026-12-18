@@ -1,0 +1,7 @@
+\begin{abstract}
+Static verifiable LLM inference (e.g., \FlashProve{}) cannot cryptographically gate live multi-turn agentic tool calls, while naive per-turn re-proving incurs $\Theta(N^2 c)$ activation and $\Theta(N^3 c^2)$ attention blowup.
+We present \KVProve{}, an incremental multi-turn protocol over \FlashProve{} that proves each turn live against blinded, append-only KV-cache commitments without recursive SNARKs or TEEs, matching optimal $\Theta(Nc)$ activation and $\Theta(N^2 c^2)$ attention bounds.
+\KVProve{} combines binary LSM KV compaction with explicit re-blinding for unbounded horizons, cross-layer batched sumchecks and KV openings, virtualized residuals, single-limb $\Fp$ packing with 4-table pooled LogUp, post-quantum hash-based tool gating, and a bit-exact \texttt{sm\_89} CUDA port.
+We machine-check 1{,}144 Lean~4 theorems (544 security/$\RomOComp$, 600 protocol/cost; 0~\texttt{sorry})---catching a real mod-$\pGold$ logit-wraparound forgery bug---and 52/52 CUDA$\leftrightarrow$Lean checks on L4 silicon.
+Calibrated H100 projections reach 0.88\,s on Maverick 400B ($7.66\times$ vs.\ naive, $1.03\times$ vs.\ one-shot); initial real-silicon RTX~4090 benchmarks verify in 0.924\,s (4.15\,MB proof).
+\end{abstract}
