@@ -7,8 +7,17 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include "common/blake2b_f.h"
+
+#define CUDA_CHECK(expr) do { \
+    cudaError_t _e = (expr); \
+    if (_e != cudaSuccess) { \
+        fprintf(stderr, "CUDA ERROR %s:%d: %s\n", __FILE__, __LINE__, cudaGetErrorString(_e)); \
+        exit(1); \
+    } \
+} while (0)
 
 using u64 = uint64_t;
 constexpr u64 GL64_P = 0xFFFFFFFF00000001ULL;
@@ -144,16 +153,16 @@ int main() {
     printf("  Naive / Unmodified FP: 251,904 trace elems/tok | M4.8 Incremental: 124,928 trace elems/tok + 65,536 KV elems/tok\n\n");
 
     GPUWorkBufs B;
-    cudaMalloc(&B.d_ntt,  (size_t)B.ntt_cap * sizeof(u64));
-    cudaMalloc(&B.d_bin,  (size_t)B.sub_cap * 1024 * sizeof(Digest32));
-    cudaMalloc(&B.d_bout, (size_t)B.sub_cap * sizeof(Digest32));
-    cudaMalloc(&B.d_P,    (size_t)2 * B.sc_cap * sizeof(Ext3));
-    cudaMalloc(&B.d_Q,    (size_t)2 * B.sc_cap * sizeof(Ext3));
-    cudaMalloc(&B.d_sout, (size_t)128 * 4 * sizeof(Ext3));
+    CUDA_CHECK(cudaMalloc(&B.d_ntt,  (size_t)B.ntt_cap * sizeof(u64)));
+    CUDA_CHECK(cudaMalloc(&B.d_bin,  (size_t)B.sub_cap * 1024 * sizeof(Digest32)));
+    CUDA_CHECK(cudaMalloc(&B.d_bout, (size_t)B.sub_cap * sizeof(Digest32)));
+    CUDA_CHECK(cudaMalloc(&B.d_P,    (size_t)2 * B.sc_cap * sizeof(Ext3)));
+    CUDA_CHECK(cudaMalloc(&B.d_Q,    (size_t)2 * B.sc_cap * sizeof(Ext3)));
+    CUDA_CHECK(cudaMalloc(&B.d_sout, (size_t)128 * 4 * sizeof(Ext3)));
 
     // Warmup
     run_trace_commit_and_sc(B, 1 << 20, 1 << 18);
-    cudaDeviceSynchronize();
+    CUDA_CHECK(cudaDeviceSynchronize());
 
     const size_t c = 128;
     const size_t L = 32, H = 32;
@@ -187,24 +196,29 @@ int main() {
             size_t past_plus_cur = (size_t)t * c;
             // New chunk trace + new KV commitment (warm in VRAM, zero re-encoding of past KV!)
             run_trace_commit_and_sc(B, c * (elems_m48 + elems_kv), L * H * c * past_plus_cur);
-            // Cross-layer batched past-KV opening (1 batched RLC fold over past blocks)
+            // Cross-layer batched past-KV opening (1 batched RLC fold over past blocks, chunked to sc_cap)
             if (t > 1) {
-                k_ext3_sumcheck<<<128 * 4, 256>>>(B.d_P, B.d_Q, B.d_sout, (int)(c * elems_kv / 4), 2);
+                size_t kv_pairs = c * elems_kv / 4;
+                while (kv_pairs > 0) {
+                    int chunk = (int)std::min<size_t>(kv_pairs, B.sc_cap);
+                    k_ext3_sumcheck<<<128 * 4, 256>>>(B.d_P, B.d_Q, B.d_sout, chunk, 2);
+                    kv_pairs -= chunk;
+                }
             }
         }
-        cudaEventRecord(e); cudaEventSynchronize(e);
-        float ms_m48 = 0; cudaEventElapsedTime(&ms_m48, s, e);
+        CUDA_CHECK(cudaEventRecord(e)); CUDA_CHECK(cudaEventSynchronize(e));
+        float ms_m48 = 0; CUDA_CHECK(cudaEventElapsedTime(&ms_m48, s, e));
 
         // 4. Naive Repeated FlashProve: Turn t=1..N re-proves ALL t*c tokens from scratch!
-        cudaEventRecord(s);
+        CUDA_CHECK(cudaEventRecord(s));
         for (int t = 1; t <= N; ++t) {
             size_t len = (size_t)t * c;
             run_trace_commit_and_sc(B, len * elems_fp, L * H * len * len / 2);
         }
-        cudaEventRecord(e); cudaEventSynchronize(e);
-        float ms_naive = 0; cudaEventElapsedTime(&ms_naive, s, e);
+        CUDA_CHECK(cudaEventRecord(e)); CUDA_CHECK(cudaEventSynchronize(e));
+        float ms_naive = 0; CUDA_CHECK(cudaEventElapsedTime(&ms_naive, s, e));
 
-        printf("%4d | %8.2f s | %8.2f s | %8.2f s | %8.2f s | %10.2fx | %10.2fx\n",
+        printf("%4d | %7.3f s | %7.3f s | %7.3f s | %7.3f s | %10.2fx | %10.2fx\n",
                N, ms_onesh_fp/1000.0f, ms_onesh_f2/1000.0f, ms_m48/1000.0f, ms_naive/1000.0f,
                ms_m48 / ms_onesh_fp, ms_naive / ms_m48);
     }
