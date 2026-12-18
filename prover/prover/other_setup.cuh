@@ -35,6 +35,7 @@ inline int Prover::setup_attention_forks() {
         fork_memory.setup_single(NGr + 1 + (int)AO.size());
         AP &p = Hd->A.P.p;
         p.lt = lt;
+        p.P = kv_has_in ? args.pos_offset : 0;
         p.lB = policy["lB"];
         p.H = H;
         p.lgk = l2i(Gk);

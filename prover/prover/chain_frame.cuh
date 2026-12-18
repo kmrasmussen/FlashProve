@@ -224,7 +224,7 @@ inline void Prover::chain_begin_request() {
   for (uint32_t word : g_slot_entered->tokens)
     for (int b = 0; b < 4; b++) file_words.push_back((blk::u8)(word >> (8 * b)));
   // The statement: the batch's leaf table (`IndexName`), that table's number, the request, its words.
-  blk::bind_request_statement(*binder, x, opening_of_the_batch->table, opening_of_the_batch->entry, words, file_words);
+  blk::bind_request_statement(*binder, x, opening_of_the_batch->table, opening_of_the_batch->entry, words, file_words, kv_first_bind);
   explicit_bzero(file_words.data(), file_words.size()); // this copy alone: the binder's list and x.file_words hold the words until they are freed
   g_slot_entered->part.lin = x.lin;
   const ChainPublic bound{x.lin.codes, x.shape, x.layout};

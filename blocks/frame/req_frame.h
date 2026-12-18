@@ -15,8 +15,11 @@
 // content. The result must still pass req_fault() and req_layout_fault(): nothing here checks that
 // blocks are aligned, stay inside their array and group, do not overlap and cover their arrays.
 #pragma once
+#include <algorithm>
 #include <cstdio>
+#include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "base.h"
@@ -103,11 +106,176 @@ inline const char *layout_read(const std::string &text, LayoutLines &out) {
   return nullptr;
 }
 
+// Deterministic buddy-allocator repack for groups whose array dimensions changed (e.g., KV-Prove P > 0
+// rectangular attention arrays). Matches prover/tools/pack_layout.py::lay() identically.
+inline bool repack_group_buddy(unsigned link, unsigned moment, unsigned group,
+                               const std::vector<std::tuple<unsigned, u64, u64, bool>> &arrays, u64 places,
+                               u64 &out_rows, std::vector<LayoutBlock> &out_blocks) {
+  auto pieces = [](u64 n) {
+    std::vector<std::pair<u64, unsigned>> out;
+    u64 at = 0;
+    for (int bit = 62; bit >= 0; bit--) {
+      if ((n >> bit) & 1ull) {
+        out.push_back({at, (unsigned)bit});
+        at += 1ull << bit;
+      }
+    }
+    return out;
+  };
+  u64 total = 0;
+  for (const auto &a : arrays) total += std::get<1>(a) * std::get<2>(a);
+  out_rows = (total + places - 1) / places;
+  if (!out_rows || (out_rows >> 32)) return false;
+
+  struct Item {
+    unsigned array;
+    u64 r_u;
+    unsigned a_u;
+    u64 k_w;
+    unsigned e_w;
+    bool low;
+    bool operator>(const Item &o) const {
+      return std::tie(array, r_u, a_u, k_w, e_w, low) > std::tie(o.array, o.r_u, o.a_u, o.k_w, o.e_w, o.low);
+    }
+  };
+  struct Free {
+    u64 r0;
+    unsigned br;
+    u64 j0;
+    unsigned bj;
+    bool operator>(const Free &o) const {
+      return std::tie(r0, br, j0, bj) > std::tie(o.r0, o.br, o.j0, o.bj);
+    }
+  };
+  std::vector<Item> items[64];
+  for (const auto &a : arrays) {
+    for (auto [r_u, a_u] : pieces(std::get<1>(a)))
+      for (auto [k_w, e_w] : pieces(std::get<2>(a)))
+        items[a_u + e_w].push_back(Item{std::get<0>(a), r_u, a_u, k_w, e_w, std::get<3>(a)});
+  }
+  std::vector<Free> free_reg[64];
+  for (auto [j0, bj] : pieces(places))
+    for (auto [r0, br] : pieces(out_rows)) free_reg[br + bj].push_back(Free{r0, br, j0, bj});
+  for (int s = 0; s < 64; s++) std::sort(free_reg[s].begin(), free_reg[s].end(), std::greater<Free>());
+
+  out_blocks.clear();
+  for (int size = 63; size >= 0; size--) {
+    std::sort(items[size].begin(), items[size].end(), std::greater<Item>());
+    while (!items[size].empty()) {
+      Item item = items[size].back();
+      items[size].pop_back();
+      int room = size;
+      while (room < 64 && free_reg[room].empty()) room++;
+      if (room == 64) {
+        if (size == 0) return false;
+        const bool columns = item.low ? (item.e_w > 0) : (item.a_u == 0);
+        for (int half = 1; half >= 0; half--) {
+          if (columns)
+            items[size - 1].push_back(
+                Item{item.array, item.r_u, item.a_u, item.k_w + ((u64)half << (item.e_w - 1)), item.e_w - 1, item.low});
+          else
+            items[size - 1].push_back(
+                Item{item.array, item.r_u + ((u64)half << (item.a_u - 1)), item.a_u - 1, item.k_w, item.e_w, item.low});
+        }
+        continue;
+      }
+      Free fr = free_reg[room].back();
+      free_reg[room].pop_back();
+      while (room > size) {
+        room--;
+        if (fr.br) {
+          fr.br--;
+          free_reg[room].push_back(Free{fr.r0 + (1ull << fr.br), fr.br, fr.j0, fr.bj});
+        } else {
+          fr.bj--;
+          free_reg[room].push_back(Free{fr.r0, 0, fr.j0 + (1ull << fr.bj), fr.bj});
+        }
+      }
+      LayoutBlock lb;
+      lb.link = link;
+      lb.moment = moment;
+      lb.group = group;
+      lb.array = item.array;
+      lb.at.first_i = item.r_u;
+      lb.at.bits_i = item.a_u;
+      lb.at.first_c = item.k_w;
+      lb.at.bits_c = item.e_w;
+      lb.at.i_is_low = item.low;
+      lb.at.first_row = fr.r0;
+      lb.at.first_place = fr.j0;
+      lb.at.row_bits = fr.br;
+      lb.at.place_bits = fr.bj;
+      out_blocks.push_back(lb);
+    }
+  }
+  return true;
+}
+
 // Fills shape.link and layout, checking the file against the declared arrays; the rest of the shape
 // is the caller's. Set shape.code and shape.mask_code first: each oracle message copies them. Each
 // `ReqLink::plain` (number of unmasked scalars) is reset to 0. answers: the number of answers to
 // each oracle message's out-of-domain sample; req_fault() requires shape.answers to equal it.
-inline const char *req_frame(const std::vector<FrameLink> &links, const LayoutLines &file, unsigned answers, ReqShape &shape, ReqLayout &layout) {
+inline const char *req_frame(const std::vector<FrameLink> &links, const LayoutLines &file_in, unsigned answers, ReqShape &shape, ReqLayout &layout) {
+  LayoutLines repacked;
+  const LayoutLines *file_ptr = &file_in;
+  {
+    // Detect if any (link, moment, group) has an array whose size differs from file_in's blocks
+    // (e.g., KV-Prove P > 0 rectangular attention arrays). When P == 0, nothing mismatches and file_in is used verbatim.
+    using GKey = std::tuple<unsigned, unsigned, unsigned>;
+    std::map<std::tuple<unsigned, unsigned, unsigned>, std::map<unsigned, std::pair<u64, bool>>> grp_area;
+    u64 max_end_place = 0;
+    for (const LayoutBlock &b : file_in.blocks) {
+      const u64 end_p = b.at.first_place + (1ull << b.at.place_bits);
+      if (end_p > max_end_place) max_end_place = end_p;
+      auto &ent = grp_area[{b.link, b.moment, b.group}][b.array];
+      if (ent.first == 0) ent.second = b.at.i_is_low;
+      ent.first += (1ull << b.at.bits_i) * (1ull << b.at.bits_c);
+    }
+    std::map<GKey, bool> need_repack;
+    bool any_repack = false;
+    for (const auto &[gk, amap] : grp_area) {
+      const unsigned l = std::get<0>(gk), m = std::get<1>(gk);
+      if (l >= links.size() || m >= links[l].moment.size()) continue;
+      for (const auto &[arr_idx, info] : amap) {
+        if (arr_idx >= links[l].moment[m].size()) continue;
+        const FrameArray &fa = links[l].moment[m][arr_idx];
+        if (fa.rows * fa.columns != info.first) {
+          need_repack[gk] = true;
+          any_repack = true;
+        }
+      }
+    }
+    if (any_repack && max_end_place > 0) {
+      unsigned log_ell = 0;
+      while ((1ull << log_ell) < max_end_place) log_ell++;
+      u64 free_p = 16;
+      while (free_p < 3ull * answers + 1) free_p <<= 1;
+      const u64 places = (1ull << log_ell) - free_p;
+      repacked.groups = file_in.groups;
+      std::map<GKey, std::vector<LayoutBlock>> new_blocks;
+      for (LayoutGroup &g : repacked.groups) {
+        const GKey gk{g.link, g.moment, g.group};
+        if (!need_repack[gk]) continue;
+        std::vector<std::tuple<unsigned, u64, u64, bool>> arrs;
+        for (const auto &[arr_idx, info] : grp_area[gk]) {
+          const FrameArray &fa = links[g.link].moment[g.moment][arr_idx];
+          arrs.push_back({arr_idx, fa.rows, fa.columns, info.second});
+        }
+        u64 rows_new = 0;
+        if (!repack_group_buddy(g.link, g.moment, g.group, arrs, places, rows_new, new_blocks[gk]))
+          return "repack_group_buddy failed for resized attention group";
+        g.rows = rows_new;
+      }
+      for (const LayoutBlock &b : file_in.blocks) {
+        const GKey gk{b.link, b.moment, b.group};
+        if (!need_repack[gk]) repacked.blocks.push_back(b);
+      }
+      for (const auto &[gk, blks] : new_blocks)
+        for (const LayoutBlock &b : blks) repacked.blocks.push_back(b);
+      file_ptr = &repacked;
+    }
+  }
+  const LayoutLines &file = *file_ptr;
   shape.link.clear(), layout.link.clear();
   std::vector<std::vector<std::vector<size_t>>> message;  // [link][moment][group]: the oracle message's number in its link
   for (const FrameLink &l : links) {

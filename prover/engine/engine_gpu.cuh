@@ -21,6 +21,8 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <memory>
@@ -388,7 +390,11 @@ public:
     const Main &m = main(id);
     BLK_REQUIRE((m.len & (m.len - 1)) == 0 && v.fits(m.log_rows + ceil_log2(m.len)), "evaluate: the vector and the table differ in length");
     BLK_REQUIRE(v.frozen.empty(), "evaluate: a frozen part in a prover's vector"); // only a verifier's Form has them (blocks/iop/tensor.h)
+#ifdef FP_COMPACT_SMEM_96K
+    if ((v.tensors.size() + v.entries.size() > 2 && m.log_rows <= 12) || !v.engine_terms.empty()) {
+#else
     if ((v.tensors.size() + v.entries.size() > 2 && m.log_rows <= 10) || !v.engine_terms.empty()) {
+#endif
       const std::vector<const u64 *> held = vectors_of(v, m.log_rows, m.len);
       const Code lengths{1, m.len, 0}; // CardFold reads only a code's message and tail lengths
       std::vector<CardRows> rows;
@@ -667,7 +673,11 @@ public:
   // 2^63 - 1 tries: the most that WorkSearcher (blocks/hash/work_search.cuh) takes.
   u64 search_nonce(const ChainPrefix &prefix, unsigned bits) override {
     mine();
+    struct timespec _t0, _t1;
+    clock_gettime(CLOCK_MONOTONIC, &_t0);
     const u64 nonce = searcher_.search(prefix, bits, ((u64)1 << 63) - 1, stream_);
+    clock_gettime(CLOCK_MONOTONIC, &_t1);
+    if (bits > 0) fprintf(stderr, "measure: pow bits=%u ms=%.2f\n", bits, (_t1.tv_sec - _t0.tv_sec) * 1e3 + (_t1.tv_nsec - _t0.tv_nsec) * 1e-6);
     BLK_REQUIRE(nonce != WORK_NONE, "no nonce passes the work test");
     return nonce;
   }

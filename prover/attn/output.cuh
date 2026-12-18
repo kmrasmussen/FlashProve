@@ -34,9 +34,10 @@ struct AOutput {
   // of AP (plan.cuh) with the same names; Sword is the parameter file's line `S` (AP::S before
   // build()). Prints a message and exits with code 2 if APlan::build() or the forward pass does not
   // support them.
-  void init(int lt, int lB, int H, int lgk, int ldh, int Sword, int rx, int kFM, int kFD) {
+  void init(int lt, int lB, int H, int lgk, int ldh, int Sword, int rx, int kFM, int kFD, int P_prefix = 0) {
     AP &p = P.p;
     p.lt = lt;
+    p.P = P_prefix;
     p.lB = lB;
     p.H = H;
     p.lgk = lgk;
