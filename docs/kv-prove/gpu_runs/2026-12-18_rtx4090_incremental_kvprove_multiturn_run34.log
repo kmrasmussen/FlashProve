@@ -1,0 +1,67 @@
+python3 -u /tmp/run_phase3d.py 2>&1 | tee /tmp/phase3d_run34.log
+exit
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+python3 -u /tmp/run_phase3d.py 2>&1 | tee /tmp/phase3d_run34.log
+exit
+
+-- RUNPOD.IO --
+Enjoy your Pod #igaaoblhlxrt39 ^_^
+
+python3 -u /tmp/run_phase3d.py 2>&1 | tee /tmp/phase3d_run34.log
+exit
+^@python3 -u /tmp/run_phase3d.py 2>&1 | tee /tmp/phase3d_run34.log
+exit
+^@groups: cannot find name for group ID 109
+ _____                             _ 
+|  __ \                           | |
+| |__) |   _ _ __  _ __   ___   __| |
+|  _  / | | | '_ \| '_ \ / _ \ / _` |
+| | \ \ |_| | | | | |_) | (_) | (_| |
+|_|  \_\__,_|_| |_| .__/ \___/ \__,_|
+                  | |                
+                  |_|                
+For detailed documentation and guides, please visit:
+https://docs.runpod.io/
+and https://blog.runpod.io
+
+root@ca9c9f07008c:/# python3 -u /tmp/run_phase3d.py 2>&1 | tee /tmp/phase3d_run344.log
+[BACKWARD-COMPAT M0_Small_T64] cp_prove rc=0 (2.873s) | cp_verify rc=0 verdict=YES
+
+================ M0_Small_T64: 8-TURN INCREMENTAL KV-PROVE (c=64) ================
+Turn 1 (P=  0->T= 64) | wall=2.927s pure=962ms [waves=616 cls=133 attn=81 rect_fwd=0.00 fold=300 pow28=177] | VRAM=4878 MiB | verify=1.724s (YES, rc=0) | proof=4153172 B | ckpt=524344 B | H_out=a23557cac1c8...
+Turn 2 (P= 64->T=128) | wall=3.624s pure=1733ms [waves=1328 cls=875 attn=80 rect_fwd=740.91 fold=360 pow28=215] | VRAM=4880 MiB | verify=1.725s (YES, rc=0) | proof=4141196 B | ckpt=1048632 B | H_out=947266e87aa9...
+Turn 3 (P=128->T=192) | wall=4.025s pure=2121ms [waves=1794 cls=1332 attn=80 rect_fwd=1196.31 fold=259 pow28=119] | VRAM=4880 MiB | verify=1.718s (YES, rc=0) | proof=4155084 B | ckpt=1572920 B | H_out=5162c8e803f7...
+Turn 4 (P=192->T=256) | wall=4.446s pure=2510ms [waves=2250 cls=1794 attn=81 rect_fwd=1656.41 fold=216 pow28=70] | VRAM=4882 MiB | verify=1.725s (YES, rc=0) | proof=4156932 B | ckpt=2097208 B | H_out=203761bc9043...
+Turn 5 (P=256->T=320) | wall=5.025s pure=3130ms [waves=2701 cls=2247 attn=80 rect_fwd=2109.42 fold=352 pow28=226] | VRAM=4882 MiB | verify=1.736s (YES, rc=0) | proof=4157836 B | ckpt=2621496 B | H_out=54345593f867...
+Turn 6 (P=320->T=384) | wall=5.497s pure=3583ms [waves=3169 cls=2704 attn=83 rect_fwd=2557.23 fold=347 pow28=219] | VRAM=4884 MiB | verify=1.725s (YES, rc=0) | proof=4148764 B | ckpt=3145784 B | H_out=f63317bb3308...
+Turn 7 (P=384->T=448) | wall=5.863s pure=3935ms [waves=3636 cls=3159 attn=98 rect_fwd=3001.40 fold=247 pow28=111] | VRAM=4884 MiB | verify=1.721s (YES, rc=0) | proof=4160444 B | ckpt=3670072 B | H_out=7a0f2054d62b...
+Turn 8 (P=448->T=512) | wall=6.420s pure=4416ms [waves=4061 cls=3593 attn=82 rect_fwd=3443.70 fold=310 pow28=180] | VRAM=4886 MiB | verify=1.738s (YES, rc=0) | proof=4160548 B | ckpt=4194360 B | H_out=afff1e3a870e...
+[M0_Small_T64] SPOOL (P=192, 4 reqs) | total_wall=12.054s | warm_pure_avg=2472.3ms | batches_ms=[2615.0, 2484.0, 2549.0, 2384.0] | VRAM=4894 MiB
+--- [M0_Small_T64] TAMPER TESTS (4 adversarial checks) ---
+  [Tamper 1: 1-bit flip in -kv-in file] cp_prove rc=1 (expected !=0) -> PASS (REJECTED)
+  [Tamper 2: 1-bit flip in -kv-in-hash] cp_verify rc=1 verdict=NO: proof-refused (expected NO, rc=1) -> PASS (REJECTED)
+  [Tamper 3: 1-bit flip in -kv-out-hash] cp_verify rc=1 verdict=NO: proof-refused (expected NO, rc=1) -> PASS (REJECTED)
+  [Tamper 4: wrong -pos-offset 128 vs 64] cp_verify rc=1 verdict=NO: proof-refused (expected NO, rc=1) -> PASS (REJECTED)
+
+================ M3_1B_T64: 8-TURN INCREMENTAL KV-PROVE (c=64) ================
+Turn 1 (P=  0->T= 64) | wall=6.321s pure=2638ms [waves=2001 cls=417 attn=179 rect_fwd=0.00 fold=565 pow28=86] | VRAM=6920 MiB | verify=4.499s (YES, rc=0) | proof=7630684 B | ckpt=4194360 B | H_out=dacc103385e0...
+Turn 2 (P= 64->T=128) | wall=8.056s pure=4256ms [waves=3499 cls=1894 attn=181 rect_fwd=1462.60 fold=685 pow28=199] | VRAM=6930 MiB | verify=4.470s (YES, rc=0) | proof=7632324 B | ckpt=8388664 B | H_out=ce9bbb72c79f...
+Turn 3 (P=128->T=192) | wall=9.083s pure=5244ms [waves=4481 cls=2833 attn=181 rect_fwd=2387.33 fold=689 pow28=206] | VRAM=6938 MiB | verify=4.488s (YES, rc=0) | proof=7635124 B | ckpt=12582968 B | H_out=ebe2faf49af8...
+Turn 4 (P=192->T=256) | wall=9.854s pure=6122ms [waves=5355 cls=3762 attn=180 rect_fwd=3287.62 fold=694 pow28=214] | VRAM=6946 MiB | verify=4.452s (YES, rc=0) | proof=7625332 B | ckpt=16777272 B | H_out=48e0c892c88d...
+Turn 5 (P=256->T=320) | wall=10.888s pure=7063ms [waves=6291 cls=4685 attn=185 rect_fwd=4183.02 fold=698 pow28=198] | VRAM=6922 MiB | verify=4.492s (YES, rc=0) | proof=7636156 B | ckpt=20971576 B | H_out=5864ff558aec...
+Turn 6 (P=320->T=384) | wall=11.685s pure=7862ms [waves=7166 cls=5569 attn=181 rect_fwd=5072.40 fold=624 pow28=142] | VRAM=6962 MiB | verify=4.440s (YES, rc=0) | proof=7624396 B | ckpt=25165880 B | H_out=55a946486e88...
+Turn 7 (P=384->T=448) | wall=12.603s pure=8844ms [waves=8069 cls=6464 attn=180 rect_fwd=5964.35 fold=702 pow28=218] | VRAM=6970 MiB | verify=4.471s (YES, rc=0) | proof=7626276 B | ckpt=29360184 B | H_out=70ac2d68b3a5...
+Turn 8 (P=448->T=512) | wall=13.480s pure=9663ms [waves=9029 cls=7410 attn=205 rect_fwd=6896.44 fold=560 pow28=79] | VRAM=6978 MiB | verify=4.442s (YES, rc=0) | proof=7636924 B | ckpt=33554488 B | H_out=689ba65a5735...
+[M3_1B_T64] SPOOL (P=192, 4 reqs) | total_wall=27.707s | warm_pure_avg=5915.0ms | batches_ms=[6024.0, 5850.0, 5989.0, 5906.0] | VRAM=6962 MiB
+--- [M3_1B_T64] TAMPER TESTS (4 adversarial checks) ---
+  [Tamper 1: 1-bit flip in -kv-in file] cp_prove rc=1 (expected !=0) -> PASS (REJECTED)
+  [Tamper 2: 1-bit flip in -kv-in-hash] cp_verify rc=1 verdict=NO: proof-refused (expected NO, rc=1) -> PASS (REJECTED)
+  [Tamper 3: 1-bit flip in -kv-out-hash] cp_verify rc=1 verdict=NO: proof-refused (expected NO, rc=1) -> PASS (REJECTED)
+  [Tamper 4: wrong -pos-offset 128 vs 64] cp_verify rc=1 verdict=NO: proof-refused (expected NO, rc=1) -> PASS (REJECTED)
+
+ALL PHASE 3D MULTI-TURN & TAMPER TESTS PASSED!
+root@ca9c9f07008c:/# exit
+exit
+Connection to ssh.runpod.io closed.
