@@ -9,7 +9,7 @@ We now present the architecture of \KVProve{}, progressing from multi-turn state
 A multi-turn session consists of turns $\tau^{(1)}, \dots, \tau^{(N)}$, where each turn $\tau^{(t)} = (U^{(t)}, Y^{(t)})$ partitions its $c$-token chunk into unchecked external input tokens $U^{(t)}$ ($|U^{(t)}| \ge 1$, user prompts or tool outputs) and model-generated output tokens $Y^{(t)}$.
 
 \paragraph{Minimal Cross-Turn State.}
-Auditing \texttt{IntegerTransformer.model} establishes that:
+Auditing \texttt{IntegerTransformer.\allowbreak model} establishes three invariants:
 (i)~\texttt{projections} depends strictly on the current chunk's normed activations and absolute RoPE positions $\mathrm{pastLen} + u$;
 (ii)~\texttt{attendHead} reads past positions $j < \mathrm{pastLen}$ exclusively through clamped 12-bit $(K, V)$ tensors of width $d_{\mathrm{kv}} = H_{\mathrm{kv}} d_{\mathrm{head}}$; no wide projections, \texttt{RMSNorm}, \texttt{FFN}, or \texttt{MoE} intermediates cross turn boundaries; and
 (iii)~\texttt{allConditionsHold} is a conjunction over positions, so carrying a single latching Boolean \texttt{pastOk} suffices inductively under a live verifier that rejects any failing turn.
@@ -105,7 +105,7 @@ We implement a zero-dependency post-quantum signature layer (\texttt{pq\_hash\_s
 \FlashProve{}'s production CUDA prover (\texttt{cp\_prove}) targets Hopper (\texttt{sm\_90a}, H100), which provides $227\text{ KiB}$ of dynamic shared memory (SMEM) per thread block and $80\text{ GiB}$ VRAM.
 Commodity Ada Lovelace GPUs (\texttt{sm\_89}, L4 / RTX~4090) cap dynamic SMEM at $99\text{ KiB}$ ($101{,}376\text{ B}$), threads/SM at $1{,}536$, and VRAM at $24\text{ GiB}$, and return \texttt{CUBLAS\_STATUS\_NOT\_SUPPORTED} for certain int8 TN \texttt{cublasLtMatmul} edge shapes.
 
-We engineer a compile-time portability profile \texttt{-DFP\_COMPACT\_SMEM\_96K} that leaves the default Hopper (\texttt{sm\_90a}) binary completely untouched while strictly bounding all 13 \texttt{cudaFuncAttributeMaxDynamicSharedMemorySize} opt-in sites in \texttt{prover/} to $\le 96\text{ KiB}$ ($98{,}304\text{ B}$, leaving $\ge 3\text{ KiB}$ headroom below Ada's hardware ceiling):
+We engineer a compile-time portability profile \texttt{-DFP\_COMPACT\_SMEM\_96K} that leaves the default Hopper (\texttt{sm\_90a}) binary completely untouched while strictly bounding all 13 \texttt{cudaFuncAttribute\-MaxDynamic\-SharedMemorySize} opt-in sites in \texttt{prover/} to $\le 96\text{ KiB}$ ($98{,}304\text{ B}$, leaving $\ge 3\text{ KiB}$ headroom below Ada's hardware ceiling):
 (i)~replacing 64--128~KiB SMEM table staging (\texttt{tab8}, \texttt{ctab}, \texttt{J.L}/\texttt{J.R}/\texttt{J.eqlo}) with read-only cache loads (\texttt{\_\_ldg});
 (ii)~switching double-buffered tiles (\texttt{k\_stored}, \texttt{k\_second\_range}) to single-buffered synchronous tile loops ($214 \to 54\text{ KiB}$ and $162 \to 81\text{ KiB}$);
 (iii)~splitting 16-bit key histograms from $2 \times 32{,}768$ bins ($128\text{ KiB}$) to $4 \times 16{,}384$ bins ($64\text{ KiB}$);

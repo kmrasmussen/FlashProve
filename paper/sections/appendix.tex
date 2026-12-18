@@ -7,7 +7,7 @@
 Algorithm~\ref{alg:lsm-reblind} details the explicit LSM re-blinding merge step executed whenever appending a new level-0 KV block triggers a binary carry chain in the LSM hierarchy.
 Because every level-$\ell$ block lives for at most $2^\ell$ turns before merging and carries $r_\ell = 2^\ell q$ fresh uniform RS mask symbols, its cumulative column queries never exceed $r_\ell$, yielding an unbounded-$N$ constant mask-to-data ratio.
 
-\begin{algorithm}[h]
+\begin{algorithm}[htbp]
 \caption{Explicit LSM Re-Blinding Merge (Level $\ell \to \ell+1$)}
 \label{alg:lsm-reblind}
 \KwIn{Left/right level-$\ell$ ZK-RS blocks $B_L, B_R$ (each with $2^\ell c$ payload rows, $r_\ell = 2^\ell q$ mask cols); transcript $\sigma$.}
@@ -49,16 +49,16 @@ Every session executes four cryptographically linked phases:
 \section{Complete 13-Site Ada Lovelace (\texttt{sm\_89}) SMEM Audit}
 \label{app:sm89}
 
-Table~\ref{tab:sm89-audit} lists all 13 \texttt{cudaFuncAttributeMaxDynamicSharedMemorySize} opt-in sites audited in \texttt{prover/} under \texttt{-DFP\_COMPACT\_SMEM\_96K}, confirming that every kernel stays strictly $\le 96\text{ KiB}$ ($98{,}304\text{ B}$) with $\ge 3\text{ KiB}$ headroom below Ada Lovelace's $99\text{ KiB}$ hardware ceiling while leaving the default Hopper (\texttt{sm\_90a}) binary completely unchanged.
+Table~\ref{tab:sm89-audit} lists all 13 \texttt{cudaFuncAttribute\-MaxDynamic\-SharedMemorySize} opt-in sites audited in \texttt{prover/} under \texttt{-DFP\_COMPACT\_SMEM\_96K}, confirming that every kernel stays strictly $\le 96\text{ KiB}$ ($98{,}304\text{ B}$) with $\ge 3\text{ KiB}$ headroom below Ada Lovelace's $99\text{ KiB}$ hardware ceiling while leaving the default Hopper (\texttt{sm\_90a}) binary completely unchanged.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Complete audit of all 13 dynamic shared-memory opt-in sites in \texttt{prover/} under \texttt{-DFP\_COMPACT\_SMEM\_96K} (\texttt{sm\_89}) vs.\ default Hopper (\texttt{sm\_90a}). All sites produce bit-for-bit identical proof bytes.}
 \label{tab:sm89-audit}
-\footnotesize
+\scriptsize\setlength{\tabcolsep}{3.5pt}\renewcommand{\arraystretch}{1.12}
 \begin{tabularx}{\textwidth}{@{}l l r r X@{}}
 \toprule
-\textbf{File} & \textbf{Kernel(s)} & \textbf{Hopper (\texttt{sm\_90a})} & \textbf{Ada (\texttt{sm\_89})} & \textbf{Bit-Exact Portability Strategy} \\
+\textbf{File} & \textbf{Kernel(s)} & \textbf{Hopper} & \textbf{Ada} & \textbf{Bit-Exact Portability Strategy} \\
 \midrule
 \texttt{engine/fold.cuh} & \texttt{k\_fold\_combine\_bytes} & 100\,KiB & \textbf{96\,KiB} & Cap \texttt{FOLD\_BYTES\_MAX\_ROOM} to 96\,KiB; clean fallback \\
 \texttt{engine/tiled.cuh} & \texttt{k\_tiled\_multiply} & 108\,KiB (3 stg) & \textbf{72\,KiB} (2 stg) & Reduce pipeline depth \texttt{TILED\_STAGES} $3 \to 2$ \\
@@ -75,4 +75,4 @@ Table~\ref{tab:sm89-audit} lists all 13 \texttt{cudaFuncAttributeMaxDynamicShare
 \texttt{experts\_in\_one\_launch.cuh} & \texttt{pk::k\_grouped\_blocks} & $>$99\,KiB & \textbf{Disabled} & Falls back cleanly to standard exact decode + GEMM \\
 \bottomrule
 \end{tabularx}
-\end{table*}
+\end{table}

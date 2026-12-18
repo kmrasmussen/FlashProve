@@ -19,7 +19,7 @@ In \texttt{KVProve/Asymptotics.lean} (25 theorems, 0~\texttt{sorry}), we partiti
 (3)~\emph{Honest Online Lower Bounds}: $\Omega(N)$ every-turn live weight openings (hash-only, no IVC) and $\Omega(N)$ total live session proof bytes; and
 (4)~\emph{Constant-Factor Wins}: 8B $\Fp$-native leaves ($3\times$), RLC MatMul fusion ($7 \to 4$), Merkle multiproofs ($1.5\times$--$2\times$), and shared KV prefix amortization $\Theta(ST_0) \to \Theta(T_0)$.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{\textbf{Analytical Model Projection:} Step-by-step optimization ablation on Llama-3.1 8B ($N=10, c=128$, $1\times\text{H100}$, $B=1$, $q=128$, strict every-turn) from \texttt{kv-cost-report}. Every step is backed by an extrinsic Lean~4 dominance theorem.}
 \label{tab:ablation}
@@ -41,9 +41,9 @@ In \texttt{KVProve/Asymptotics.lean} (25 theorems, 0~\texttt{sorry}), we partiti
 9. + Single-Limb $\Fp$ \& 4-Tbl LogUp & \textbf{2} & \textbf{8\,B} & \textbf{4} & \textbf{12} & \textbf{200} & \textbf{6.77} & \textbf{0.00} & \textbf{3.60} & \textbf{7.44$\times$} \\
 \bottomrule
 \end{tabular}}
-\end{table*}
+\end{table}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{\textbf{Analytical Model Projection:} Apples-to-apples 5-regime comparison ($N=10, c=128, q=128$, strict every-turn, zero policy relaxation). \emph{OneSh(Base)} is base \FlashProve{} one-shot; \emph{OneSh(+SL/PL)} applies our single-limb $\Fp$ and 4-table pooled LogUp optimizations equally to one-shot for a strictly fair comparison.}
 \label{tab:five-regime}
@@ -60,7 +60,7 @@ In \texttt{KVProve/Asymptotics.lean} (25 theorems, 0~\texttt{sorry}), we partiti
 5. \textbf{Maverick 400B ($8\times\text{H100}$, VRAM)} & \textbf{24} & \textbf{1.23\,s} & \textbf{0.85\,s} & \textbf{0.88\,s} & \textbf{6.72\,s} & \textbf{1.03$\times$} & \textbf{7.66$\times$} & \textbf{9.37} \\
 \bottomrule
 \end{tabular}}
-\end{table*}
+\end{table}
 
 \paragraph{Optimization Ablation \& 5-Regime Comparison.}
 Table~\ref{tab:ablation} breaks down our optimization ladder on Llama-3.1 8B ($N=10, c=128$).
@@ -79,7 +79,7 @@ Grounded in empirical coding-agent telemetry~\cite{tracelab2026,cpucentric2025,o
 
 To ground our analytical model in real GPU hardware, Table~\ref{tab:silicon} reports live end-to-end \texttt{cp\_prove} and \texttt{cp\_verify} measurements compiled with our Ada Lovelace compact-SMEM profile (\texttt{-DFP\_COMPACT\_SMEM\_96K}, \S\ref{sec:method-sm89}) on a commodity NVIDIA RTX~4090 (24\,GiB VRAM, \texttt{sm\_89}), alongside reserved slots for our ongoing multi-scale RTX~4090 and H100 silicon sweeps.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{\textbf{Real Silicon Benchmarks:} End-to-end GPU \texttt{cp\_prove} and CPU \texttt{cp\_verify} measurements on real RTX~4090 (\texttt{sm\_89}, \texttt{-DFP\_COMPACT\_SMEM\_96K}) and H100 (\texttt{sm\_90a}) hardware. Pending sweeps are explicitly marked.}
 \label{tab:silicon}
@@ -97,7 +97,7 @@ RTX 4090 (\texttt{sm\_89}) & Real Incremental KV-Prove ($N$-turn) & $N=1\dots 10
 H100 SXM5 (\texttt{sm\_90a}) & Llama-3.1 8B / 70B & $N=1\dots 10$ & \multicolumn{4}{c}{\todo{H100 SXM5 8B/70B incremental vs.\ naive}} \\
 \bottomrule
 \end{tabular}}
-\end{table*}
+\end{table}
 
 Both verified RTX~4090 targets (\texttt{target\_small\_f2\_roomy}: $0.924\text{ s}$, $4.15\text{ MB}$ proof, $5.11\text{ GB}$ peak VRAM; \texttt{target\_small\_f2\_gap}: $0.971\text{ s}$) execute natively on Ada Lovelace under the $96\text{ KiB}$ SMEM ceiling and pass the unmodified CPU verifier \texttt{cp\_verify} with verdict \texttt{YES}.
 

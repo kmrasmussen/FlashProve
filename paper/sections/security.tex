@@ -8,11 +8,11 @@ We structure our Lean~4~\cite{moura2021lean4} formalization into two packages:
 (1)~\texttt{kv-prove/} (Mathlib-free, \textbf{600 theorems}, 0~\texttt{sorry}), containing the executable prover, verifier, incremental-vs-full equivalence proofs, completeness proofs, extrinsic prover-to-cost theorems, and asymptotic bounds; and
 (2)~\texttt{kv-prove-soundness/} (Mathlib-backed, \textbf{544 theorems} across 10 modules, 0~\texttt{sorry}), which imports \FlashProve{}'s compiled \texttt{.olean} security library (\texttt{Alg.SumCheck}, \texttt{Alg.Lookup}, \texttt{Cb.BCHKS46RowsAt}, \texttt{Hash.MerklePure}, \texttt{fold\_chain}, \texttt{cmsRA\_binding\_at}, \texttt{Enc.Props.hides\_table}, \texttt{SC.Prover.masked\_sc\_on}, \texttt{LookupSim}, and \texttt{Rom.OComp}) to establish end-to-end 3-pillar security and raw-byte ROM verification.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Summary of all 10 machine-checked formal security modules in \texttt{kv-prove-soundness/Soundness/} (544 theorems total, 0~\texttt{sorry}, strictly standard Lean~4 axioms \texttt{[propext, Classical.choice, Quot.sound]}).}
 \label{tab:soundness-modules}
-\small
+\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.08}
 \begin{tabularx}{\textwidth}{@{}l r l X@{}}
 \toprule
 \textbf{Module} & \textbf{Thms} & \textbf{Pillar / Scope} & \textbf{Key Proved Theorems \& Explicit Error Bounds} \\
@@ -31,7 +31,7 @@ We structure our Lean~4~\cite{moura2021lean4} formalization into two packages:
 \textbf{Total} & \textbf{544} & \textbf{All 3 Pillars + $\RomOComp$} & \textbf{0 \texttt{sorry}}, strictly standard axioms; accompanied by \textbf{600} theorems in \texttt{kv-prove/}. \\
 \bottomrule
 \end{tabularx}
-\end{table*}
+\end{table}
 
 Table~\ref{tab:soundness-modules} summarizes all 10 security modules.
 Every protocol optimization obeys a strict \emph{extrinsic verification discipline}: we prove completeness, soundness, zero-knowledge, and canonical little-endian byte-stream equivalence in $\RomOComp$ directly against the executable Lean verifier definitions, and we audit \texttt{\#print axioms} across all theorems to confirm only \texttt{[propext, Classical.choice, Quot.sound]} (with zero unproven coding-theory conjectures).
@@ -73,7 +73,7 @@ We built a bit-for-bit differential test harness (\texttt{prover/tests/cuda\_lea
   \item 16-leaf BLAKE2b Merkle tree (\texttt{build}, \texttt{root}, \texttt{openCol}, \texttt{verifyPath}): 9 checks.
   \item Negative 1-bit tamper controls ($\Fp$, $\Ext$, seal, root, sibling): 5 checks (all rejected).
 \end{enumerate}
-All 52/52 checks match with zero bit divergence; any future regression in Lean algebraic/cryptographic primitives fails \texttt{lake build} at compile time.
+All 52/52 checks match with zero bit divergence; any future regression in Lean algebraic or cryptographic primitives fails \texttt{lake build} at compile time.
 
 \subsection{Honest Scope \& Trust Assumptions}
 \label{sec:security-scope}
